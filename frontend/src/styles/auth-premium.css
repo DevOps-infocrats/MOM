@@ -1,0 +1,16 @@
+/* Account routes share the workspace type and control hierarchy. */
+.auth-panel-top{font-size:12px}
+.auth-heading h2{font-size:clamp(34px,3vw,39px);font-weight:760;letter-spacing:-1.5px}
+.auth-heading>p{font-size:14px}
+.auth-form{gap:21px}
+.field>label{font-size:13px;font-weight:700}
+.text-input,.input-shell input{font-size:14px}
+.remember{font-size:13px;font-weight:550}
+.text-link{font-size:12px}
+.primary-button{height:48px;font-size:14px;font-weight:700}
+.auth-switch{font-size:12px}
+.secure-note{font-size:11px}
+.story-points{font-size:14px}
+.story-footer{font-size:11px}
+.auth-form :is(input,button,a):focus-visible{outline:3px solid #a99cf4;outline-offset:3px}
+@media(max-width:760px){.auth-heading h2{font-size:32px}}

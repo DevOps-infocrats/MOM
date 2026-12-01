@@ -1,0 +1,11 @@
+.team-agent-roster{margin-top:14px}
+.team-agent-add{display:flex;align-items:center;gap:8px}
+.team-agent-add select,.team-agent-roster-row select{min-width:190px;border:1px solid var(--teams-border,#dedfe3);border-radius:8px;background:var(--teams-surface,#fff);color:var(--teams-text,#25262a);padding:8px 10px;font:inherit}
+.team-agent-roster-list{display:grid;gap:8px}
+.team-agent-roster-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--teams-border,#e5e6ea);border-radius:10px;background:var(--teams-surface,#fff)}
+.team-agent-roster-row>i{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#f0edff;color:#6847ec;flex:none}
+.team-agent-roster-name{display:grid;gap:3px;min-width:130px;flex:1}
+.team-agent-roster-name small{color:var(--teams-muted,#777b84);font-size:12px}
+.team-agent-roster-row label{display:flex;align-items:center;gap:8px;color:var(--teams-muted,#777b84);font-size:12px}
+.team-agent-roster-row label select{font-size:13px}
+@media(max-width:720px){.team-agent-add{width:100%;flex-wrap:wrap}.team-agent-add select{flex:1;min-width:160px}.team-agent-roster-row{align-items:flex-start;flex-wrap:wrap}.team-agent-roster-name{min-width:calc(100% - 52px)}.team-agent-roster-row label{width:100%;justify-content:space-between}.team-agent-roster-row label select{flex:1}}

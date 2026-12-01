@@ -1,0 +1,342 @@
+/* Final Teams layout layer: keep the directory, team workspace, and inspector
+   balanced inside the available app canvas rather than the browser viewport. */
+.teams-page {
+  --teams-purple: #6548e8;
+  --teams-border: #e4e7ed;
+  --teams-muted: #697386;
+  --teams-soft: #f6f7fa;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: calc(100dvh - 96px);
+  grid-template-columns: clamp(224px, 16.67vw, 320px) minmax(0, 1fr);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.teams-page.has-profile {
+  grid-template-columns: clamp(224px, 16.67vw, 320px) minmax(0, 1fr) clamp(320px, 24vw, 460px);
+}
+
+.teams-nav,
+.teams-main,
+.teams-profile {
+  min-width: 0;
+  min-height: 0;
+}
+
+.teams-nav {
+  padding: 16px 12px 12px;
+  background: var(--surface-alt, #f8f9fb);
+}
+
+.teams-nav-heading {
+  min-height: 38px;
+  margin-bottom: 12px;
+}
+
+.teams-nav-heading h1 {
+  font-size: 18px;
+  font-weight: 740;
+  letter-spacing: -0.025em;
+}
+
+.teams-nav > button {
+  min-height: 40px;
+  color: #555e6d;
+  font-size: 14px;
+  font-weight: 560;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.teams-nav > button:hover {
+  background: #f0eff5;
+  color: #292d36;
+}
+
+.teams-nav > button.selected {
+  background: #eeecf8;
+  color: #342777;
+  font-weight: 680;
+}
+
+.teams-main {
+  padding: 0 clamp(16px, 1.35vw, 24px) 28px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.teams-page-header {
+  min-height: 82px;
+  gap: 16px;
+}
+
+.teams-page-header > div {
+  min-width: 0;
+}
+
+.teams-page-header h2 {
+  font-size: 22px;
+  font-weight: 740;
+  letter-spacing: -0.03em;
+}
+
+.teams-page-header p {
+  max-width: 760px;
+  color: #626c7d;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.teams-eyebrow {
+  color: #727c8d;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.085em;
+}
+
+.teams-header-actions {
+  flex: none;
+  align-items: center;
+}
+
+.teams-button {
+  min-height: 36px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.teams-button.primary {
+  border-color: #25252a;
+  background: #25252a;
+}
+
+.teams-tabs {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  gap: clamp(12px, 1.1vw, 19px);
+  min-height: 46px;
+  background: var(--surface, #fff);
+  scrollbar-width: thin;
+}
+
+.teams-tabs button {
+  min-height: 46px;
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.teams-tabs button.selected {
+  border-bottom-color: var(--teams-purple);
+  color: var(--teams-purple);
+}
+
+.teams-kpis article,
+.teams-panel,
+.teams-team-card,
+.teams-people-grid > button {
+  border-color: var(--teams-border);
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgb(25 34 52 / 4%);
+}
+
+.teams-kpis article > span,
+.teams-kpis article > small,
+.teams-panel-heading p,
+.teams-helper {
+  color: #687386;
+}
+
+.teams-panel-heading {
+  min-height: 72px;
+  padding: 14px 17px;
+}
+
+.teams-panel-heading h3 {
+  font-size: 15px;
+  font-weight: 720;
+}
+
+.teams-row {
+  min-height: 58px;
+  font-size: 13px;
+}
+
+.teams-row.teams-th {
+  min-height: 40px;
+  font-size: 11px;
+  letter-spacing: 0.015em;
+}
+
+.teams-person b,
+.team-task-row > div b,
+.workload-person b {
+  font-weight: 670;
+}
+
+.teams-profile {
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--teams-border);
+  background: var(--surface, #fff);
+  scrollbar-gutter: stable;
+}
+
+.teams-profile nav {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--surface, #fff);
+}
+
+.teams-page button:focus-visible,
+.teams-page a:focus-visible,
+.teams-page input:focus-visible,
+.teams-page select:focus-visible,
+.teams-page textarea:focus-visible {
+  outline: 2px solid #7964f2;
+  outline-offset: 2px;
+}
+
+.workboard-app.dark .teams-nav > button {
+  color: #c2c8d2;
+}
+
+.workboard-app.dark .teams-nav > button:hover,
+.workboard-app.dark .teams-nav > button.selected {
+  background: #302b46;
+  color: #d4cbff;
+}
+
+.workboard-app.dark .teams-page-header p,
+.workboard-app.dark .teams-kpis article > span,
+.workboard-app.dark .teams-kpis article > small,
+.workboard-app.dark .teams-panel-heading p,
+.workboard-app.dark .teams-helper {
+  color: #b1bac8;
+}
+
+.workboard-app.dark .teams-tabs {
+  background: var(--surface, #202530);
+}
+
+.workboard-app.dark .teams-tabs button.selected {
+  color: #b9aaff;
+}
+
+.workboard-app.dark .teams-profile {
+  background: var(--surface, #202530);
+}
+
+@media (max-width: 1280px) {
+  .teams-page.has-profile {
+    grid-template-columns: clamp(205px, 24vw, 260px) minmax(0, 1fr);
+  }
+
+  .teams-profile-backdrop {
+    position: fixed;
+    z-index: 40;
+    inset: 60px 0 56px;
+    display: block;
+    border: 0;
+    background: rgb(16 21 34 / 34%);
+    backdrop-filter: blur(1px);
+  }
+
+  .teams-page.has-profile > .teams-profile {
+    position: fixed;
+    z-index: 45;
+    top: 60px;
+    right: 14px;
+    bottom: 56px;
+    width: min(390px, calc(100vw - 28px));
+    box-shadow: 0 16px 48px rgb(23 27 43 / 22%);
+  }
+}
+
+@media (max-width: 820px) {
+  .teams-page,
+  .teams-page.has-profile {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: calc(100dvh - 90px);
+  }
+
+  .teams-nav {
+    padding: 8px 10px;
+  }
+
+  .teams-main {
+    padding: 0 14px 24px;
+    overflow: visible;
+  }
+
+  .teams-page-header {
+    align-items: flex-start;
+    padding: 12px 0;
+  }
+
+  .teams-page-header h2 {
+    font-size: 20px;
+  }
+
+  .teams-header-actions {
+    max-width: 52%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .teams-profile-backdrop {
+    inset: 54px 0 48px;
+  }
+
+  .teams-page.has-profile > .teams-profile {
+    top: 54px;
+    right: 8px;
+    bottom: 48px;
+    width: min(390px, calc(100vw - 16px));
+  }
+}
+
+@media (max-width: 520px) {
+  .teams-main {
+    padding-inline: 10px;
+  }
+
+  .teams-page-header {
+    gap: 8px;
+  }
+
+  .teams-page-header h2 {
+    font-size: 18px;
+  }
+
+  .teams-header-actions {
+    max-width: 48%;
+    gap: 5px;
+  }
+
+  .teams-header-actions .teams-button {
+    min-height: 32px;
+    padding-inline: 8px;
+    font-size: 11px;
+  }
+
+  .teams-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .teams-kpis article {
+    min-height: 92px;
+    padding: 12px;
+  }
+
+  .teams-panel-heading {
+    align-items: flex-start;
+    gap: 10px;
+    padding-inline: 12px;
+  }
+}

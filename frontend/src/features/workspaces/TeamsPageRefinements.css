@@ -1,0 +1,76 @@
+/* Keep the Teams workspace readable and usable beside the global app rail. */
+.teams-page{box-sizing:border-box;min-height:calc(100dvh - 96px);grid-template-columns:clamp(220px,16.67vw,320px) minmax(0,1fr);font-size:14px;line-height:1.45}
+.teams-page.has-profile{grid-template-columns:clamp(220px,16.67vw,320px) minmax(0,1fr) clamp(320px,24vw,460px)}
+.teams-main{overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable}
+.teams-nav>button{font-size:13px;font-weight:520}
+.teams-tabs{gap:clamp(12px,1.2vw,19px)}
+.teams-tabs button{min-height:44px;font-size:13px;font-weight:620}
+.teams-page button:focus-visible,.teams-page input:focus-visible,.teams-page select:focus-visible,.teams-page textarea:focus-visible{outline:2px solid #7964f2;outline-offset:2px}
+.teams-page-header h2{font-size:24px;letter-spacing:-.025em}
+.teams-page-header p,.teams-panel-heading p{font-size:12px;line-height:1.5}
+.teams-button{min-height:38px;font-size:13px;font-weight:650}
+.teams-row{font-size:13px}
+.teams-row.team-agent-work-row{grid-template-columns:minmax(220px,1.4fr) minmax(95px,.55fr) minmax(130px,.7fr) minmax(260px,2fr);cursor:default}
+.teams-row.team-agent-work-row:hover{background:transparent}
+.teams-inline-task-list{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.teams-inline-task-list .profile-task-open{padding:5px 8px;border:1px solid var(--teams-border);border-radius:7px;background:var(--surface,#fff);font-size:11px}
+@media(max-width:850px){.teams-row.team-agent-work-row{grid-template-columns:minmax(200px,1fr) minmax(100px,.6fr) minmax(130px,.7fr) minmax(220px,1.4fr)}}
+.teams-person b,.team-task-row>div b,.team-task-open,.profile-task-open{font-size:13px}
+.teams-panel{box-shadow:0 2px 8px #20253408}
+.teams-profile{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
+.teams-profile-backdrop{display:none}
+.teams-profile nav{position:sticky;top:0;z-index:2;background:var(--surface,#fff)}
+.workboard-app.dark .teams-profile nav{background:#202530}
+.profile-calendar{padding:12px;min-width:0}
+.profile-task-roles{display:flex;gap:5px;margin:5px 0 0 16px}
+.profile-task-roles>span{padding:2px 6px;border-radius:10px;background:#f0eef8;color:#6050bf;font-size:10px;font-weight:650}
+.workboard-app.dark .profile-task-roles>span{background:#332e4e;color:#d0c8ff}
+.profile-calendar-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.profile-calendar-toolbar>b{font-size:14px;font-weight:700}
+.profile-calendar-toolbar>div{display:flex;align-items:center;gap:4px}
+.profile-calendar-toolbar button{display:grid;place-items:center;min-width:30px;height:30px;padding:0 7px;border:1px solid var(--teams-border);border-radius:7px;background:var(--surface,#fff);color:inherit;font:inherit;font-size:11px;cursor:pointer}
+.profile-calendar-toolbar button:hover{background:var(--teams-soft)}
+.profile-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.profile-calendar-weekdays{border-bottom:1px solid var(--teams-border);color:var(--teams-muted);text-align:center;font-size:9px;font-weight:700}
+.profile-calendar-weekdays>span{padding:7px 0}
+.profile-calendar-day{display:flex;flex-direction:column;gap:3px;min-width:0;min-height:72px;padding:4px 3px;border-right:1px solid var(--teams-border);border-bottom:1px solid var(--teams-border);overflow:hidden}
+.profile-calendar-day:nth-child(7n){border-right:0}
+.profile-calendar-day>span{align-self:flex-start;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;color:var(--text,#343741);font-size:10px}
+.profile-calendar-day.outside>span{color:#a2a8b1}
+.profile-calendar-day.today>span{background:#6851e8;color:#fff;font-weight:700}
+.profile-calendar-day>button{overflow:hidden;max-width:100%;padding:3px 4px;border:0;border-radius:4px;background:#efedff;color:#5543be;text-align:left;text-overflow:ellipsis;white-space:nowrap;font:inherit;font-size:9px;font-weight:600;cursor:pointer}
+.profile-calendar-day>button:hover{background:#e0dbff}
+.profile-calendar-day>small{color:var(--teams-muted);font-size:8px}
+.profile-calendar-note{display:flex;align-items:center;gap:6px;margin-top:10px;color:var(--teams-muted);font-size:10px}
+.workboard-app.dark .profile-calendar-toolbar button{background:#202530;color:#edf0f6}
+.workboard-app.dark .profile-calendar-day>button{background:#322d4b;color:#d0c8ff}
+.workboard-app.dark .profile-calendar-day>button:hover{background:#403866}
+.team-task-due.overdue{color:#b23a42;font-weight:700}.task-overdue-tag{justify-self:start;padding:4px 7px;border-radius:6px;background:#fff0ef;color:#b13d43;font-size:10px;font-weight:750}.workboard-app.dark .task-overdue-tag{background:#48292d;color:#ffb6b8}
+.org-chart-toolbar .org-expand-all{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 10px;border:1px solid var(--teams-border);border-radius:8px;background:var(--surface,#fff);color:var(--text,#30343d);font:inherit;font-size:11px;font-weight:650;white-space:nowrap;cursor:pointer}.org-chart-toolbar .org-expand-all:hover,.org-collapse-toggle:hover{border-color:#c9c1f5;color:#5f49d5;background:#f8f7ff}.org-node-row{display:flex;align-items:center;gap:5px;min-width:0}.org-node-row>.org-person-card{flex:1;min-width:0}.org-collapse-toggle{display:grid;place-items:center;flex:none;width:28px;height:28px;border:1px solid var(--teams-border);border-radius:8px;background:var(--surface,#fff);color:var(--teams-muted);font-size:19px;line-height:1;cursor:pointer}.workboard-app.dark .org-chart-toolbar .org-expand-all,.workboard-app.dark .org-collapse-toggle{background:#202530;color:#edf0f6}
+.org-tree{box-sizing:border-box;width:100%;max-width:100%;grid-auto-flow:column;grid-auto-columns:max-content;justify-content:start;align-content:start;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin;touch-action:pan-x pan-y}.org-tree>.org-node{margin-inline:auto}.org-reports{width:max-content;max-width:none}
+.unified-org-tree>.org-node{padding-top:18px}.org-unified-node>.org-manager-picker{margin-top:5px}.unified-org-levels .org-level-card{display:grid;gap:8px}.unified-org-levels .org-level-manager{padding:0 8px;color:var(--teams-muted);font-size:10px}.unified-org-levels .org-person-card{width:100%;max-width:none}.unified-org-tree .agent-org-card>i,.unified-org-levels .agent-org-card>i{background:#e9e3ff;color:#6549df}
+@media(max-width:1100px){.teams-page.has-profile{grid-template-columns:205px minmax(0,1fr)}.teams-profile-backdrop{position:fixed;z-index:40;inset:60px 0 56px;display:block;border:0;background:#10152255;cursor:pointer;backdrop-filter:blur(1px)}.teams-page.has-profile>.teams-profile{position:fixed;z-index:45;top:60px;right:14px;bottom:56px;width:min(360px,calc(100vw - 28px));box-shadow:0 16px 48px #171b2b38}}
+@media(max-width:820px){.teams-page,.teams-page.has-profile{grid-template-columns:minmax(0,1fr);min-height:calc(100dvh - 90px)}.teams-nav{position:sticky;top:0;z-index:30;flex-direction:row;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;padding:8px 10px;border-right:0;border-bottom:1px solid var(--teams-border);white-space:nowrap;scrollbar-width:thin}.teams-nav-heading{flex:none;margin:0 8px 0 0}.teams-nav-heading h1{font-size:16px}.teams-nav>button{flex:0 0 auto;width:auto;min-height:36px;padding:0 9px}.teams-nav>button.teams-workspace-link{max-width:180px}.teams-nav-divider{display:none}.teams-nav>h3{flex:none;margin:0 5px 0 8px;padding-left:10px;border-left:1px solid var(--teams-border);white-space:nowrap}.teams-nav-foot{display:none}.teams-profile-backdrop{inset:54px 0 48px}.teams-page.has-profile>.teams-profile{top:54px;right:8px;bottom:48px;width:min(390px,calc(100vw - 16px));height:auto}.teams-main{overflow:visible}.teams-profile nav{position:sticky}}
+@media(max-width:520px){.teams-page-header h2{font-size:21px}.teams-panel-heading h3{font-size:15px}.teams-button{min-height:36px}}
+.presence-focus-list{display:grid;gap:7px;min-width:0;margin-top:2px}.presence-focus-task{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px;min-width:0}.presence-focus-task>b{overflow:hidden;color:var(--text,#30343d);font-size:11px;font-weight:650;text-overflow:ellipsis;white-space:nowrap}.presence-focus-task>small{font-variant-numeric:tabular-nums}.presence-focus-task>i{grid-column:1/-1;display:block;height:4px;overflow:hidden;border-radius:4px;background:var(--teams-soft)}.presence-focus-task>i>span{display:block;height:100%;border-radius:inherit;background:#6c4df6}.workboard-app.dark .presence-focus-task>b{color:#edf0f6}
+
+.presence-focus-task>.presence-task-progress{grid-column:1/-1;color:var(--teams-muted);font-size:10px}.presence-focus-task>i{grid-column:1/-1}.presence-focus-task>small:nth-of-type(1){font-weight:650;color:var(--text,#30343d)}.workboard-app.dark .presence-focus-task>small:nth-of-type(1){color:#edf0f6}
+.teams-people-grid .agent-directory-card{position:relative;align-content:start;text-align:left}
+.teams-people-grid .agent-directory-card>i{display:grid;place-items:center;background:#f0edff;color:#6847ec}
+.teams-people-grid .agent-directory-card .agent-state{justify-self:start}
+.workboard-app.dark .teams-people-grid .agent-directory-card>i{background:#352f54;color:#c9bfff}
+.org-actor-filters{display:flex;align-items:center;gap:10px;padding:0 8px 12px}
+.org-actor-filters label{display:flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid var(--teams-border);border-radius:8px;background:var(--surface,#fff);color:var(--text,#30343d);font-size:12px}
+.org-actor-filters input{accent-color:#6847ec}
+.org-actor-filters small,.agent-org-total,.agent-org-count{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:#f0edff;color:#6847ec;font-size:10px;font-weight:700}
+.agent-org-panel{border-color:#d9d1ff}
+.agent-org-tree{padding:6px 8px 12px;border-top:1px solid var(--teams-border)}
+.agent-org-card>i{display:grid;place-items:center;background:#f0edff!important;color:#6847ec}
+.agent-org-card>span{min-width:0}
+.agent-org-card small{text-transform:capitalize}
+.agent-org-directory{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:10px}
+.agent-org-directory .agent-org-card{width:100%;text-align:left}
+.cross-actor-reporting{border-color:#d9d1ff}.cross-actor-reporting-row{display:grid;grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr);align-items:center;gap:10px;padding:10px 4px;border-top:1px solid var(--teams-border)}.cross-actor-reporting-row>svg{justify-self:center;color:#745de0;transform:rotate(90deg)}.reporting-actor{display:grid;gap:3px;min-width:0;font-size:13px;font-weight:650}.reporting-actor small{color:var(--teams-muted);font-size:10px;font-weight:500}.reporting-actor.agent:before{content:'AI';display:inline-grid;place-items:center;width:24px;height:18px;margin-bottom:2px;border-radius:5px;background:#f0edff;color:#6847ec;font-size:9px;font-weight:800}.workboard-app.dark .cross-actor-reporting{background:#202530}.workboard-app.dark .reporting-actor.agent:before{background:#352f54;color:#c9bfff}
+.workboard-app.dark .org-actor-filters label,.workboard-app.dark .agent-org-panel{background:#202530;color:#edf0f6}
+.workboard-app.dark .agent-org-card>i{background:#352f54!important;color:#c9bfff}
+@media(max-width:620px){.org-actor-filters{flex-wrap:wrap}.org-actor-filters label{flex:1}}
