@@ -12,7 +12,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ("id", "email", "full_name", "role", "avatar_url", "permissions", "created_at")
+        fields = ("id", "email", "full_name", "first_name", "last_name", "phone_number", "role", "avatar_url", "permissions", "created_at")
         read_only_fields = fields
 
     def get_permissions(self, user):
@@ -25,6 +25,8 @@ class UserProfileSerializer(serializers.ModelSerializer):
 class LoginSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
         data = super().validate(attrs)
+        if self.user.password_setup_required:
+            raise serializers.ValidationError({"detail": "This account needs setup. Use the invitation email to set your name and choose a password."})
         data["user"] = UserProfileSerializer(self.user).data
         return data
 
@@ -73,4 +75,42 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     def validate(self, attrs):
         if attrs["password"] != attrs["password_confirm"]:
             raise serializers.ValidationError({"password_confirm": "The passwords do not match."})
+        return attrs
+
+
+class AccountSetupSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    temporary_password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
+    first_name = serializers.CharField(max_length=150)
+    last_name = serializers.CharField(max_length=150)
+    phone_number = serializers.CharField(max_length=32)
+    password = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
+    password_confirm = serializers.CharField(write_only=True, trim_whitespace=False, max_length=128)
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+    def validate_first_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Enter your first name.")
+        return value
+
+    def validate_last_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Enter your last name.")
+        return value
+
+    def validate_phone_number(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Enter your phone number.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["password"] != attrs["password_confirm"]:
+            raise serializers.ValidationError({"password_confirm": "The passwords do not match."})
+        if attrs["password"] == attrs["temporary_password"]:
+            raise serializers.ValidationError({"password": "Choose a new password different from the temporary password."})
         return attrs

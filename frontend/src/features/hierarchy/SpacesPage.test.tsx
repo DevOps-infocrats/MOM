@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, render as renderTestingLibrary, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,20 +25,96 @@ const list = { id: 'list-1', space: space.id, folder: null, name: 'API', positio
 const otherList = { ...list, id: 'list-2', name: 'Frontend' }
 const task = { id: 'task-1', title: 'Build endpoint', work_list: list.id, list_ids: [list.id], work_group: null, status: 'TODO', priority: 'NORMAL' as const, description: '', due_at: null, parent: null, assignee_ids: [], subtasks: [] }
 
-function renderSpaces() {
+const render = (ui: ReactElement, path = '/workspace/spaces') => renderTestingLibrary(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
+
+function renderSpaces(path?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1"/></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1"/></QueryClientProvider>, path)
 }
+async function openSpace(user = userEvent.setup()) { await user.click(await screen.findByRole('button', { name: 'Open Engineering space' })); return user }
+async function openPortfolio(user = userEvent.setup()) { await openSpace(user); await user.click(await screen.findByRole('button', { name: 'Open API portfolio' })); return user }
 
 describe('Spaces hierarchy', () => {
-  it('collapses a subspace and restores its portfolios', async () => {
+  it('opens a shared portfolio link and adds a task from the Board view', async () => {
+    const user = userEvent.setup()
+    renderSpaces('/workspace/spaces?workspace=workspace-1&portfolio=list-1')
+    expect(await screen.findByRole('heading', { name: 'API' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Board' }))
+    await user.click(screen.getByRole('button', { name: 'Add task' }))
+    await user.type(screen.getByRole('textbox', { name: 'New task in API' }), '  Ship the board  ')
+    await user.click(screen.getByRole('button', { name: 'Create task' }))
+    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith({ title: 'Ship the board', work_list: 'list-1', priority: 'NORMAL' }))
+  })
+
+  it('copies a reopenable portfolio link and keeps access unchanged', async () => {
     const user = userEvent.setup()
     renderSpaces()
-    await user.click(await screen.findByRole('button', { name: 'Collapse Engineering' }))
-    expect(screen.queryByRole('button', { name: 'Open API portfolio' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Expand Engineering' })).toHaveAttribute('aria-expanded', 'false')
-    await user.click(screen.getByRole('button', { name: 'Expand Engineering' }))
+    await openPortfolio(user)
+    await user.click(screen.getByRole('button', { name: 'Copy link' }))
+    expect(new URL(await navigator.clipboard.readText()).pathname).toBe('/workspace/spaces')
+    expect(new URL(await navigator.clipboard.readText()).searchParams.get('workspace')).toBe('workspace-1')
+    expect(new URL(await navigator.clipboard.readText()).searchParams.get('portfolio')).toBe('list-1')
+    expect(hierarchyApi.grantScopeAccess).not.toHaveBeenCalled()
+  })
+
+  it('does not query statuses for a missing portfolio link', async () => {
+    const user = userEvent.setup()
+    renderSpaces('/workspace/spaces?workspace=workspace-1&portfolio=not-visible')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This portfolio is unavailable or you do not have access.')
+    expect(hierarchyApi.statuses).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Back to Spaces' }))
+    expect(await screen.findByRole('button', { name: 'Open Engineering space' })).toBeVisible()
+  })
+
+  it('opens a matching portfolio directly from search', async () => {
+    const user = userEvent.setup()
+    renderSpaces()
+    await user.type(screen.getByRole('textbox', { name: 'Search hierarchy' }), 'API')
+    await user.click(await screen.findByRole('button', { name: 'Open API (Portfolio)' }))
+    expect(screen.getByRole('heading', { name: 'API' })).toBeInTheDocument()
+    const board = screen.getByRole('button', { name: 'Board' })
+    await user.click(board)
+    expect(board).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('opens a matching task without drilling through the hierarchy', async () => {
+    const user = userEvent.setup()
+    const onOpenTask = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" onOpenTask={onOpenTask}/></QueryClientProvider>)
+    await user.type(screen.getByRole('textbox', { name: 'Search hierarchy' }), 'Build endpoint')
+    await user.click(await screen.findByRole('button', { name: 'Open Build endpoint (Task in API)' }))
+    expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }))
+  })
+
+  it('drills into a space and nested subspace, then navigates back with breadcrumbs', async () => {
+    const user = userEvent.setup()
+    vi.mocked(hierarchyApi.folders).mockResolvedValue([{ id: 'folder-1', space: space.id, parent: null, name: 'Platform', position: 0 }])
+    renderSpaces()
+    await openSpace(user)
+    expect(screen.getByRole('heading', { name: 'Engineering' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open Platform subspace' }))
+    expect(screen.getByRole('heading', { name: 'Platform' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Engineering' }))
     expect(screen.getByRole('button', { name: 'Open API portfolio' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Workspace' }))
+    expect(screen.getByRole('button', { name: 'Open Engineering space' })).toBeInTheDocument()
+  })
+
+  it('navigates across multiple subspace levels into a portfolio and its tasks', async () => {
+    const user = userEvent.setup()
+    vi.mocked(hierarchyApi.folders).mockResolvedValue([
+      { id: 'folder-1', space: space.id, parent: null, name: 'Platform', position: 0 },
+      { id: 'folder-2', space: space.id, parent: 'folder-1', name: 'Services', position: 0 },
+    ])
+    vi.mocked(hierarchyApi.lists).mockResolvedValue([{ ...list, folder: 'folder-2' }])
+    renderSpaces()
+    await openSpace(user)
+    await user.click(screen.getByRole('button', { name: 'Open Platform subspace' }))
+    await user.click(screen.getByRole('button', { name: 'Open Services subspace' }))
+    expect(screen.getByRole('navigation', { name: 'Space location' })).toHaveTextContent('WorkspaceEngineeringPlatformServices')
+    await user.click(screen.getByRole('button', { name: 'Open API portfolio' }))
+    expect(await screen.findByRole('button', { name: 'Build endpoint' })).toBeInTheDocument()
   })
 
   it('finds subspaces by their tasks and recovers from an empty search', async () => {
@@ -50,9 +128,10 @@ describe('Spaces hierarchy', () => {
     expect(screen.queryByText('Marketing')).not.toBeInTheDocument()
     await user.clear(search)
     await user.type(search, 'no matching project')
-    expect(screen.getByText('No matching subspaces')).toBeInTheDocument()
+    expect(screen.getByText('No matching spaces')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Clear search' }))
     expect(screen.getByText('Marketing')).toBeInTheDocument()
+    await openSpace(user)
     expect(screen.getByRole('button', { name: 'Open API portfolio' })).toBeInTheDocument()
   })
 
@@ -62,11 +141,22 @@ describe('Spaces hierarchy', () => {
     vi.mocked(hierarchyApi.folders).mockResolvedValue([folder])
     vi.mocked(hierarchyApi.createList).mockResolvedValue({ ...list, folder: folder.id })
     renderSpaces()
-    const heading = (await screen.findByText(/Platform/)).closest('.hierarchy-node-title')!
-    await user.click(Array.from(heading.querySelectorAll('button')).find(button => button.textContent === '+ Portfolio')!)
+    await openSpace(user)
+    await user.click(await screen.findByRole('button', { name: 'Open Platform subspace' }))
+    await user.click(screen.getByRole('button', { name: '+ Portfolio' }))
     await user.type(screen.getByRole('textbox', { name: 'New portfolio name' }), 'Website Delivery')
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(hierarchyApi.createList).toHaveBeenCalledWith(space.id, 'Website Delivery', folder.id))
+  })
+
+  it('shows view-only users which portfolio task controls are unavailable', async () => {
+    vi.mocked(hierarchyApi.lists).mockResolvedValue([{ ...list, can_edit: false, can_manage: false }])
+    renderSpaces()
+    await openPortfolio()
+    expect(screen.getByText(/View only/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Manage statuses' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Status for Build endpoint' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Priority for Build endpoint' })).toBeDisabled()
   })
 
   it('opens a parent task and keeps its children in the subtask tree', async () => {
@@ -77,7 +167,7 @@ describe('Spaces hierarchy', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" workspaceName="Pratap Technocrats" onOpenTask={onOpenTask}/></QueryClientProvider>)
     expect(screen.getByRole('heading', { name: 'Pratap Technocrats' })).toBeInTheDocument()
-    await userEvent.click(await screen.findByRole('button', { name: 'Open API portfolio' }))
+    await openPortfolio()
     expect(screen.queryByRole('button', { name: 'Validation messages' })).not.toBeInTheDocument()
     await userEvent.click(await screen.findByRole('button', { name: 'Build endpoint' }))
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ subtasks: [child] }))
@@ -115,8 +205,8 @@ describe('Spaces hierarchy', () => {
   it('creates a space from the hierarchy screen', async () => {
     const user = userEvent.setup()
     renderSpaces()
-    await user.click(screen.getByRole('button', { name: '+ New Subspace' }))
-    await user.type(screen.getByRole('textbox', { name: 'New subspace name' }), 'Product')
+    await user.click(screen.getByRole('button', { name: '+ New Space' }))
+    await user.type(screen.getByRole('textbox', { name: 'New space name' }), 'Product')
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(hierarchyApi.createSpace).toHaveBeenCalledWith('Product', 'WORKSPACE'))
   })
@@ -124,8 +214,8 @@ describe('Spaces hierarchy', () => {
   it('creates a private Space and grants a workspace member access', async () => {
     const user = userEvent.setup()
     renderSpaces()
-    await user.click(screen.getByRole('button', { name: '+ New Subspace' }))
-    await user.type(screen.getByRole('textbox', { name: 'New subspace name' }), 'Private planning')
+    await user.click(screen.getByRole('button', { name: '+ New Space' }))
+    await user.type(screen.getByRole('textbox', { name: 'New space name' }), 'Private planning')
     await user.selectOptions(screen.getByRole('combobox', { name: 'New subspace visibility' }), 'PRIVATE')
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(hierarchyApi.createSpace).toHaveBeenCalledWith('Private planning', 'PRIVATE'))
@@ -139,7 +229,8 @@ describe('Spaces hierarchy', () => {
     vi.mocked(hierarchyApi.spaces).mockResolvedValue([{ ...space, visibility: 'PRIVATE', can_edit: false, can_manage: false }])
     renderSpaces()
     expect(await screen.findByText('Engineering')).toBeInTheDocument()
-    expect(screen.getByText('🔒 Private')).toBeInTheDocument()
+    expect(screen.getByLabelText('Private')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Open Engineering space' }))
     expect(screen.queryByRole('button', { name: '+ Task' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Access' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Archive' })).not.toBeInTheDocument()
@@ -149,6 +240,7 @@ describe('Spaces hierarchy', () => {
     const user = userEvent.setup()
     vi.mocked(hierarchyApi.folders).mockResolvedValue([{ id: 'folder-1', space: space.id, parent: null, name: 'Roadmap', position: 0, visibility: null }])
     renderSpaces()
+    await user.click(await screen.findByRole('button', { name: 'Open Engineering space' }))
     await user.click(await screen.findByRole('button', { name: 'Access Roadmap' }))
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Visibility for Roadmap' }), 'PRIVATE')
     await user.click(screen.getByRole('button', { name: 'Save visibility' }))
@@ -158,6 +250,7 @@ describe('Spaces hierarchy', () => {
   it('creates a task in a list and moves an existing task', async () => {
     const user = userEvent.setup()
     renderSpaces()
+    await openSpace(user)
     await user.click((await screen.findAllByRole('button', { name: '+ Task' }))[0])
     await user.type(screen.getByRole('textbox', { name: 'New task in API' }), 'Ship schema')
     await user.click(screen.getByRole('button', { name: 'Add task' }))
@@ -180,6 +273,7 @@ describe('Spaces hierarchy', () => {
   it('shows a task in both lists and removes only its additional membership', async () => {
     const user = userEvent.setup()
     renderSpaces()
+    await openSpace(user)
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Add existing task to Frontend' }), task.id)
     await waitFor(() => expect(homeApi.addTaskToList).toHaveBeenCalledWith(task.id, otherList.id))
     const remove = await screen.findByRole('button', { name: 'Remove Build endpoint from Frontend' })
@@ -192,12 +286,14 @@ describe('Spaces hierarchy', () => {
   it('moves a list within its siblings', async () => {
     const user = userEvent.setup()
     renderSpaces()
+    await openSpace(user)
     await user.click(await screen.findByRole('button', { name: 'Move API down' }))
     await waitFor(() => expect(hierarchyApi.reorder).toHaveBeenCalledWith('lists', [otherList.id, list.id]))
   })
 
   it('drags a List after a sibling', async () => {
     renderSpaces()
+    await openSpace()
     const transfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
     fireEvent.dragStart(await screen.findByRole('button', { name: 'Drag API to reorder' }), { dataTransfer: transfer })
     expect(transfer.setData).toHaveBeenCalledWith('text/plain', 'lists:list-1')
@@ -209,18 +305,14 @@ describe('Spaces hierarchy', () => {
     expect(vi.mocked(hierarchyApi.reorder).mock.calls[0]).toEqual(['lists', [otherList.id, list.id]])
   })
 
-  it('does not drag a List into a different Space', async () => {
+  it('keeps other spaces outside the current folder level', async () => {
     const anotherSpace = { ...space, id: 'space-2', name: 'Design' }
     const foreignList = { ...list, id: 'list-3', space: anotherSpace.id, name: 'Design backlog' }
     vi.mocked(hierarchyApi.spaces).mockResolvedValue([space, anotherSpace])
     vi.mocked(hierarchyApi.lists).mockResolvedValue([list, otherList, foreignList])
     renderSpaces()
-    const transfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
-    fireEvent.dragStart(await screen.findByRole('button', { name: 'Drag API to reorder' }), { dataTransfer: transfer })
-    const target = screen.getByRole('button', { name: 'Drag Design backlog to reorder' }).closest('.hierarchy-node-title')!
-    fireEvent.dragOver(target, { dataTransfer: transfer, clientY: 10 })
-    fireEvent.drop(target, { dataTransfer: transfer, clientY: 10 })
-    expect(hierarchyApi.reorder).not.toHaveBeenCalled()
+    await openSpace()
+    expect(screen.queryByRole('button', { name: 'Drag Design backlog to reorder' })).not.toBeInTheDocument()
   })
 
   it('drags a Group before an earlier sibling', async () => {
@@ -229,6 +321,7 @@ describe('Spaces hierarchy', () => {
       { id: 'group-2', list: list.id, name: 'Second', position: 1 },
     ])
     renderSpaces()
+    await openSpace()
     const transfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' }
     fireEvent.dragStart(await screen.findByRole('button', { name: 'Drag Second to reorder' }), { dataTransfer: transfer })
     const target = screen.getByRole('button', { name: 'Drag First to reorder' }).closest('.hierarchy-group')!
@@ -240,7 +333,8 @@ describe('Spaces hierarchy', () => {
   it('configures list statuses after turning off space inheritance', async () => {
     const user = userEvent.setup()
     renderSpaces()
-    await user.click((await screen.findAllByRole('button', { name: 'Statuses' }))[1])
+    await openSpace(user)
+    await user.click((await screen.findAllByRole('button', { name: 'Statuses' }))[0])
     await user.click(await screen.findByRole('radio', { name: 'Use custom statuses' }))
     await user.clear(screen.getByRole('textbox', { name: 'Status 1 name' }))
     await user.type(screen.getByRole('textbox', { name: 'Status 1 name' }), 'Ready')
@@ -253,7 +347,7 @@ describe('Spaces hierarchy', () => {
     const onOpenTask = vi.fn()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" onOpenTask={onOpenTask}/></QueryClientProvider>)
-    await user.click(await screen.findByRole('button', { name: 'Open API portfolio' }))
+    await openPortfolio(user)
     for (const view of ['Board', 'Calendar', 'Gantt', 'Table', 'List']) {
       const tab = screen.getByRole('button', { name: new RegExp(`^${view}$`) })
       await user.click(tab)

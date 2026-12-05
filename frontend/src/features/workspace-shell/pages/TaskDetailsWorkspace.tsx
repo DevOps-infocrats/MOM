@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CalendarDays, ChevronDown, Circle, Copy, Link2, ListChecks, MessageSquare, Plus, Send, Tag, UserRound, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, ChevronDown, Circle, Copy, Link2, ListChecks, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { homeApi, type Comment, type Task, type TaskStatus, type TaskCheckpoint, type TaskWorkItem, type TaskTimeEntry, type TaskProgressUpdate, type TaskReviewCycle, type TaskCustomField, type TaskDependencyEdge, type TaskDeploymentAttempt, type TaskScheduleRevision, type TaskAssignmentSnapshot } from '../../home/homeService'
+import { homeApi, type Task, type TaskStatus, type TaskStatusOption, type TaskCheckpoint, type TaskWorkItem, type TaskTimeEntry, type TaskProgressUpdate, type TaskReviewCycle, type TaskCustomField, type TaskDependencyEdge, type TaskDeploymentAttempt, type TaskScheduleRevision, type TaskAssignmentSnapshot } from '../../home/homeService'
 import { TaskStatusPicker } from './TaskStatusPicker'
+import { taskStatusColor } from '../../home/taskStatusColors'
 import { workspaceApi, type WorkspaceMember, type WorkspaceTeam } from '../../workspaces/workspaceService'
+import TaskConversationPanel from '../../chat/TaskConversationPanel'
 import './TaskDetailsWorkspace.css'
 
 type Props = {
   task: Task
+  workspaceId: string
   currentUserId: string
   teams: WorkspaceTeam[]
   members: WorkspaceMember[]
   candidates: Task[]
   statuses: TaskStatus[]
+  workdayMinutes: number
   onClose: () => void
   onSaved: (task: Task) => void
   onOpenTask: (task: Task) => void
@@ -21,6 +25,24 @@ type Props = {
 }
 
 const priorities: Task['priority'][] = ['URGENT', 'HIGH', 'NORMAL', 'LOW']
+type TimeUnit = 'minutes' | 'hours' | 'days'
+
+function TimeAmountInput({ label, value, onChange, workdayMinutes, min = 0, placeholder, onCommit, compact = false }: { label: string; value: number | null; onChange?: (minutes: number | null) => void; workdayMinutes: number; min?: number; placeholder?: string; onCommit?: (minutes: number | null) => void; compact?: boolean }) {
+  const [unit, setUnit] = useState<TimeUnit>('minutes')
+  const [draftMinutes, setDraftMinutes] = useState<number | null>(value)
+  useEffect(() => setDraftMinutes(value), [value])
+  const factor = unit === 'days' ? workdayMinutes : unit === 'hours' ? 60 : 1
+  const displayed = draftMinutes == null ? '' : String(Number((draftMinutes / factor).toFixed(2)))
+  const change = (raw: string) => {
+    const next = raw === '' ? null : Math.max(min, Math.round((Number(raw) || 0) * factor))
+    setDraftMinutes(next)
+    onChange?.(next)
+  }
+  return <span className={`task-duration-input ${compact ? 'compact' : ''}`}>
+    <input aria-label={`${label} in ${unit}`} type="number" min={min} step={unit === 'minutes' ? 1 : 0.25} value={displayed} placeholder={placeholder || unit} onChange={event => change(event.target.value)} onBlur={() => onCommit?.(draftMinutes)}/>
+    <select aria-label={`${label} unit`} title={`One workspace day equals ${workdayMinutes} working minutes`} value={unit} onChange={event => setUnit(event.target.value as TimeUnit)}><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option></select>
+  </span>
+}
 
 function initials(value: string) {
   return value.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(part => part[0].toUpperCase()).join('') || 'U'
@@ -30,15 +52,55 @@ function formatDate(value: string) {
   return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
+function formatTargetDate(value: string) {
+  return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
 function taskStatusLabel(status: string) {
   const defaults: Record<string, string> = { TODO: 'Assigned', IN_PROGRESS: 'In Progress', DEPLOYED: 'Deployed', TESTING: 'Testing', DONE: 'Done', CLOSED: 'Closed' }
   return defaults[status] || status.replaceAll('_', ' ')
+}
+
+function formatDuration(minutes: number | null | undefined, workdayMinutes: number) {
+  if (minutes == null) return 'Not set'
+  if (minutes >= workdayMinutes) return `${Number((minutes / workdayMinutes).toFixed(2))} days`
+  if (minutes >= 60) return `${Number((minutes / 60).toFixed(2))} hours`
+  return `${minutes} minutes`
 }
 
 function appendTaskSubtask(items: Task[], parentId: string, child: Task): Task[] {
   return items.map(item => item.id === parentId
     ? { ...item, subtasks: [...(item.subtasks || []), child] }
     : { ...item, subtasks: appendTaskSubtask(item.subtasks || [], parentId, child) })
+}
+
+function flattenTaskTree(items:Task[]):Task[] {
+  const seen=new Set<string>()
+  const flattened:Task[]=[]
+  const visit=(rows:Task[])=>rows.forEach(item=>{
+    if(seen.has(item.id))return
+    seen.add(item.id)
+    flattened.push(item)
+    visit(item.subtasks||[])
+  })
+  visit(items)
+  return flattened
+}
+
+function topTaskId(item:Task, byId:Map<string,Task>):string {
+  let current=item
+  const visited=new Set<string>()
+  while(current.parent&&!visited.has(current.parent)) {
+    visited.add(current.parent)
+    const parent=byId.get(current.parent)
+    if(!parent)break
+    current=parent
+  }
+  return current.id
+}
+
+function replaceTaskTree(items:Task[], updated:Task):Task[] {
+  return items.map(item=>item.id===updated.id?updated:{...item,subtasks:replaceTaskTree(item.subtasks||[],updated)})
 }
 
 function assignmentSummary(snapshot:TaskAssignmentSnapshot) {
@@ -54,13 +116,45 @@ function apiErrorMessage(error: unknown, fallback: string) {
   return typeof detail === 'string' ? detail : fallback
 }
 
-export default function TaskDetailsWorkspace({ task, currentUserId, teams, members, candidates, statuses, onClose, onSaved, onOpenTask, onRefresh }: Props) {
+type BlockedStatusNotice = { taskTitle: string; detail: string; blockedBy: { id: string; title: string; status: string; required_action: string }[] }
+
+function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask, onUpdateStatus, onReturnToTaskList }: {
+  notice: BlockedStatusNotice
+  candidates: Task[]
+  statuses: TaskStatus[]
+  onClose: () => void
+  onOpenTask: (task: Task) => void
+  onUpdateStatus: (task: Task, status: string) => Promise<unknown>
+  onReturnToTaskList: () => void
+}) {
+  const taskById = new Map(flattenTaskTree(candidates).map(task => [task.id, task]))
+  const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({})
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null)
+
+  return <div className="task-blocked-status-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="task-blocked-status-dialog" role="alertdialog" aria-modal="true" aria-labelledby="task-blocked-status-title">
+      <header><span className="task-blocked-status-icon"><Link2 size={18}/></span><button className="task-icon-button" aria-label="Close dependency notice" onClick={onClose}><X size={18}/></button></header>
+      <h2 id="task-blocked-status-title">Finish dependencies before changing status</h2>
+      <p><b>{notice.taskTitle}</b> is blocked. {notice.detail}</p>
+      {notice.blockedBy.length > 0 ? <ul>{notice.blockedBy.map(item => {
+        const dependency = taskById.get(item.id)
+        const options = dependency?.available_statuses?.length ? dependency.available_statuses : statuses.map((status, position) => ({ code: status.name, name: status.name, category: status.category || 'ACTIVE' as const, color: status.color, position }))
+        const currentStatus = statusOverrides[item.id] || dependency?.status || item.status
+        return <li key={item.id}>
+          <span><strong>{item.title}</strong><small>Current status: {taskStatusLabel(currentStatus)}</small></span>
+          <div className="task-blocked-status-actions"><b>{item.required_action}</b>{dependency && <TaskStatusPicker value={currentStatus} options={options} disabled={updatingTaskId === item.id} blocked={Boolean(dependency.is_blocked || dependency.is_waiting_buffer)} label={`Update status for dependency ${item.title}`} onChange={async value => { setUpdatingTaskId(item.id); try { await onUpdateStatus(dependency, value); setStatusOverrides(current => ({ ...current, [item.id]: value })) } catch { /* The parent mutation displays the relevant error or dependency notice. */ } finally { setUpdatingTaskId(null) } }}/>}<button type="button" className="task-blocked-open-task" disabled={!dependency} onClick={() => dependency && onOpenTask(dependency)}>Open task</button></div>
+        </li>
+      })}</ul> : <div className="task-blocked-status-buffer"><Circle size={16}/><span>Review this task’s dependency release conditions and any waiting buffer, then try again.</span></div>}
+      <footer><button type="button" className="task-blocked-return" onClick={onReturnToTaskList}>Return to task list</button><button type="button" className="task-primary-button" onClick={onClose}>Got it</button></footer>
+    </section>
+  </div>
+}
+
+export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, onClose, onSaved, onOpenTask, onRefresh }: Props) {
   const [draft, setDraft] = useState(task)
   const [isEditing, setIsEditing] = useState(false)
-  const [commentText, setCommentText] = useState('')
   const [checklistText, setChecklistText] = useState('')
   const [subtaskTitle, setSubtaskTitle] = useState('')
-  const [commentFilter, setCommentFilter] = useState('')
   const [checkpointTitle, setCheckpointTitle] = useState('')
   const [checkpointPercent, setCheckpointPercent] = useState('25')
   const [checkpointTargetDate, setCheckpointTargetDate] = useState('')
@@ -79,6 +173,15 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
   const [newFieldName, setNewFieldName] = useState('')
   const [newFieldType, setNewFieldType] = useState<TaskCustomField['field_type']>('TEXT')
   const [newFieldOptions, setNewFieldOptions] = useState('')
+  const [editingFieldId, setEditingFieldId] = useState<string|null>(null)
+  const [editingFieldName, setEditingFieldName] = useState('')
+  const [editingFieldType, setEditingFieldType] = useState<TaskCustomField['field_type']>('TEXT')
+  const [editingFieldOptions, setEditingFieldOptions] = useState('')
+  const [dependencyScope,setDependencyScope]=useState<'RELATED'|'WORKSPACE'>('RELATED')
+  const [dependencyKind,setDependencyKind]=useState<'ALL'|'TASK'|'SUBTASK'>('ALL')
+  const [dependencyTaskType,setDependencyTaskType]=useState<'ALL'|'TASK'|'MILESTONE'|'FORM_RESPONSE'|'MEETING_NOTE'>('ALL')
+  const [dependencyCandidateId,setDependencyCandidateId]=useState('')
+  const [blockedStatusNotice,setBlockedStatusNotice]=useState<BlockedStatusNotice|null>(null)
   const [deploymentOutcome, setDeploymentOutcome] = useState<TaskDeploymentAttempt['outcome']>('SUCCEEDED')
   const [deploymentEnvironment, setDeploymentEnvironment] = useState('')
   const [deploymentVersion, setDeploymentVersion] = useState('')
@@ -88,7 +191,15 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
   const [reviewNote, setReviewNote] = useState('')
   const queryClient = useQueryClient()
 
-  useEffect(() => { setDraft(task); setProgressPercent(String(task.progress_percent ?? 0)); setIsEditing(false) }, [task])
+  useEffect(() => { setIsEditing(false) }, [task.id])
+  useEffect(() => {
+    // Progress updates publish a new task snapshot without saving the form.
+    // Keep local edits while refreshing progress for the same open task.
+    setDraft(current => isEditing && current.id === task.id
+      ? current.progress_percent === task.progress_percent ? current : { ...current, progress_percent: task.progress_percent }
+      : task)
+  }, [task, isEditing])
+  useEffect(() => { setProgressPercent(String(task.progress_percent ?? 0)) }, [task.id, task.progress_percent])
   useEffect(() => {
     if (draft.assignee_ids.length !== 1) return
     const assigneeId = draft.assignee_ids[0]
@@ -125,18 +236,20 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
     queryFn: () => workspaceApi.teamMembers(selectedTeam!.workspace, selectedTeam!.id),
     enabled: Boolean(selectedTeam),
   })
-  const comments = useQuery({
-    queryKey: ['home-task-comments', task.id],
-    queryFn: () => homeApi.taskComments(task.id),
-  })
   const save = useMutation({
-    mutationFn: () => homeApi.updateTask({ ...draft, agent_assignee_ids: [], agent_assignee_allocations: [] }),
+    mutationFn: async () => {
+      const updated=await homeApi.updateTask({ ...draft, agent_assignee_ids: [], agent_assignee_allocations: [] })
+      if(draft.dependency_ids?.length)await homeApi.reorderDependencyEdges(task.id,draft.dependency_ids)
+      return updated
+    },
     onSuccess: async updated => {
       setDraft(updated)
       setIsEditing(false)
       onSaved(updated)
       await queryClient.invalidateQueries({ queryKey: ['home-task-schedule-revisions', task.id] })
       await queryClient.invalidateQueries({ queryKey: ['home-task-assignment-history', task.id] })
+      await queryClient.invalidateQueries({ queryKey: ['home-task-dependency-edges', task.id] })
+      await queryClient.invalidateQueries({ queryKey: ['home-tasks'] })
       toast.success('Task updated')
     },
     onError: error => toast.error(apiErrorMessage(error, 'Could not save task changes. Please try again.')),
@@ -194,6 +307,16 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
     onSuccess: async () => { setNewFieldName(''); setNewFieldOptions(''); await queryClient.invalidateQueries({ queryKey: ['home-task-custom-fields', task.id] }); toast.success('Custom field added') },
     onError: () => toast.error('Could not create this field. Check its name and options.'),
   })
+  const updateFieldDefinition = useMutation({
+    mutationFn: () => homeApi.updateTaskField(editingFieldId!, { name: editingFieldName.trim(), field_type: editingFieldType, options: editingFieldType === 'DROPDOWN' ? editingFieldOptions.split(',').map(option => option.trim()).filter(Boolean) : [] }),
+    onSuccess: async () => { setEditingFieldId(null); await queryClient.invalidateQueries({ queryKey: ['home-task-custom-fields', task.id] }); toast.success('Custom field updated') },
+    onError: error => toast.error(apiErrorMessage(error, 'Could not update this field. Check its name, options, and saved values.')),
+  })
+  const deleteFieldDefinition = useMutation({
+    mutationFn: (fieldId:string) => homeApi.deleteTaskField(fieldId),
+    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['home-task-custom-fields', task.id] }); toast.success('Custom field removed from this workspace') },
+    onError: error => toast.error(apiErrorMessage(error, 'Could not remove this field. Only workspace admins can manage shared fields.')),
+  })
   const saveCustomField = useMutation({
     mutationFn: ({ fieldId, value }: { fieldId: string; value: TaskCustomField['value'] }) => homeApi.setCustomField(task.id, fieldId, value),
     onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['home-task-custom-fields', task.id] }); toast.success('Field updated') },
@@ -235,16 +358,6 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
     onSuccess: async () => { setReviewNote(''); await queryClient.invalidateQueries({ queryKey: ['home-task-reviews', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-task-schedule-revisions', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-tasks'] }); onRefresh(); toast.success('Review decision recorded') },
     onError: () => toast.error('Could not submit this review decision.'),
   })
-  const postComment = useMutation({
-    mutationFn: () => homeApi.saveComment({ task: task.id, parent: null, body: commentText.trim(), assignee: null }),
-    onSuccess: async () => {
-      setCommentText('')
-      await queryClient.invalidateQueries({ queryKey: ['home-task-comments', task.id] })
-      await queryClient.invalidateQueries({ queryKey: ['home-comments'] })
-      toast.success('Comment posted')
-    },
-    onError: () => toast.error('Could not post this comment.'),
-  })
   const addSubtask = useMutation({
     mutationFn: ({ parentId, title }: { parentId: string; title: string }) => homeApi.addSubtask(parentId, title),
     onSuccess: async (created, { parentId }) => {
@@ -258,6 +371,27 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
     },
     onError: () => toast.error('Could not add the subtask.'),
   })
+  const changeTaskStatus = useMutation({
+    mutationFn: ({target,status}:{target:Task;status:string}) => homeApi.updateTaskStatus(target.id,status),
+    onSuccess: async (updated,{target}) => {
+      setDraft(current=>target.id===current.id
+        ? {...current,status:updated.status,completed_at:updated.completed_at,is_blocked:updated.is_blocked,readiness_state:updated.readiness_state,ready_at:updated.ready_at,forecast_start_at:updated.forecast_start_at,forecast_end_at:updated.forecast_end_at}
+        : {...current,subtasks:replaceTaskTree(current.subtasks||[],updated)})
+      await queryClient.invalidateQueries({queryKey:['home-tasks']})
+      await queryClient.invalidateQueries({queryKey:['home-task-schedule-revisions',target.id]})
+      onRefresh()
+      toast.success(`${target.title} status updated`)
+    },
+    onError: (error,{target}) => {
+      const response=error as {response?:{status?:number;data?:{detail?:unknown;blocked_by?:{id:string;title:string;status:string;required_action:string}[]}}}
+      if(response.response?.status===409||response.response?.data?.blocked_by){
+        const detail=typeof response.response?.data?.detail==='string'?response.response.data.detail:'This task cannot move forward until its dependency requirements are met.'
+        setBlockedStatusNotice({taskTitle:target.title,detail,blockedBy:response.response?.data?.blocked_by||[]})
+        return
+      }
+      toast.error(apiErrorMessage(error,'Could not update this task status.'))
+    },
+  })
 
   const statusOptions = useMemo(() => {
     const configured = draft.available_statuses?.length ? draft.available_statuses : statuses.map((item, position) => ({ code: item.name, name: item.name, category: 'ACTIVE' as const, color: item.color, position }))
@@ -270,20 +404,36 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
     return all
   }, [draft.available_statuses, draft.status, statuses])
 
-  const taskComments = (comments.data || []).filter(comment => comment.body.toLowerCase().includes(commentFilter.trim().toLowerCase()))
   const assignedMembers = members.filter(member => draft.assignee_ids.includes(member.user_id))
   const assigneeAllocations = draft.assignee_allocations || []
   const allocationTotal = assigneeAllocations.reduce((sum, row) => sum + row.allocation_percent, 0)
   const allocationsValid = assignedMembers.length === assigneeAllocations.length && (!assignedMembers.length || allocationTotal === 100)
+  const accountabilityRequired=assignedMembers.length>0&&!draft.accountable_person_id
   const selectedReviewers = members.filter(member => (draft.reviewer_ids || []).includes(member.user_id))
   const teamMemberIds = new Set((teamMembers.data || []).map(member => member.user_id))
   const outsideTeamIds = selectedTeam ? [...draft.assignee_ids, ...(draft.reviewer_ids || [])].filter((id, index, all) => all.indexOf(id) === index && !teamMemberIds.has(id)) : []
   const selectableMembers = selectedTeam ? members.filter(member => teamMemberIds.has(member.user_id) || draft.assignee_ids.includes(member.user_id) || (draft.reviewer_ids || []).includes(member.user_id)) : members
   const currentMember = members.find(member => member.user_id === currentUserId)
-  const blockedByIncomplete = (draft.dependency_ids || []).some(id => {
-    const dependency = candidates.find(candidate => candidate.id === id)
-    return dependency && !dependency.completed_at && !dependency.available_statuses?.some(option => option.code === dependency.status && ['DONE', 'CLOSED'].includes(option.category))
-  }) || draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT'
+  const dependencyCandidates=useMemo(()=>{
+    const flat=flattenTaskTree(candidates)
+    const byId=new Map(flat.map(item=>[item.id,item]))
+    const current=byId.get(task.id)||task
+    const currentRoot=topTaskId(current,byId)
+    const currentLists=new Set([current.work_list,...(current.list_ids||[])].filter((id):id is string=>Boolean(id)))
+    return flat.filter(candidate=>{
+      if(candidate.id===task.id)return false
+      const candidateLists=[candidate.work_list,...(candidate.list_ids||[])].filter(Boolean)
+      const sharesList=candidateLists.some(id=>currentLists.has(id as string))
+      const sharesHierarchy=topTaskId(candidate,byId)===currentRoot
+      if(dependencyScope==='RELATED'&&!sharesList&&!sharesHierarchy)return false
+      if(dependencyKind==='TASK'&&candidate.parent)return false
+      if(dependencyKind==='SUBTASK'&&!candidate.parent)return false
+      if(dependencyTaskType!=='ALL'&&(candidate.task_type||'TASK')!==dependencyTaskType)return false
+      return true
+    })
+  },[candidates,task,dependencyScope,dependencyKind,dependencyTaskType])
+  const candidatesById=useMemo(()=>new Map(flattenTaskTree(candidates).map(item=>[item.id,item])),[candidates])
+  const linkedDependencies=useMemo(()=> (draft.dependency_ids||[]).map(id=>candidatesById.get(id)).filter((item):item is Task=>Boolean(item)),[draft.dependency_ids,candidatesById])
   const update = <K extends keyof Task>(key: K, value: Task[K]) => setDraft(current => ({ ...current, [key]: value }))
   const updateDueDate = (value: string) => update('due_at', value ? new Date(`${value}T12:00:00`).toISOString() : null)
   const updateChecklist = (index: number) => update('checklist', (draft.checklist || []).map((item, itemIndex) => itemIndex === index ? { ...item, done: !item.done } : item))
@@ -296,11 +446,29 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
   const toggleAssignee = (id: string) => setDraft(current => {
     const assignee_ids = current.assignee_ids.includes(id) ? current.assignee_ids.filter(currentId => currentId !== id) : [...current.assignee_ids, id]
     const base=assignee_ids.length?Math.floor(100/assignee_ids.length):0, remainder=assignee_ids.length?100%assignee_ids.length:0
-    return { ...current, assignee_ids, assignee_allocations: assignee_ids.map((user_id, index) => ({ user_id, allocation_percent: base + (index < remainder ? 1 : 0) })), agent_assignee_ids: [], agent_assignee_allocations: [] }
+    const selected=members.filter(member=>assignee_ids.includes(member.user_id))
+    const managerIds=[...new Set(selected.map(member=>member.manager_id).filter((value):value is string=>Boolean(value)))]
+    const canResolve=selected.length===assignee_ids.length&&selected.length>0&&selected.every(member=>Boolean(member.manager_id))&&managerIds.length===1
+    const manager=canResolve?members.find(member=>member.user_id===managerIds[0]):undefined
+    const accountability=current.accountability_source==='MANUAL'?{}:{accountable_person_id:manager?.user_id||null,accountable_person_name:manager?.full_name||null,accountability_source:manager?'MANAGER' as const:'NONE' as const}
+    return { ...current, ...accountability, assignee_ids, assignee_allocations: assignee_ids.map((user_id, index) => ({ user_id, allocation_percent: base + (index < remainder ? 1 : 0) })), agent_assignee_ids: [], agent_assignee_allocations: [] }
+  })
+  const setAccountablePerson=(userId:string)=>setDraft(current=>{
+    if(userId){const member=members.find(item=>item.user_id===userId);return {...current,accountable_person_id:userId,accountable_person_name:member?.full_name||member?.email||null,accountability_source:'MANUAL',accountability_mode_changed:true}}
+    const selected=members.filter(member=>current.assignee_ids.includes(member.user_id))
+    const managerIds=[...new Set(selected.map(member=>member.manager_id).filter((value):value is string=>Boolean(value)))]
+    const manager=selected.length===current.assignee_ids.length&&selected.length>0&&selected.every(member=>Boolean(member.manager_id))&&managerIds.length===1?members.find(member=>member.user_id===managerIds[0]):undefined
+    return {...current,accountable_person_id:manager?.user_id||null,accountable_person_name:manager?.full_name||null,accountability_source:manager?'MANAGER':'NONE',accountability_mode_changed:true}
   })
   const updateAssigneeAllocation = (userId: string, allocationPercent: number) => update('assignee_allocations', assigneeAllocations.map(row => row.user_id === userId ? { ...row, allocation_percent: allocationPercent } : row))
   const toggleReviewer = (id: string) => setDraft(current => ({ ...current, reviewer_ids: (current.reviewer_ids || []).includes(id) ? (current.reviewer_ids || []).filter(currentId => currentId !== id) : [...(current.reviewer_ids || []), id] }))
   const toggleDependency = (id: string) => update('dependency_ids', (draft.dependency_ids || []).includes(id) ? (draft.dependency_ids || []).filter(current => current !== id) : [...(draft.dependency_ids || []), id])
+  const moveDependency = (id:string,delta:-1|1) => setDraft(current=>{
+    const ids=[...(current.dependency_ids||[])],index=ids.indexOf(id),next=index+delta
+    if(index<0||next<0||next>=ids.length)return current
+    ;[ids[index],ids[next]]=[ids[next],ids[index]]
+    return {...current,dependency_ids:ids}
+  })
   const copyTaskId = async () => {
     try {
       await navigator.clipboard.writeText(task.id)
@@ -309,7 +477,6 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
       toast.error('Clipboard access is unavailable in this browser.')
     }
   }
-  const commentAuthor = (comment: Comment) => members.find(member => member.user_id === comment.author)?.full_name || (comment.author === currentUserId ? 'You' : 'Workspace member')
 
   const addNestedSubtask = (parentId: string, title: string) => addSubtask.mutateAsync({ parentId, title })
 
@@ -321,24 +488,26 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
       </header>
       <div className="task-read-body">
         <main className="task-read-main">
-          <div className="task-read-badges">{(draft.work_list || selectedTeam?.name) && <span>{draft.work_list || selectedTeam?.name}</span>}<span className={`task-read-status ${draft.status.toLowerCase()}`}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span></div>
+          <div className="task-read-badges">{(draft.work_list || selectedTeam?.name) && <span>{draft.work_list || selectedTeam?.name}</span>}<span className={`task-read-status ${draft.status.toLowerCase()}`} style={{borderColor:taskStatusColor(draft),backgroundColor:`${taskStatusColor(draft)}18`,color:taskStatusColor(draft)}}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span></div>
           <h1>{draft.title}</h1>
           {draft.description?.trim() && <section className="task-read-section"><h2>Description</h2><div className="task-read-description">{draft.description}</div></section>}
           {(draft.checklist || []).length > 0 && <section className="task-read-section"><header><h2>Subtasks checklist</h2><span>{(draft.checklist || []).filter(item => item.done).length} of {(draft.checklist || []).length} complete ({Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%)</span></header><div className="task-read-progress"><i style={{ width: `${Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%` }}/></div><div className="task-read-checklist">{(draft.checklist || []).map((item, index) => <label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} readOnly/><span className={item.done ? 'is-done' : ''}>{item.text}</span></label>)}</div></section>}
-          {(draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT') && <div className="task-dependency-warning">{draft.readiness_state === 'WAITING_BUFFER' ? `Waiting for dependency buffer${draft.ready_at ? ` until ${formatDate(draft.ready_at)}` : ''}.` : draft.readiness_state === 'CONFLICT' ? 'Schedule conflict: review this task’s dependencies.' : 'Blocked until its dependencies are complete.'}</div>}
-          <section className="task-read-section"><header><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span></header>{(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask}/>}<TaskSubtaskAddForm parentTitle={draft.title} onAdd={title => addNestedSubtask(task.id, title)}/></section>
-          <section className="task-read-section task-read-comments"><header><h2>Comments</h2><span>{comments.data?.length || 0}</span><input aria-label="Search comments" value={commentFilter} onChange={event => setCommentFilter(event.target.value)} placeholder="Search comments"/></header>{comments.isLoading&&<p>Loading comments…</p>}{comments.isError&&<p role="alert">Comments could not be loaded. <button onClick={() => void comments.refetch()}>Retry</button></p>}{(comments.data || []).filter(comment => comment.body.toLowerCase().includes(commentFilter.trim().toLowerCase())).map(comment => <article className="task-comment" key={comment.id}><div className="task-comment-avatar">{initials(commentAuthor(comment))}</div><div><b>{commentAuthor(comment)}</b><small>{formatDate(comment.created_at)}</small><p>{comment.body}</p></div></article>)}<form className="task-comment-composer" onSubmit={event => { event.preventDefault(); if (commentText.trim()) postComment.mutate() }}><textarea aria-label="Write a comment" placeholder="Write a comment…" value={commentText} onChange={event => setCommentText(event.target.value)}/><button type="submit" disabled={!commentText.trim() || postComment.isPending}><Send size={15}/> Comment</button></form></section>
+          {(draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT') && <div className={`task-dependency-warning ${draft.readiness_state==='WAITING_DEPENDENCY'?'is-blocked':''}`} role="status"><div className="task-dependency-warning-copy"><strong>{draft.readiness_state === 'WAITING_BUFFER' ? `Waiting for dependency buffer${draft.ready_at ? ` until ${formatDate(draft.ready_at)}` : ''}.` : draft.readiness_state === 'CONFLICT' ? 'Schedule conflict: review this task’s dependencies.' : 'Blocked until its dependencies are complete.'}</strong><span>{draft.readiness_state==='WAITING_DEPENDENCY'?'Open a predecessor to review or update its status, or edit the dependency links.':'Review the linked tasks before continuing.'}</span></div>{linkedDependencies.length>0&&<div className="task-dependency-quick-list" aria-label="Linked dependency tasks">{linkedDependencies.map(dependency=><div className="task-dependency-quick-row" key={dependency.id}><span><b>{dependency.title}</b><small>{taskStatusLabel(dependency.status)}{dependency.is_blocked?' · blocked':''}</small></span><button type="button" onClick={()=>onOpenTask(dependency)}>Open / update</button></div>)}</div>}<button type="button" className="task-dependency-manage" onClick={()=>setIsEditing(true)}>Manage dependencies</button></div>}
+          <section className="task-read-section"><header><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span></header>{(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}<TaskSubtaskAddForm parentTitle={draft.title} onAdd={title => addNestedSubtask(task.id, title)}/></section>
+          <section className="task-read-section task-read-comments"><TaskConversationPanel workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></section>
         </main>
         <aside className="task-read-sidebar">
           <h2>Task properties</h2>
-          <ReadProperty label="Status" value={taskStatusLabel(draft.status)}/>
+          <div className="task-read-property task-read-status-property"><span>Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div>
           <ReadProperty label="Assignee" value={assignedMembers.map(member => member.full_name || member.email).join(', ') || 'Unassigned'}/>
+          <ReadProperty label="Accountable person" value={draft.accountable_person_name ? `${draft.accountable_person_name} · ${draft.accountability_source === 'MANUAL' ? 'Manual override' : 'Reporting manager'}` : 'Needs assignment'}/>
           <ReadProperty label="Priority" value={draft.priority}/>
-          <ReadProperty label="Due date" value={draft.due_at ? formatDate(draft.due_at) : 'No due date'}/>
+          <ReadProperty label="Target date" value={draft.due_at ? formatTargetDate(draft.due_at) : 'No target date'}/>
+          {draft.completed_at&&<ReadProperty label="Completed" value={formatDate(draft.completed_at)}/>}
           <ReadProperty label="Team" value={selectedTeam?.name || 'No team'}/>
           <ReadProperty label="Reviewers" value={selectedReviewers.map(member => member.full_name || member.email).join(', ') || 'None'}/>
           <div className="task-read-property"><span>Work progress</span><b>{draft.progress_percent ?? 0}%</b><div className="task-read-progress"><i style={{ width: `${draft.progress_percent ?? 0}%` }}/></div></div>
-          <ReadProperty label="Time estimate" value={draft.time_estimate_minutes ? `${Math.floor(draft.time_estimate_minutes / 60)}h ${draft.time_estimate_minutes % 60}m` : 'Not estimated'}/>
+          <ReadProperty label="Time estimate" value={draft.time_estimate_minutes ? formatDuration(draft.time_estimate_minutes, workdayMinutes) : 'Not estimated'}/>
           {!!draft.tags?.length && <div className="task-read-property"><span>Tags</span><div className="task-read-tags">{draft.tags.map(tag => <span key={tag}>{tag}</span>)}</div></div>}
           <div className="task-read-time"><header><h3>Time tracking</h3><span>{taskTimer.data?.task_id === task.id ? 'Timer running' : 'Ready'}</span></header>{taskTimer.data?.task_id === task.id ? <div className="task-read-time-actions"><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m` })()}</b><button className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop timer</button></div> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><button className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start timer</button></>}
             <form className="task-read-log-time" onSubmit={event => { event.preventDefault(); if (Number(timeMinutes) > 0) logTime.mutate() }}><input aria-label="Minutes worked" type="number" min="1" placeholder="Minutes" value={timeMinutes} onChange={event => setTimeMinutes(event.target.value)}/><input aria-label="Time entry note" placeholder="Work note" value={timeNote} onChange={event => setTimeNote(event.target.value)}/><button type="submit" disabled={Number(timeMinutes) <= 0 || logTime.isPending}>Log time</button></form>
@@ -347,6 +516,7 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
         </aside>
       </div>
     </section>
+    {blockedStatusNotice&&<BlockedStatusDialog notice={blockedStatusNotice} candidates={candidates} statuses={statuses} onClose={()=>setBlockedStatusNotice(null)} onOpenTask={onOpenTask} onUpdateStatus={(target,status)=>changeTaskStatus.mutateAsync({target,status})} onReturnToTaskList={()=>{onRefresh();setBlockedStatusNotice(null);onClose()}}/>}
   </div>
 
   return <div className="task-workspace-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
@@ -369,28 +539,29 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
 
           <div className="task-detail-properties">
             <label className="task-property"><span><Circle size={16}/> Task type</span><select aria-label="Task type" value={draft.task_type || 'TASK'} onChange={event => update('task_type', event.target.value as NonNullable<Task['task_type']>)}><option value="TASK">Task</option><option value="MILESTONE">Milestone</option><option value="FORM_RESPONSE">Form response</option><option value="MEETING_NOTE">Meeting note</option></select></label>
-            <div className="task-property"><span><Circle size={16}/> Status</span><TaskStatusPicker value={draft.status} options={statusOptions} onChange={value => update('status', value)} blocked={blockedByIncomplete}/></div>
+            <div className="task-property"><span><Circle size={16}/> Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div>
             <div className="task-assignment-property"><span><UserRound size={16}/> Assign</span><details className="task-assignment-picker"><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} onChange={() => toggleAssignee(member.user_id)}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableMembers.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
-            <label className="task-property"><span><CalendarDays size={16}/> Due date</span><input aria-label="Task due date" type="date" value={draft.due_at?.slice(0, 10) || ''} onInput={event => updateDueDate(event.currentTarget.value)} onChange={event => updateDueDate(event.target.value)}/></label>
+            <label className="task-property"><span><UserRound size={16}/> Accountable person</span><select aria-label="Accountable person" value={draft.accountability_source==='MANUAL'?draft.accountable_person_id||'':''} onChange={event=>setAccountablePerson(event.target.value)}><option value="">{draft.accountable_person_name&&draft.accountability_source==='MANAGER'?`Reporting manager · ${draft.accountable_person_name}`:'Use assignee reporting manager'}</option>{members.filter(member=>member.state==='ACTIVE').map(member=><option key={member.user_id} value={member.user_id}>{member.full_name||member.email}</option>)}</select><small>{draft.accountability_source==='MANUAL'?'Manual override':'Automatically derived from the assignee’s reporting manager'}</small></label>
+            <label className="task-property"><span><CalendarDays size={16}/> Target date</span><input aria-label="Task target date" type="date" value={draft.due_at?.slice(0, 10) || ''} onInput={event => updateDueDate(event.currentTarget.value)} onChange={event => updateDueDate(event.target.value)}/></label>
             <label className="task-property"><span><Circle size={16}/> Priority</span><select aria-label="Task priority" value={draft.priority} onChange={event => update('priority', event.target.value as Task['priority'])}>{priorities.map(value => <option key={value} value={value}>{value[0] + value.slice(1).toLowerCase()}</option>)}</select></label>
             <label className="task-property"><span><Tag size={16}/> Tags</span><input aria-label="Task tags" value={(draft.tags || []).join(', ')} placeholder="Add tags" onChange={event => update('tags', event.target.value.split(',').map(tag => tag.trim()).filter(Boolean))}/></label>
-            <label className="task-property"><span><ListChecks size={16}/> Time estimate</span><span className="task-estimate-input"><input aria-label="Task estimate in minutes" type="number" min="0" value={draft.time_estimate_minutes ?? ''} placeholder="Minutes" onChange={event => update('time_estimate_minutes', event.target.value ? Number(event.target.value) : null)}/><small>min</small></span></label>
+            <label className="task-property"><span><ListChecks size={16}/> Time estimate</span><TimeAmountInput label="Task estimate" value={draft.time_estimate_minutes??null} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('time_estimate_minutes',value)}/></label>
             <div className="task-property"><span><ListChecks size={16}/> Track time</span><span className="task-timer-control">{taskTimer.data?.task_id === task.id ? <><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m ${total % 60}s` })()}</b><button type="button" className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop</button></> : taskTimer.data ? <small>Timer running on another task</small> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><input aria-label="Timer tags, comma separated" placeholder="Tags" value={timerTags} onChange={event=>setTimerTags(event.target.value)}/><label className="task-time-billable"><input type="checkbox" checked={timerBillable} onChange={event=>setTimerBillable(event.target.checked)}/> Billable</label><button type="button" className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start</button></>}</span></div>
             <div className="task-property"><span><Circle size={16}/> Work progress</span><span className="task-progress-value"><b>{draft.progress_percent ?? 0}%</b><span className="task-progress-track"><i style={{ width: `${draft.progress_percent ?? 0}%` }}/></span></span></div>
           </div>
           {selectedTeam&&(teamMembers.isLoading?<p className="task-team-membership-note">Loading {selectedTeam.name} members…</p>:teamMembers.isError?<p className="task-team-membership-note warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>:outsideTeamIds.length>0?<p className="task-team-membership-note warning">Remove assignees and reviewers outside {selectedTeam.name} before saving. New selections are limited to team members.</p>:<p className="task-team-membership-note">Assignees and reviewers are selected from {selectedTeam.name} members.</p>)}
 
           <details className="task-planning-details" open>
-            <summary><span>Planning &amp; review</span><span>Schedule, buffers, and approvals <ChevronDown size={15}/></span></summary>
+            <summary><span>Planning &amp; review</span><span>Schedule, buffers · 1 day = {Number((workdayMinutes/60).toFixed(2))} work hours <ChevronDown size={15}/></span></summary>
             <div className="task-detail-properties task-detail-properties-secondary">
             <div className="task-property"><span><UserRound size={16}/> Reviewers</span><details className="task-picker"><summary>{selectedReviewers.length ? selectedReviewers.map(member => member.full_name).join(', ') : 'Add reviewers'} <ChevronDown size={14}/></summary><div className="task-picker-menu">{selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={`Reviewer ${member.full_name || member.email}`} checked={(draft.reviewer_ids || []).includes(member.user_id)} onChange={() => toggleReviewer(member.user_id)}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}</div></details></div>
             <label className="task-property"><span><UserRound size={16}/> Review policy</span><select aria-label="Review policy" value={draft.review_policy || 'NONE'} onChange={event => update('review_policy', event.target.value as NonNullable<Task['review_policy']>)}><option value="NONE">No review</option><option value="ANY">Any reviewer</option><option value="ALL">All reviewers</option><option value="QUORUM">Quorum</option></select></label>
             {draft.review_policy === 'QUORUM' && <label className="task-property"><span><UserRound size={16}/> Required approvals</span><span className="task-estimate-input"><input aria-label="Review quorum" type="number" min="1" max={Math.max(1, selectedReviewers.length)} value={draft.review_quorum || 1} onChange={event => update('review_quorum', Math.max(1, Number(event.target.value) || 1))}/><small>reviewers</small></span></label>}
             <label className="task-property"><span><CalendarDays size={16}/> Planned start</span><input aria-label="Planned start" type="date" value={draft.planned_start_date || draft.planned_start_at?.slice(0,10) || ''} onInput={event=>update('planned_start_date',event.currentTarget.value || null)} onChange={event=>update('planned_start_date',event.target.value || null)}/></label>
-            <label className="task-property"><span><ListChecks size={16}/> Planned duration</span><span className="task-estimate-input"><input aria-label="Planned duration in minutes" type="number" min="1" value={draft.planned_duration_minutes??''} placeholder="Minutes" onChange={event=>update('planned_duration_minutes',event.target.value?Number(event.target.value):null)}/><small>min</small></span></label>
+            <label className="task-property"><span><ListChecks size={16}/> Planned duration</span><TimeAmountInput label="Planned duration" value={draft.planned_duration_minutes??null} workdayMinutes={workdayMinutes} min={1} onChange={value=>update('planned_duration_minutes',value)}/></label>
             <div className="task-property"><span><CalendarDays size={16}/> Forecast start</span><span className="task-property-value">{draft.forecast_start_at ? formatDate(draft.forecast_start_at) : 'Set a planned start or forecastable dependency'}</span></div>
             <div className="task-property"><span><CalendarDays size={16}/> Forecast finish</span><span className="task-property-value">{draft.forecast_end_at ? formatDate(draft.forecast_end_at) : 'Set a planned start and duration'}</span></div>
-            <label className="task-property"><span><CalendarDays size={16}/> Dependency buffer</span><span className="task-estimate-input"><input aria-label="Dependency buffer in minutes" type="number" min="0" value={draft.dependency_buffer_minutes??0} onChange={event=>update('dependency_buffer_minutes',Math.max(0,Number(event.target.value)||0))}/><small>min</small></span></label>
+            <label className="task-property"><span><CalendarDays size={16}/> Dependency buffer</span><TimeAmountInput label="Dependency buffer" value={draft.dependency_buffer_minutes??0} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('dependency_buffer_minutes',value??0)}/></label>
             </div>
           </details>
 
@@ -413,7 +584,7 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
             {(scheduleRevisions.data||[]).slice().reverse().map((revision:TaskScheduleRevision)=><article className="task-schedule-revision" key={revision.id}>
               <div className="task-schedule-revision-heading"><strong>{revision.kind==='BASELINE'?'Original baseline':revision.kind==='PLAN_CHANGE'?'Plan updated':'Forecast recalculated'}</strong><span>r{revision.revision} · {new Date(revision.created_at).toLocaleString()}</span></div>
               <p>{revision.reason||revision.cause.replaceAll('_',' ').toLowerCase()}</p>
-              <div className="task-schedule-revision-dates"><span>Planned start <b>{revision.planned_start_date|| (revision.planned_start_at?formatDate(revision.planned_start_at):'Not set')}</b></span><span>Forecast start <b>{revision.forecast_start_at?formatDate(revision.forecast_start_at):'Not ready'}</b></span><span>Forecast finish <b>{revision.forecast_finish_at?formatDate(revision.forecast_finish_at):'Not scheduled'}</b></span><span>Duration <b>{revision.planned_duration_minutes==null?'Not set':`${revision.planned_duration_minutes} min`}</b></span><span>Buffer <b>{revision.dependency_buffer_minutes} min</b></span></div>
+              <div className="task-schedule-revision-dates"><span>Planned start <b>{revision.planned_start_date|| (revision.planned_start_at?formatDate(revision.planned_start_at):'Not set')}</b></span><span>Forecast start <b>{revision.forecast_start_at?formatDate(revision.forecast_start_at):'Not ready'}</b></span><span>Forecast finish <b>{revision.forecast_finish_at?formatDate(revision.forecast_finish_at):'Not scheduled'}</b></span><span>Duration <b>{formatDuration(revision.planned_duration_minutes,workdayMinutes)}</b></span><span>Buffer <b>{formatDuration(revision.dependency_buffer_minutes,workdayMinutes)}</b></span></div>
             </article>)}
             {!scheduleRevisions.isLoading&&!scheduleRevisions.isError&&!scheduleRevisions.data?.length&&<p className="task-team-membership-note">Schedule history appears once a planned start, due date, or duration is saved.</p>}
           </div>
@@ -422,7 +593,20 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
 
           <div className="task-detail-section task-custom-fields">
             <header><h2>Custom fields</h2><span>{customFields.data?.length || 0}</span></header>
-            {(customFields.data || []).map(field => <label className="task-property" key={field.id}><span>{field.name}</span>{field.field_type === 'CHECKBOX' ? <input aria-label={field.name} type="checkbox" checked={field.value === true} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.checked })}/> : field.field_type === 'DROPDOWN' ? <select aria-label={field.name} value={String(field.value ?? '')} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.value || null })}><option value="">Select…</option>{field.options.map(option => <option key={option} value={option}>{option}</option>)}</select> : <input aria-label={field.name} type={field.field_type === 'NUMBER' ? 'number' : field.field_type === 'DATE' ? 'date' : 'text'} defaultValue={field.value == null ? '' : String(field.value)} onBlur={event => { const raw = event.target.value; const value = raw === '' ? null : field.field_type === 'NUMBER' ? Number(raw) : raw; if (value !== field.value) saveCustomField.mutate({ fieldId: field.id, value }) }}/>}</label>)}
+            <p className="task-custom-fields-help">Add workspace-wide details that don’t have a standard field, such as a reference number, environment, or component. Each task keeps its own value. Workspace admins can edit or remove these fields.</p>
+            {(customFields.data || []).map(field => <div className="task-custom-field-row" key={field.id}>
+              {editingFieldId === field.id ? <form className="task-custom-field-editor" onSubmit={event=>{event.preventDefault();if(editingFieldName.trim()&&(editingFieldType!=='DROPDOWN'||editingFieldOptions.trim()))updateFieldDefinition.mutate()}}>
+                <input aria-label="Edit custom field name" value={editingFieldName} onChange={event=>setEditingFieldName(event.target.value)} placeholder="Field name"/>
+                <select aria-label="Edit custom field type" value={editingFieldType} onChange={event=>setEditingFieldType(event.target.value as TaskCustomField['field_type'])}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="DATE">Date</option><option value="DROPDOWN">Dropdown</option><option value="CHECKBOX">Checkbox</option></select>
+                {editingFieldType==='DROPDOWN'&&<input aria-label="Edit custom field options" value={editingFieldOptions} onChange={event=>setEditingFieldOptions(event.target.value)} placeholder="Options, separated by commas"/>}
+                <button type="submit" className="task-secondary-button" disabled={!editingFieldName.trim()||updateFieldDefinition.isPending||(editingFieldType==='DROPDOWN'&&!editingFieldOptions.trim())}>{updateFieldDefinition.isPending?'Saving…':'Save field'}</button>
+                <button type="button" className="task-icon-button" onClick={()=>setEditingFieldId(null)}>Cancel</button>
+                {(field.field_type!==editingFieldType|| (field.field_type==='DROPDOWN'&&field.options.join(', ')!==editingFieldOptions))&&<small>Saved values on other tasks must match the new type or dropdown options.</small>}
+              </form> : <>
+                <label className="task-property"><span>{field.name}</span>{field.field_type === 'CHECKBOX' ? <input aria-label={field.name} type="checkbox" checked={field.value === true} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.checked })}/> : field.field_type === 'DROPDOWN' ? <select aria-label={field.name} value={String(field.value ?? '')} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.value || null })}><option value="">Select…</option>{field.options.map(option => <option key={option} value={option}>{option}</option>)}</select> : <input aria-label={field.name} type={field.field_type === 'NUMBER' ? 'number' : field.field_type === 'DATE' ? 'date' : 'text'} defaultValue={field.value == null ? '' : String(field.value)} onBlur={event => { const raw = event.target.value; const value = raw === '' ? null : field.field_type === 'NUMBER' ? Number(raw) : raw; if (value !== field.value) saveCustomField.mutate({ fieldId: field.id, value }) }}/>}</label>
+                <div className="task-custom-field-actions"><button type="button" className="task-icon-button" aria-label={`Edit ${field.name}`} title="Edit field" onClick={()=>{setEditingFieldId(field.id);setEditingFieldName(field.name);setEditingFieldType(field.field_type);setEditingFieldOptions(field.options.join(', '))}}><Pencil size={15}/></button><button type="button" className="task-icon-button danger" aria-label={`Remove ${field.name}`} title="Remove field" onClick={()=>{if(window.confirm(`Remove “${field.name}” from this workspace? Its saved values on all tasks will also be deleted.`))deleteFieldDefinition.mutate(field.id)}} disabled={deleteFieldDefinition.isPending}><Trash2 size={15}/></button></div>
+              </>}
+            </div>)}
             <details className="task-add-field"><summary><Plus size={15}/> Add fields</summary><form onSubmit={event => { event.preventDefault(); if (newFieldName.trim()) createField.mutate() }}><input aria-label="New custom field name" placeholder="Field name" value={newFieldName} onChange={event => setNewFieldName(event.target.value)}/><select aria-label="New custom field type" value={newFieldType} onChange={event => setNewFieldType(event.target.value as TaskCustomField['field_type'])}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="DATE">Date</option><option value="DROPDOWN">Dropdown</option><option value="CHECKBOX">Checkbox</option></select>{newFieldType === 'DROPDOWN' && <input aria-label="Custom field options" placeholder="Options, separated by commas" value={newFieldOptions} onChange={event => setNewFieldOptions(event.target.value)}/>}<button type="submit" className="task-secondary-button" disabled={!newFieldName.trim() || createField.isPending || (newFieldType === 'DROPDOWN' && !newFieldOptions.trim())}>{createField.isPending ? 'Adding…' : 'Add field'}</button></form></details>
           </div>
 
@@ -479,22 +663,22 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
 
           <div className="task-detail-section">
             <header><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span></header>
-            {(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask}/>}
+            {(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}
             <form className="task-inline-add" onSubmit={event => { event.preventDefault(); if (subtaskTitle.trim()) addSubtask.mutate({parentId:task.id,title:subtaskTitle.trim()}) }}><input aria-label="New subtask title" placeholder="Add a subtask" value={subtaskTitle} onChange={event => setSubtaskTitle(event.target.value)}/><button type="submit" aria-label="Create subtask" disabled={!subtaskTitle.trim() || addSubtask.isPending}><Plus size={16}/></button></form>
           </div>
 
           <div className="task-detail-section">
             <header><h2>Dependencies</h2><span>{(draft.dependency_ids || []).length}</span></header>
-            {draft.readiness_state === 'WAITING_DEPENDENCY' && <p className="task-dependency-warning" role="status">Waiting for each predecessor's release condition.</p>}
+            {draft.readiness_state === 'WAITING_DEPENDENCY' && <p className="task-dependency-warning is-blocked" role="status">Waiting for each predecessor's release condition.</p>}
             {draft.readiness_state === 'WAITING_BUFFER' && <p className="task-dependency-warning" role="status">Buffer period in progress. Earliest start: {draft.ready_at ? formatDate(draft.ready_at) : 'calculating'}.</p>}
             {draft.readiness_state === 'CONFLICT' && <p className="task-dependency-warning" role="alert">Schedule conflict: a predecessor release condition is no longer satisfied after this task started. Review the task plan before continuing.</p>}
-            {draft.ready_at && <p className="task-dependency-ready">Forecast ready {formatDate(draft.ready_at)} · includes {draft.dependency_buffer_minutes || 0} min buffer</p>}
-            {(draft.dependency_ids || []).map(id => {
-              const linked = candidates.find(candidate => candidate.id === id)
+            {draft.ready_at && <p className="task-dependency-ready">Forecast ready {formatDate(draft.ready_at)} · includes {formatDuration(draft.dependency_buffer_minutes||0,workdayMinutes)} buffer</p>}
+            {(draft.dependency_ids || []).map((id,index) => {
+              const linked = flattenTaskTree(candidates).find(candidate => candidate.id === id)
               const edge = dependencyEdges.data?.find(item=>item.predecessor_id===id)
-              return <div className="task-edge-config" key={id}><div className="task-dependency-row"><Link2 size={15}/><span>{linked?.title || edge?.predecessor_title || 'Linked task'}</span><button aria-label={`Remove dependency ${linked?.title || edge?.predecessor_title || 'linked task'}`} onClick={() => { toggleDependency(id); removeDependency.mutate(id) }}><X size={14}/></button></div>{edge && <div className="task-edge-options"><label>Release when<select aria-label={`Release condition for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.release_condition} onChange={event=>saveDependencyEdge.mutate({...edge,release_condition:event.target.value as TaskDependencyEdge['release_condition']})}><option value="COMPLETE">Task is complete</option><option value="APPROVED">Task is approved</option><option value="DEPLOYED">Deployment succeeds</option></select></label><label>Buffer override<input aria-label={`Buffer override for ${linked?.title || edge.predecessor_title || 'dependency'}`} type="number" min="0" placeholder={`${draft.dependency_buffer_minutes||0} min default`} defaultValue={edge.buffer_override_minutes??''} onBlur={event=>{const value=event.target.value===''?null:Number(event.target.value);if(value!==edge.buffer_override_minutes)saveDependencyEdge.mutate({...edge,buffer_override_minutes:value})}}/><small>minutes</small></label></div>}</div>
+              return <div className="task-edge-config" key={id}><div className="task-dependency-row"><span className="task-dependency-order">{index+1}</span><Link2 size={15}/><span>{linked?.parent?'↳ Subtask · ':''}{linked?.title || edge?.predecessor_title || 'Linked task'}</span><button type="button" className="task-dependency-open" disabled={!linked} onClick={()=>linked&&onOpenTask(linked)}>Open / update</button><div className="task-dependency-order-actions"><button type="button" aria-label={`Move ${linked?.title||'dependency'} up`} title="Move earlier in dependency order" disabled={index===0} onClick={()=>moveDependency(id,-1)}><ArrowUp size={14}/></button><button type="button" aria-label={`Move ${linked?.title||'dependency'} down`} title="Move later in dependency order" disabled={index===(draft.dependency_ids||[]).length-1} onClick={()=>moveDependency(id,1)}><ArrowDown size={14}/></button><button type="button" aria-label={`Remove dependency ${linked?.title || edge?.predecessor_title || 'linked task'}`} onClick={() => { toggleDependency(id); removeDependency.mutate(id) }}><X size={14}/></button></div></div>{edge && <div className="task-edge-options"><label>Release when<select aria-label={`Release condition for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.release_condition} onChange={event=>saveDependencyEdge.mutate({...edge,release_condition:event.target.value as TaskDependencyEdge['release_condition']})}><option value="COMPLETE">Task is complete</option><option value="APPROVED">Task is approved</option><option value="DEPLOYED">Deployment succeeds</option></select></label><label>Buffer override<TimeAmountInput compact label={`Buffer override for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.buffer_override_minutes} workdayMinutes={workdayMinutes} min={0} placeholder={`Default · ${draft.dependency_buffer_minutes||0} min`} onCommit={value=>{if(value!==edge.buffer_override_minutes)saveDependencyEdge.mutate({...edge,buffer_override_minutes:value})}}/></label></div>}</div>
             })}
-            <details className="task-dependency-picker"><summary><Plus size={15}/> Relate an item or add dependency</summary><div className="task-picker-menu">{candidates.filter(candidate => candidate.id !== task.id).map(candidate => <label key={candidate.id}><input type="checkbox" checked={(draft.dependency_ids || []).includes(candidate.id)} onChange={() => toggleDependency(candidate.id)}/><span>{candidate.title}</span></label>)}</div></details>
+            <details className="task-dependency-picker"><summary><Plus size={15}/> Add task dependency</summary><div className="task-dependency-picker-content"><div className="task-dependency-filters"><label>Search scope<select aria-label="Dependency search scope" value={dependencyScope} onChange={event=>setDependencyScope(event.target.value as 'RELATED'|'WORKSPACE')}><option value="RELATED">Related tasks</option><option value="WORKSPACE">All workspace tasks</option></select></label><label>Hierarchy<select aria-label="Dependency hierarchy filter" value={dependencyKind} onChange={event=>setDependencyKind(event.target.value as 'ALL'|'TASK'|'SUBTASK')}><option value="ALL">Tasks and subtasks</option><option value="TASK">Tasks only</option><option value="SUBTASK">Subtasks only</option></select></label><label>Item type<select aria-label="Dependency item type filter" value={dependencyTaskType} onChange={event=>setDependencyTaskType(event.target.value as typeof dependencyTaskType)}><option value="ALL">All types</option><option value="TASK">Task</option><option value="MILESTONE">Milestone</option><option value="FORM_RESPONSE">Form response</option><option value="MEETING_NOTE">Meeting note</option></select></label></div><div className="task-dependency-select-row"><select aria-label="Choose a task dependency" value={dependencyCandidateId} onChange={event=>setDependencyCandidateId(event.target.value)}><option value="">Choose a task or subtask…</option>{dependencyCandidates.filter(candidate=>!(draft.dependency_ids||[]).includes(candidate.id)).map(candidate=><option key={candidate.id} value={candidate.id}>{candidate.parent?'↳ Subtask':'Task'} · {candidate.title}</option>)}</select><button type="button" className="task-secondary-button" disabled={!dependencyCandidateId} onClick={()=>{toggleDependency(dependencyCandidateId);setDependencyCandidateId('')}}>Add dependency</button></div><small>{dependencyScope==='RELATED'?'Related tasks are from the same list or task hierarchy.':'Choose from any task you can access in this workspace.'} Reorder dependencies above to show the intended sequence; each listed task independently blocks this task until its release condition is met.</small>{dependencyCandidates.filter(candidate=>!(draft.dependency_ids||[]).includes(candidate.id)).length===0&&<small>No matching tasks. Try another hierarchy or item type filter.</small>}</div></details>
           </div>
 
           <div className="task-detail-section">
@@ -504,24 +688,13 @@ export default function TaskDetailsWorkspace({ task, currentUserId, teams, membe
             <small>Deployment results are manually recorded here; this does not run a deploy pipeline.</small>
           </div>
 
-          <footer className="task-detail-savebar"><span>{teamMembers.isError?'Team membership could not be loaded. Retry before saving.':outsideTeamIds.length?'Resolve team membership for assignees/reviewers before saving.':!allocationsValid?'Assignee effort allocations must total 100%.':save.isError ? 'Changes could not be saved.' : 'Changes are saved when you click Save.'}</span><button className="task-primary-button" disabled={save.isPending || teamMembers.isLoading || teamMembers.isError || outsideTeamIds.length>0 || !allocationsValid || !draft.title.trim()} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save changes'}</button></footer>
+          <footer className="task-detail-savebar"><span>{teamMembers.isError?'Team membership could not be loaded. Retry before saving.':outsideTeamIds.length?'Resolve team membership for assignees/reviewers before saving.':!allocationsValid?'Assignee effort allocations must total 100%.':accountabilityRequired?'Select an accountable person or configure the reporting manager.':save.isError ? 'Changes could not be saved.' : 'Changes are saved when you click Save.'}</span><button className="task-primary-button" disabled={save.isPending || teamMembers.isLoading || teamMembers.isError || outsideTeamIds.length>0 || !allocationsValid || accountabilityRequired || !draft.title.trim()} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save changes'}</button></footer>
         </main>
 
-        <aside className="task-comments-panel">
-          <header><div><MessageSquare size={17}/><h2>Comments</h2><span>{comments.data?.length || 0}</span></div><input aria-label="Search comments" value={commentFilter} onChange={event => setCommentFilter(event.target.value)} placeholder="Search"/></header>
-          <div className="task-comments-list" aria-live="polite">
-            {comments.isLoading && <p className="task-comments-message">Loading comments…</p>}
-            {comments.isError && <div className="task-comments-message" role="alert">Comments could not be loaded. <button onClick={() => void comments.refetch()}>Retry</button></div>}
-            {!comments.isLoading && !comments.isError && taskComments.length === 0 && <div className="task-comments-empty"><MessageSquare size={26}/><strong>{commentFilter ? 'No matching comments' : 'Start the conversation'}</strong><p>Share a progress update, ask a question, or call out a blocker.</p></div>}
-            {taskComments.map(comment => <article className="task-comment" key={comment.id}><span className="task-comment-avatar">{initials(commentAuthor(comment))}</span><div><header><b>{commentAuthor(comment)}</b><time>{formatDate(comment.created_at)}</time></header><p>{comment.body}</p></div></article>)}
-          </div>
-          <form className="task-comment-composer" onSubmit={event => { event.preventDefault(); if (commentText.trim()) postComment.mutate() }}>
-            <textarea aria-label="Write a comment" placeholder="Write a comment…" value={commentText} onChange={event => setCommentText(event.target.value)}/>
-            <div><span>Comments notify task participants.</span><button type="submit" aria-label="Post comment" disabled={!commentText.trim() || postComment.isPending}><Send size={16}/>{postComment.isPending ? 'Posting…' : 'Send'}</button></div>
-          </form>
-        </aside>
+        <aside className="task-comments-panel"><TaskConversationPanel workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></aside>
       </div>
     </section>
+    {blockedStatusNotice&&<BlockedStatusDialog notice={blockedStatusNotice} candidates={candidates} statuses={statuses} onClose={()=>setBlockedStatusNotice(null)} onOpenTask={onOpenTask} onUpdateStatus={(target,status)=>changeTaskStatus.mutateAsync({target,status})} onReturnToTaskList={()=>{onRefresh();setBlockedStatusNotice(null);onClose()}}/>}
   </div>
 }
 
@@ -549,9 +722,9 @@ function TaskSubtaskAddForm({ parentTitle, onAdd }: { parentTitle: string; onAdd
   return <details className="task-subtask-add"><summary><Plus size={14}/> Add subtask</summary><form onSubmit={event => void submit(event)}><input aria-label={`Subtask title under ${parentTitle}`} placeholder={`Add a subtask to ${parentTitle}`} value={title} onChange={event => setTitle(event.target.value)}/><button type="submit" aria-label={`Create subtask under ${parentTitle}`} disabled={!title.trim() || isSaving}><Plus size={15}/></button></form></details>
 }
 
-function TaskSubtaskTree({ tasks, onOpenTask, onAddSubtask, depth = 0 }: { tasks: Task[]; onOpenTask: (task: Task) => void; onAddSubtask: (parentId: string, title: string) => Promise<unknown>; depth?: number }) {
+function TaskSubtaskTree({ tasks, onOpenTask, onAddSubtask, onStatusChange, fallbackStatuses, isSaving, depth = 0 }: { tasks: Task[]; onOpenTask: (task: Task) => void; onAddSubtask: (parentId: string, title: string) => Promise<unknown>; onStatusChange:(task:Task,status:string)=>void; fallbackStatuses:TaskStatusOption[]; isSaving:boolean; depth?: number }) {
   return <div className="task-subtask-tree">{tasks.map(subtask => <div className="task-subtask-tree-node" key={subtask.id}>
-    <div className="task-subtask-tree-row" style={{ marginLeft: `${depth * 22}px` }}><button className="task-subtask-row" onClick={() => onOpenTask(subtask)}><Circle size={15}/><span>{subtask.title}</span><small>{taskStatusLabel(subtask.status)}</small></button><TaskSubtaskAddForm parentTitle={subtask.title} onAdd={title => onAddSubtask(subtask.id, title)}/></div>
-    {(subtask.subtasks || []).length > 0 && <TaskSubtaskTree tasks={subtask.subtasks} onOpenTask={onOpenTask} onAddSubtask={onAddSubtask} depth={depth + 1}/>}
+    <div className="task-subtask-tree-row" style={{ marginLeft: `${depth * 22}px` }}><button className="task-subtask-row" onClick={() => onOpenTask(subtask)}><Circle size={15} style={{color:taskStatusColor(subtask)}}/><span>{subtask.title}</span></button><TaskStatusPicker value={subtask.status} options={subtask.available_statuses?.length?subtask.available_statuses:fallbackStatuses} disabled={isSaving} onChange={value=>onStatusChange(subtask,value)} label={`Status for ${subtask.title}`}/><TaskSubtaskAddForm parentTitle={subtask.title} onAdd={title => onAddSubtask(subtask.id, title)}/></div>
+    {(subtask.subtasks || []).length > 0 && <TaskSubtaskTree tasks={subtask.subtasks} onOpenTask={onOpenTask} onAddSubtask={onAddSubtask} onStatusChange={onStatusChange} fallbackStatuses={fallbackStatuses} isSaving={isSaving} depth={depth + 1}/>}
   </div>)}</div>
 }

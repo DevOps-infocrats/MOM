@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,7 @@ vi.mock('../home/homeService', () => ({
 }))
 vi.mock('./workspaceService', () => ({
   workspaceApi: {
-    members: vi.fn(), agents: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
+    members: vi.fn(), agents: vi.fn(), roles: vi.fn(), updateRole: vi.fn(), updateMember: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
     teamBookmarks: vi.fn(), teamActivity: vi.fn(),
     presence: vi.fn(), memberTaskPriorities: vi.fn(), memberActivity: vi.fn(), timeOff: vi.fn(),
   },
@@ -28,7 +28,7 @@ const member = {
   manager_id: null, manager_name: null, joined_at: '2026-11-01T00:00:00Z',
 }
 const team = {
-  id: 'team-1', workspace: workspace.id, name: 'Design Team', description: '', member_count: 1,
+  id: 'team-1', workspace: workspace.id, parent_id: null, parent_name: null, child_team_count: 0, name: 'Design Team', description: '', member_count: 1,
   is_member: true, created_by: 'user-1', created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z',
 }
 const teamPerson = { ...member, added_at: '2026-11-01T00:00:00Z' }
@@ -38,14 +38,16 @@ const task = (id: string, title: string, teamId: string) => ({
   parent: null, assignee_ids: ['user-1'], reviewer_ids: [], team_id: teamId, subtasks: [],
 })
 
-function renderTeams(props: { onCreateTask?: (teamId: string) => void } = {}) {
+function renderTeams({ actingWorkspace = workspace, ...props }: { onCreateTask?: (teamId: string) => void; actingWorkspace?: Workspace } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><TeamsPage workspace={workspace} currentUserId="user-1" {...props} /></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><TeamsPage workspace={actingWorkspace} currentUserId="user-1" {...props} /></QueryClientProvider>)
 }
 
 describe('Teams page scope', () => {
   beforeEach(() => {
     vi.mocked(workspaceApi.members).mockResolvedValue([member])
+    vi.clearAllMocks()
+    vi.mocked(workspaceApi.roles).mockResolvedValue([])
     vi.mocked(workspaceApi.agents).mockResolvedValue([])
     vi.mocked(workspaceApi.teams).mockResolvedValue([team])
     vi.mocked(workspaceApi.teamMembers).mockResolvedValue([teamPerson])
@@ -85,6 +87,21 @@ describe('Teams page scope', () => {
     expect(onCreateTask).toHaveBeenCalledWith(team.id)
   }, 15000)
 
+  it('shows nested teams and starts a child team under the selected parent', async () => {
+    const childTeam = {
+      ...team, id: 'team-child', name: 'Platform', parent_id: team.id, parent_name: team.name,
+      child_team_count: 0, member_count: 0, is_member: false,
+    }
+    vi.mocked(workspaceApi.teams).mockResolvedValue([{ ...team, child_team_count: 1 }, childTeam])
+    const user = userEvent.setup()
+    renderTeams()
+    const platformCard = await waitFor(() => screen.getAllByRole('button', { name: /Platform/ }).find(button => button.classList.contains('teams-team-card'))!)
+    expect(platformCard.closest('.teams-hierarchy-children')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Add subteam to Design Team' }))
+    expect(screen.getByRole('dialog', { name: 'Create a team' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Parent team' })).toHaveValue(team.id)
+  }, 15000)
+
   it('closes the member inspector with Escape or its backdrop', async () => {
     const user = userEvent.setup()
     renderTeams()
@@ -98,6 +115,49 @@ describe('Teams page scope', () => {
     expect(await screen.findByRole('heading', { name: 'Team Member' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close member profile' }))
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Team Member' })).not.toBeInTheDocument())
+  }, 15000)
+
+  it('updates workspace reporting from a profile with the membership ID even after viewing a team', async () => {
+    const manager = { ...member, id: 'manager-membership', user_id: 'manager-user', full_name: 'Reporting Lead' }
+    vi.mocked(workspaceApi.members).mockResolvedValue([member, manager])
+    vi.mocked(workspaceApi.updateMember).mockResolvedValue({ ...member, manager_id: manager.user_id })
+    const user = userEvent.setup()
+    renderTeams()
+    const card = await waitFor(() => screen.getAllByRole('button', { name: /Design Team/ }).find(button => button.classList.contains('teams-team-card'))!)
+    await user.click(card)
+    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(await screen.findByRole('button', { name: /Team Member/ }))
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Workspace reporting manager' }), manager.user_id)
+    expect(workspaceApi.updateMember).toHaveBeenCalledWith(workspace.id, member.id, { manager_id: manager.user_id, manager_agent_id: null })
+    expect(workspaceApi.updateTeamMember).not.toHaveBeenCalled()
+  })
+
+  it('does not offer workspace manager edits to a member with team permissions only', async () => {
+    vi.mocked(workspaceApi.members).mockResolvedValue([{ ...member, permission_overrides: { manage_teams: true } }])
+    const user = userEvent.setup()
+    renderTeams({ actingWorkspace: { ...workspace, role: 'MEMBER' } })
+    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(await screen.findByRole('button', { name: /Team Member/ }))
+    expect(screen.getByRole('combobox', { name: 'Workspace reporting manager' })).toBeDisabled()
+  })
+
+  it('resets a role permission to inheritance instead of saving an explicit deny', async () => {
+    const base = { id: 'base-role', workspace: workspace.id, name: 'Base role', description: '', parent: null, parent_name: null, permissions: { manage_teams: true }, created_at: '', updated_at: '' }
+    const child = { ...base, id: 'child-role', name: 'Child role', parent: base.id, parent_name: base.name, permissions: { manage_teams: false } }
+    vi.mocked(workspaceApi.roles).mockResolvedValue([base, child])
+    vi.mocked(workspaceApi.updateRole).mockResolvedValue({ ...child, permissions: {} })
+    const user = userEvent.setup()
+    renderTeams()
+    await user.click(screen.getByRole('button', { name: /Org Chart/ }))
+    await user.click(await screen.findByRole('button', { name: 'Roles & permissions' }))
+    const card = (await screen.findAllByText(child.name)).find(node => node.closest('.ws-role-card'))!.closest('article')!
+    await user.click(within(card).getByRole('button', { name: 'Edit' }))
+    const permission = screen.getByRole('combobox', { name: 'Create and manage teams' })
+    expect(permission).toHaveValue('deny')
+    expect(within(permission).getByRole('option', { name: 'Inherit (allowed)' })).toBeInTheDocument()
+    await user.selectOptions(permission, 'inherit')
+    await user.click(screen.getByRole('button', { name: 'Save role' }))
+    expect(workspaceApi.updateRole).toHaveBeenCalledWith(workspace.id, child.id, expect.objectContaining({ permissions: {} }))
   }, 15000)
 
   it('zooms the organization chart in bounded ten percent steps', async () => {
@@ -135,9 +195,10 @@ describe('Teams page scope', () => {
     expect(await screen.findByRole('checkbox', { name: /People/ })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /AI agents/ })).toBeChecked()
     expect(await screen.findByRole('button', { name: /Scout/ })).toBeInTheDocument()
+    const organizationChart = document.querySelector('.org-chart-detail .org-panel') as HTMLElement
     await user.click(screen.getByRole('checkbox', { name: /People/ }))
-    expect(screen.queryByRole('button', { name: /Team Member/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Scout/ })).toBeInTheDocument()
+    expect(within(organizationChart).queryByRole('button', { name: /Team Member/ })).not.toBeInTheDocument()
+    expect(within(organizationChart).getByRole('button', { name: /Scout/ })).toBeInTheDocument()
   })
 
 

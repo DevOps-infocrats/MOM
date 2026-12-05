@@ -1,15 +1,52 @@
 from rest_framework import serializers
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from datetime import date
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apps.home.access import visible_task_filter
 from apps.home.models import HomeTask
-from .models import AuditEvent, Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceSavedTaskView, WorkspaceTimeOff
+from .models import AuditEvent, Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceRole, WorkspaceSavedTaskView, WorkspaceTimeOff, WORKSPACE_PERMISSION_KEYS
+
+
+class WorkspaceRoleSerializer(serializers.ModelSerializer):
+    parent_name = serializers.CharField(source="parent.name", read_only=True, allow_null=True)
+
+    class Meta:
+        model = WorkspaceRole
+        fields = ("id", "workspace", "name", "description", "parent", "parent_name", "permissions", "created_at", "updated_at")
+        read_only_fields = ("id", "workspace", "parent_name", "created_at", "updated_at")
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Role name cannot be blank.")
+        return value
+
+    def validate_parent(self, value):
+        workspace = self.context.get("workspace")
+        if value and value.workspace_id != workspace.id:
+            raise serializers.ValidationError("Choose a parent role from this workspace.")
+        if self.instance and value:
+            cursor, seen = value, set()
+            while cursor and cursor.pk not in seen:
+                if cursor.pk == self.instance.pk:
+                    raise serializers.ValidationError("Role hierarchy cannot contain a cycle.")
+                seen.add(cursor.pk)
+                cursor = cursor.parent
+        return value
+
+    def validate_permissions(self, value):
+        if not isinstance(value, dict) or any(key not in WORKSPACE_PERMISSION_KEYS or type(enabled) is not bool for key, enabled in value.items()):
+            raise serializers.ValidationError("Set each permission using a supported permission key and true or false value.")
+        return value
 
 
 class ManualWorkspaceMemberSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=180)
     email = serializers.EmailField()
+    temporary_password = serializers.CharField(max_length=128, required=False, allow_blank=True, trim_whitespace=False, write_only=True)
     employee_id = serializers.CharField(max_length=32, required=False, allow_blank=True)
     phone_number = serializers.CharField(max_length=32, required=False, allow_blank=True)
     job_title = serializers.CharField(max_length=120, required=False, allow_blank=True)
@@ -33,6 +70,17 @@ class ManualWorkspaceMemberSerializer(serializers.Serializer):
     def validate_employee_id(self, value):
         return value.strip().upper()
 
+    def validate(self, attrs):
+        temporary_password = attrs.get("temporary_password", "")
+        if temporary_password:
+            User = get_user_model()
+            candidate = User(email=attrs.get("email", ""), full_name=attrs.get("full_name", ""))
+            try:
+                validate_password(temporary_password, user=candidate)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({"temporary_password": list(exc.messages)}) from exc
+        return attrs
+
 
 class WorkspaceMembershipSerializer(serializers.ModelSerializer):
     user_id = serializers.UUIDField(source="user.id", read_only=True)
@@ -43,11 +91,13 @@ class WorkspaceMembershipSerializer(serializers.ModelSerializer):
     manager_name = serializers.CharField(source="manager.user.full_name", read_only=True, allow_null=True)
     manager_agent_id = serializers.UUIDField(source="manager_agent.id", read_only=True, allow_null=True)
     manager_agent_name = serializers.CharField(source="manager_agent.name", read_only=True, allow_null=True)
+    custom_role_id = serializers.UUIDField(read_only=True, allow_null=True)
+    custom_role_name = serializers.CharField(source="custom_role.name", read_only=True, allow_null=True)
     last_seen_at = serializers.DateTimeField(read_only=True, allow_null=True)
 
     class Meta:
         model = WorkspaceMembership
-        fields = ("id", "workspace_id", "user_id", "email", "full_name", "role", "state", "manager_id", "manager_name", "manager_agent_id", "manager_agent_name", "employee_id", "phone_number", "job_title", "department", "location", "employment_type", "start_date", "last_seen_at", "joined_at")
+        fields = ("id", "workspace_id", "user_id", "email", "full_name", "role", "custom_role_id", "custom_role_name", "permission_overrides", "state", "manager_id", "manager_name", "manager_agent_id", "manager_agent_name", "employee_id", "phone_number", "job_title", "department", "location", "employment_type", "start_date", "last_seen_at", "joined_at")
         read_only_fields = fields
 
 
@@ -128,11 +178,18 @@ class TeamAgentMembershipSerializer(serializers.ModelSerializer):
 class TeamSerializer(serializers.ModelSerializer):
     member_count = serializers.SerializerMethodField()
     is_member = serializers.SerializerMethodField()
+    parent_id = serializers.PrimaryKeyRelatedField(source="parent_team", queryset=Team.objects.all(), required=False, allow_null=True)
+    parent_name = serializers.CharField(source="parent_team.name", read_only=True, allow_null=True)
+    child_team_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Team
-        fields = ("id", "workspace", "name", "description", "member_count", "is_member", "created_by", "created_at", "updated_at")
+        fields = ("id", "workspace", "parent_id", "parent_name", "child_team_count", "name", "description", "member_count", "is_member", "created_by", "created_at", "updated_at")
         read_only_fields = ("id", "workspace", "member_count", "created_by", "created_at", "updated_at")
+
+    def get_child_team_count(self, obj):
+        prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("child_teams")
+        return len(prefetched) if prefetched is not None else obj.child_teams.count()
 
     def get_member_count(self, obj):
         prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("team_memberships")
@@ -168,6 +225,24 @@ class TeamSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A team with this name already exists in the workspace.")
         return value
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        parent = attrs.get("parent_team", self.instance.parent_team if self.instance else None)
+        workspace = self.context.get("workspace")
+        if parent and parent.workspace_id != getattr(workspace, "id", None):
+            raise serializers.ValidationError({"parent_id": "Choose a parent team from this workspace."})
+        if self.instance and parent:
+            if parent.pk == self.instance.pk:
+                raise serializers.ValidationError({"parent_id": "A team cannot be its own parent."})
+            ancestor = parent
+            visited = set()
+            while ancestor and ancestor.pk not in visited:
+                if ancestor.pk == self.instance.pk:
+                    raise serializers.ValidationError({"parent_id": "This change would create a team hierarchy cycle."})
+                visited.add(ancestor.pk)
+                ancestor = ancestor.parent_team
+        return attrs
+
 
 class TeamStandupSerializer(serializers.ModelSerializer):
     user_id = serializers.UUIDField(source="membership.user_id", read_only=True)
@@ -197,7 +272,7 @@ class TeamBookmarkSerializer(serializers.ModelSerializer):
         workspace = self.context.get("workspace")
         if request and team and workspace:
             self.fields["task_id"].queryset = HomeTask.objects.filter(
-                visible_task_filter(request), workspace=workspace, team=team, archived_at__isnull=True,
+                visible_task_filter(request, workspace=workspace), workspace=workspace, team=team, archived_at__isnull=True,
             )
 
     def validate_label(self, value):
@@ -295,8 +370,8 @@ class WorkspaceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Workspace
-        fields = ("id", "name", "slug", "role", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "created_at", "updated_at")
-        read_only_fields = ("id", "slug", "role", "created_at", "updated_at")
+        fields = ("id", "name", "slug", "role", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
+        read_only_fields = ("id", "slug", "role", "priority_colors", "created_at", "updated_at")
 
     def get_role(self, obj):
         request = self.context.get("request")
@@ -326,6 +401,19 @@ class WorkspaceSerializer(serializers.ModelSerializer):
         if len(set(value)) != len(value):
             raise serializers.ValidationError("Working weekdays cannot be duplicated.")
         return sorted(value)
+
+
+class WorkspacePriorityColorsSerializer(serializers.Serializer):
+    priority_colors = serializers.DictField(child=serializers.CharField(max_length=7), allow_empty=False)
+
+    def validate_priority_colors(self, value):
+        supported = {"URGENT", "HIGH", "NORMAL", "LOW"}
+        if set(value) != supported:
+            raise serializers.ValidationError("Choose a color for Urgent, High, Normal, and Low priority.")
+        for color in value.values():
+            if len(color) != 7 or not color.startswith("#") or any(character not in "0123456789abcdefABCDEF" for character in color[1:]):
+                raise serializers.ValidationError("Use six-digit hexadecimal colors such as #5B5CE2.")
+        return {key: color.lower() for key, color in value.items()}
 
     def validate_holidays(self, value):
         if not isinstance(value, list):

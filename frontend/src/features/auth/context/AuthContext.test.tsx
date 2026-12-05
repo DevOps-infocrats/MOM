@@ -20,7 +20,7 @@ vi.mock('../services/authService', () => ({
 }))
 vi.mock('../../home/homeService', () => ({
   homeApi: {
-    overview: vi.fn(), tasks: vi.fn(), statuses: vi.fn(), addStatus: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(),
+    overview: vi.fn(), overviewAllTasks: vi.fn(), overviewPreferences: vi.fn(), overviewTaskViewPreference: vi.fn(), tasks: vi.fn(), statuses: vi.fn(), addStatus: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(),
     deleteTask: vi.fn(), addSubtask: vi.fn(), inbox: vi.fn(), moveInbox: vi.fn(), setInboxRead: vi.fn(), clearInbox: vi.fn(), posts: vi.fn(),
     savePost: vi.fn(), updatePost: vi.fn(), deletePost: vi.fn(), meetings: vi.fn(), saveMeeting: vi.fn(), updateMeeting: vi.fn(),
     deleteMeeting: vi.fn(), comments: vi.fn(), saveComment: vi.fn(), setCommentRead: vi.fn(), resolveComment: vi.fn(),
@@ -60,14 +60,19 @@ describe('authentication routes and screens', () => {
     vi.mocked(requestPasswordReset).mockResolvedValue('If an active account matches that email, password reset instructions have been sent.')
     vi.mocked(confirmPasswordReset).mockResolvedValue('Your password has been reset. You can now sign in.')
     vi.mocked(workspaceApi.list).mockResolvedValue([workspace])
-    vi.mocked(homeApi.overview).mockResolvedValue({ counts: { open_tasks: 0, overdue_tasks: 0, completed_tasks: 0, unread_inbox: 0 }, recent_tasks: [], upcoming_meetings: [], task_statuses: [] })
+    const emptyOverview = { counts: { open_tasks: 0, overdue_tasks: 0, completed_tasks: 0, unread_inbox: 0 }, recent_tasks: [], upcoming_meetings: [], task_statuses: [] }
+    vi.mocked(homeApi.overview).mockResolvedValue(emptyOverview)
+    vi.mocked(homeApi.overviewAllTasks).mockResolvedValue({ ...emptyOverview, workspaces: [], count: 0, task_count: 0, limit: 200, offset: 0, next_offset: null, results: [] })
+    vi.mocked(homeApi.overviewPreferences).mockResolvedValue({ widgets: [], configured: false })
+    vi.mocked(homeApi.overviewTaskViewPreference).mockImplementation(async scope => ({ scope, configuration: {}, configured: false }))
+    vi.mocked(workspaceApi.members).mockResolvedValue([])
     vi.mocked(homeApi.tasks).mockResolvedValue([])
     vi.mocked(homeApi.statuses).mockResolvedValue([])
   })
 
   it('redirects an unauthenticated protected route to sign in', async () => {
     renderApp('/workspace')
-    expect(await screen.findByRole('heading', { level: 2 })).toHaveTextContent(/sign in to your\s*workspace/i)
+    expect(await screen.findByRole('heading', { level: 1, name: /sign in to your workspace/i })).toHaveTextContent(/sign in to your\s*workspace/i)
   })
 
   it('validates required login fields before calling the API', async () => {
@@ -85,7 +90,7 @@ describe('authentication routes and screens', () => {
     await user.type(await screen.findByLabelText('Work email'), profile.email)
     await user.type(screen.getByLabelText('Password'), 'Violet-Maple-Cloud-924!')
     await user.click(screen.getByRole('button', { name: /^sign in/i }))
-    expect(await screen.findByText(/Good to have you here, Avery/i)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Workspace overview' })).toBeInTheDocument()
     expect(signIn).toHaveBeenCalledWith(profile.email, 'Violet-Maple-Cloud-924!', true)
   })
 
@@ -101,15 +106,15 @@ describe('authentication routes and screens', () => {
   it('restores a refreshable session after a page reload', async () => {
     vi.mocked(restoreUser).mockResolvedValue(profile)
     renderApp('/workspace')
-    expect(await screen.findByText(/Good to have you here, Avery/i)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Workspace overview' })).toBeInTheDocument()
   })
 
   it('returns to sign in when the API reports that refresh has expired', async () => {
     vi.mocked(restoreUser).mockResolvedValue(profile)
     renderApp('/workspace')
-    expect(await screen.findByText(/Good to have you here, Avery/i)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Workspace overview' })).toBeInTheDocument()
     window.dispatchEvent(new Event('auth:expired'))
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(/sign in to your\s*workspace/i))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: /sign in to your workspace/i })).toHaveTextContent(/sign in to your\s*workspace/i))
   })
 
   it('logs out and returns the user to the guest route', async () => {
@@ -117,7 +122,7 @@ describe('authentication routes and screens', () => {
     vi.mocked(restoreUser).mockResolvedValue(profile)
     renderApp('/workspace')
     await user.click(await screen.findByRole('button', { name: 'Sign out' }))
-    expect(await screen.findByRole('heading', { level: 2 })).toHaveTextContent(/sign in to your\s*workspace/i)
+    expect(await screen.findByRole('heading', { level: 1, name: /sign in to your workspace/i })).toHaveTextContent(/sign in to your\s*workspace/i)
     expect(signOut).toHaveBeenCalledOnce()
   })
 
@@ -129,7 +134,7 @@ describe('authentication routes and screens', () => {
     await user.type(screen.getByLabelText('Create password'), 'Violet-Maple-Cloud-924!')
     await user.type(screen.getByLabelText('Confirm password'), 'Violet-Maple-Cloud-924!')
     await user.click(screen.getByRole('button', { name: /^create account/i }))
-    expect(await screen.findByText(/Good to have you here, Avery/i)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Workspace overview' })).toBeInTheDocument()
     expect(signUp).toHaveBeenCalledOnce()
   })
 

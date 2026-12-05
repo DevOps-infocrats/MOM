@@ -4,10 +4,17 @@ from datetime import time
 from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
+from django.utils import timezone
+
+WORKSPACE_PERMISSION_KEYS = ("manage_teams", "manage_members", "manage_roles", "manage_tasks", "manage_projects", "manage_project_access", "approve_reviews", "view_analytics", "manage_workspace", "manage_chat", "comment_tasks")
 
 
 def default_work_days():
     return [0, 1, 2, 3, 4]
+
+
+def default_priority_colors():
+    return {"URGENT": "#df4357", "HIGH": "#ed9b36", "NORMAL": "#5f79df", "LOW": "#8992a3"}
 
 
 class Workspace(models.Model):
@@ -20,6 +27,7 @@ class Workspace(models.Model):
     workday_start = models.TimeField(default=time(9, 0))
     workday_end = models.TimeField(default=time(17, 0))
     holidays = models.JSONField(default=list, blank=True)
+    priority_colors = models.JSONField(default=default_priority_colors, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -99,6 +107,8 @@ class WorkspaceMembership(models.Model):
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="memberships")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="workspace_memberships")
     role = models.CharField(max_length=8, choices=Role.choices, default=Role.MEMBER)
+    custom_role = models.ForeignKey("WorkspaceRole", null=True, blank=True, on_delete=models.SET_NULL, related_name="memberships")
+    permission_overrides = models.JSONField(default=dict, blank=True)
     state = models.CharField(max_length=10, choices=State.choices, default=State.ACTIVE)
     manager = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="direct_reports")
     manager_agent = models.ForeignKey(WorkspaceAgent, null=True, blank=True, on_delete=models.SET_NULL, related_name="human_direct_reports")
@@ -127,6 +137,71 @@ class WorkspaceMembership(models.Model):
         ]
         indexes = [models.Index(fields=("user", "state"), name="workspace_member_state_idx")]
 
+    def has_permission(self, permission):
+        """Return an effective workspace permission, including role inheritance and user overrides."""
+        if permission not in WORKSPACE_PERMISSION_KEYS:
+            return False
+        if self.role == self.Role.OWNER:
+            return True
+        value = (self.permission_overrides or {}).get(permission)
+        if type(value) is bool:
+            return value
+        if self.role == self.Role.ADMIN and permission != "manage_workspace":
+            return True
+        role = self.custom_role
+        chain, seen = [], set()
+        while role and role.pk not in seen:
+            seen.add(role.pk)
+            chain.append(role)
+            role = role.parent
+        # Task discussion is separate from task editing. Existing member access
+        # remains enabled unless a role or per-member override explicitly denies it.
+        allowed = permission == "comment_tasks"
+        for item in reversed(chain):
+            if permission in item.permissions:
+                allowed = item.permissions[permission] is True
+        return allowed
+
+
+class WorkspaceRole(models.Model):
+    """Workspace-specific role with an optional parent for permission inheritance."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="roles")
+    name = models.CharField(max_length=80)
+    description = models.CharField(max_length=240, blank=True)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="child_roles")
+    permissions = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name",)
+        constraints = [models.UniqueConstraint(fields=("workspace", "name"), name="workspace_role_name_uniq")]
+
+    def __str__(self):
+        return self.name
+
+
+class WorkspaceReportingManagerHistory(models.Model):
+    """Auditable, effective-dated history of a workspace member's reporting line."""
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="reporting_history")
+    employee_membership = models.ForeignKey(WorkspaceMembership, null=True, on_delete=models.SET_NULL, related_name="reporting_history")
+    manager_membership = models.ForeignKey(WorkspaceMembership, null=True, blank=True, on_delete=models.SET_NULL, related_name="managed_reporting_history")
+    manager_agent = models.ForeignKey(WorkspaceAgent, null=True, blank=True, on_delete=models.SET_NULL, related_name="managed_reporting_history")
+    employee_name_snapshot = models.CharField(max_length=180)
+    manager_name_snapshot = models.CharField(max_length=180, blank=True)
+    effective_from = models.DateTimeField(default=timezone.now)
+    effective_until = models.DateTimeField(null=True, blank=True)
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="reporting_history_changes")
+
+    class Meta:
+        ordering = ("-effective_from",)
+        constraints = [
+            models.UniqueConstraint(fields=("employee_membership",), condition=models.Q(effective_until__isnull=True, employee_membership__isnull=False), name="workspace_reporting_active_uniq"),
+            models.CheckConstraint(condition=~(models.Q(manager_membership__isnull=False) & models.Q(manager_agent__isnull=False)), name="workspace_reporting_one_manager_type"),
+        ]
+        indexes = [models.Index(fields=("workspace", "employee_membership", "effective_from"), name="ws_reporting_history_idx")]
+
 
 class WorkspacePresenceHour(models.Model):
     """One privacy-minimized presence sample per member and workspace-local hour."""
@@ -142,6 +217,7 @@ class WorkspacePresenceHour(models.Model):
 class Team(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="teams")
+    parent_team = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="child_teams")
     name = models.CharField(max_length=100)
     description = models.CharField(max_length=500, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="created_teams")

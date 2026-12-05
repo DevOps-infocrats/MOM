@@ -14,6 +14,19 @@ SECRET_KEY = env("SECRET_KEY", default="local-only-insecure-key-change-before-de
 DEBUG = env.bool("DEBUG", default=False)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:5173").rstrip("/")
+MICROSOFT_TENANT_ID = env("MICROSOFT_TENANT_ID", default="organizations")
+MICROSOFT_CLIENT_ID = env("MICROSOFT_CLIENT_ID", default="")
+MICROSOFT_CLIENT_SECRET = env("MICROSOFT_CLIENT_SECRET", default="")
+MICROSOFT_REDIRECT_URI = env("MICROSOFT_REDIRECT_URI", default="http://127.0.0.1:8000/api/v1/home/teams/callback/")
+MICROSOFT_TOKEN_ENCRYPTION_KEY = env("MICROSOFT_TOKEN_ENCRYPTION_KEY", default="")
+CONNECTOR_TOKEN_ENCRYPTION_KEY = env("CONNECTOR_TOKEN_ENCRYPTION_KEY", default="") or MICROSOFT_TOKEN_ENCRYPTION_KEY
+CONNECTOR_TOKEN_ENCRYPTION_KEYS = env("CONNECTOR_TOKEN_ENCRYPTION_KEYS", default="")
+ZOOM_CLIENT_ID = env("ZOOM_CLIENT_ID", default="")
+ZOOM_CLIENT_SECRET = env("ZOOM_CLIENT_SECRET", default="")
+ZOOM_REDIRECT_URI = env("ZOOM_REDIRECT_URI", default="http://127.0.0.1:8000/api/v1/home/zoom/callback/")
+GOOGLE_CLIENT_ID = env("GOOGLE_CLIENT_ID", default="")
+GOOGLE_CLIENT_SECRET = env("GOOGLE_CLIENT_SECRET", default="")
+GOOGLE_REDIRECT_URI = env("GOOGLE_REDIRECT_URI", default="http://localhost:8000/api/v1/home/google/callback/")
 SEED_ADMIN_EMAIL = env("SEED_ADMIN_EMAIL", default="admin@local.test")
 SEED_ADMIN_PASSWORD = env("SEED_ADMIN_PASSWORD", default="")
 
@@ -23,14 +36,18 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
+    "daphne",
     "django.contrib.staticfiles",
     "corsheaders",
     "rest_framework",
     "rest_framework_simplejwt.token_blacklist",
+    "channels",
     "apps.authentication.apps.AuthenticationConfig",
     "apps.workspaces.apps.WorkspacesConfig",
     "apps.hierarchy.apps.HierarchyConfig",
     "apps.home.apps.HomeConfig",
+    "apps.portal_settings.apps.PortalSettingsConfig",
+    "apps.chat.apps.ChatConfig",
 ]
 
 MIDDLEWARE = [
@@ -61,6 +78,12 @@ TEMPLATES = [
 ]
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
+REDIS_URL = env("REDIS_URL", default="")
+if REDIS_URL:
+    CHANNEL_LAYERS = {"default": {"BACKEND": "channels_redis.core.RedisChannelLayer", "CONFIG": {"hosts": [REDIS_URL]}}}
+else:
+    # Local single-process chat works without Redis. Production should set REDIS_URL.
+    CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
 
 DATABASES = {
     "default": {
@@ -91,10 +114,30 @@ USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+MEDIA_ROOT = env("MEDIA_ROOT", default=str(ROOT_DIR / "media"))
+MEDIA_URL = "/media/"
+CHAT_S3_BUCKET = env("CHAT_S3_BUCKET", default="")
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage", "OPTIONS": {"location": MEDIA_ROOT}},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+if CHAT_S3_BUCKET:
+    STORAGES["default"] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": CHAT_S3_BUCKET,
+            "region_name": env("CHAT_S3_REGION", default=""),
+            "endpoint_url": env("CHAT_S3_ENDPOINT_URL", default="") or None,
+            "default_acl": None,
+            "querystring_auth": True,
+            "file_overwrite": False,
+        },
+    }
 
 CORS_ALLOWED_ORIGINS = env.list(
     "CORS_ALLOWED_ORIGINS", default=["http://localhost:5173", "http://127.0.0.1:5173"]
 )
+CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=CORS_ALLOWED_ORIGINS)
 CORS_ALLOW_HEADERS = (*default_headers, "x-workspace-id")
 
@@ -107,6 +150,8 @@ REST_FRAMEWORK = {
         "token_refresh": "60/minute",
         "password_reset": "5/hour",
         "password_reset_confirm": "10/hour",
+        "oauth_connect": "10/minute",
+        "oauth_callback": "20/minute",
     },
 }
 
@@ -121,9 +166,39 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
-EMAIL_BACKEND = env(
+PORTAL_EMAIL_FALLBACK_BACKEND = env(
     "EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend"
 )
+EMAIL_BACKEND = "apps.portal_settings.email_backend.PortalManagedEmailBackend"
+EMAIL_HOST = env("EMAIL_HOST", default="")
+EMAIL_PORT = env.int("EMAIL_PORT", default=587)
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
+EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Workboard <no-reply@localhost>")
+PORTAL_SETTINGS_ENCRYPTION_KEYS = env("PORTAL_SETTINGS_ENCRYPTION_KEYS", default="")
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
+
+# Separate OAuth applications keep email/calendar and GitHub permissions isolated.
+GMAIL_CLIENT_ID = env("GMAIL_CLIENT_ID", default="")
+GMAIL_CLIENT_SECRET = env("GMAIL_CLIENT_SECRET", default="")
+GMAIL_REDIRECT_URI = env("GMAIL_REDIRECT_URI", default="http://localhost:8000/api/v1/home/gmail/callback/")
+GITHUB_CLIENT_ID = env("GITHUB_CLIENT_ID", default="")
+GITHUB_CLIENT_SECRET = env("GITHUB_CLIENT_SECRET", default="")
+GITHUB_REDIRECT_URI = env("GITHUB_REDIRECT_URI", default="http://127.0.0.1:8000/api/v1/home/github/callback/")
+
+FIGMA_CLIENT_ID = env("FIGMA_CLIENT_ID", default="")
+FIGMA_CLIENT_SECRET = env("FIGMA_CLIENT_SECRET", default="")
+FIGMA_REDIRECT_URI = env("FIGMA_REDIRECT_URI", default="http://127.0.0.1:8000/api/v1/home/figma/callback/")
+
+OUTLOOK_CALENDAR_CLIENT_ID = env("OUTLOOK_CALENDAR_CLIENT_ID", default="")
+OUTLOOK_CALENDAR_CLIENT_SECRET = env("OUTLOOK_CALENDAR_CLIENT_SECRET", default="")
+OUTLOOK_CALENDAR_REDIRECT_URI = env("OUTLOOK_CALENDAR_REDIRECT_URI", default="http://localhost:8000/api/v1/home/outlook-calendar/callback/")
+OUTLOOK_CALENDAR_TENANT_ID = env("OUTLOOK_CALENDAR_TENANT_ID", default="common")
+
+OUTLOOK_MAIL_CLIENT_ID = env("OUTLOOK_MAIL_CLIENT_ID", default="")
+OUTLOOK_MAIL_CLIENT_SECRET = env("OUTLOOK_MAIL_CLIENT_SECRET", default="")
+OUTLOOK_MAIL_REDIRECT_URI = env("OUTLOOK_MAIL_REDIRECT_URI", default="http://localhost:8000/api/v1/home/outlook-mail/callback/")
+OUTLOOK_MAIL_TENANT_ID = env("OUTLOOK_MAIL_TENANT_ID", default="common")

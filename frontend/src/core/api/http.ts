@@ -1,7 +1,7 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { clearTokens, getAccessToken, getRefreshToken, hasRememberedSession, setAccessToken, setRefreshToken } from './tokenStore'
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000/api/v1'
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const http = axios.create({ baseURL: API_BASE_URL, timeout: 12000, headers: { 'Content-Type': 'application/json' } })
 
 type RetriableRequest = InternalAxiosRequestConfig & { _authRetried?: boolean }
@@ -31,7 +31,7 @@ http.interceptors.request.use((config) => {
   const token = getAccessToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
   const workspaceId = localStorage.getItem('active-workspace-id')
-  if (workspaceId) config.headers['X-Workspace-ID'] = workspaceId
+  if (workspaceId && !config.headers['X-Workspace-ID']) config.headers['X-Workspace-ID'] = workspaceId
   return config
 })
 

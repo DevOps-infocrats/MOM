@@ -7,7 +7,7 @@ from rest_framework.test import APITestCase
 
 from apps.home.models import HomeTask, HomeTaskAgentAssignment, HomeTaskTimeEntry, MemberTaskPriority
 
-from .models import AuditEvent, Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceTimeOff
+from .models import AuditEvent, Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceReportingManagerHistory, WorkspaceRole, WorkspaceTimeOff
 
 
 class WorkspaceApiTests(APITestCase):
@@ -388,6 +388,35 @@ class WorkspaceApiTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data[0]["member_count"], 1)
 
+    def test_team_hierarchy_can_be_nested_and_rejects_cross_workspace_parents_and_cycles(self):
+        self.client.force_authenticate(self.owner)
+        collection = f"/api/v1/workspaces/{self.workspace.id}/teams/"
+        parent = self.client.post(collection, {"name": "Engineering"}, format="json")
+        self.assertEqual(parent.status_code, 201, parent.data)
+        child = self.client.post(collection, {"name": "Platform", "parent_id": parent.data["id"]}, format="json")
+        self.assertEqual(child.status_code, 201, child.data)
+        grandchild = self.client.post(collection, {"name": "API", "parent_id": child.data["id"]}, format="json")
+        self.assertEqual(grandchild.status_code, 201, grandchild.data)
+        self.assertEqual(str(child.data["parent_id"]), str(parent.data["id"]))
+        self.assertEqual(str(grandchild.data["parent_id"]), str(child.data["id"]))
+        self.assertEqual(grandchild.data["parent_name"], "Platform")
+
+        child_path = f"{collection}{child.data['id']}/"
+        cycle = self.client.patch(child_path, {"parent_id": grandchild.data["id"]}, format="json")
+        self.assertEqual(cycle.status_code, 400, cycle.data)
+        self_team = self.client.patch(child_path, {"parent_id": child.data["id"]}, format="json")
+        self.assertEqual(self_team.status_code, 400, self_team.data)
+
+        foreign_workspace = self.member.owned_workspaces.get()
+        foreign_parent = Team.objects.create(workspace=foreign_workspace, name="Outside team")
+        cross_workspace = self.client.post(collection, {"name": "Invalid child", "parent_id": str(foreign_parent.id)}, format="json")
+        self.assertEqual(cross_workspace.status_code, 400, cross_workspace.data)
+
+        listed = self.client.get(collection)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.data), 3)
+        self.assertEqual(next(row for row in listed.data if str(row["id"]) == str(parent.data["id"]))["child_team_count"], 1)
+
     def test_explicit_delete_actions_work_without_enabling_workspace_deletion(self):
         self.client.force_authenticate(self.owner)
         owner_membership = WorkspaceMembership.objects.get(workspace=self.workspace, user=self.owner)
@@ -602,6 +631,59 @@ class WorkspaceApiTests(APITestCase):
         accepted = self.client.post("/api/v1/workspaces/accept-invitation/", {"token": created.data["token"]}, format="json")
         self.assertEqual(accepted.status_code, 404)
 
+    def test_reporting_manager_changes_keep_effective_dated_history(self):
+        employee = get_user_model().objects.create_user(email="report@example.test", full_name="Report User", password="Safe-Password-654!23")
+        membership = WorkspaceMembership.objects.create(workspace=self.workspace, user=employee)
+        path = f"/api/v1/workspaces/{self.workspace.id}/members/{membership.id}/"
+        self.client.force_authenticate(self.owner)
+
+        assigned = self.client.patch(path, {"manager_id": str(self.owner.id)}, format="json")
+        self.assertEqual(assigned.status_code, 200, assigned.data)
+        self.assertEqual(assigned.data["manager_id"], str(self.owner.id))
+        history_path = f"/api/v1/workspaces/{self.workspace.id}/members/{membership.id}/reporting-history/"
+        history = self.client.get(history_path)
+        self.assertEqual(history.status_code, 200, history.data)
+        self.assertEqual(len(history.data), 1)
+        self.assertEqual(history.data[0]["manager_name"], self.owner.full_name)
+        self.assertIsNone(history.data[0]["effective_until"])
+
+        cleared = self.client.patch(path, {"manager_id": None}, format="json")
+        self.assertEqual(cleared.status_code, 200, cleared.data)
+        history = self.client.get(history_path)
+        self.assertEqual(len(history.data), 2)
+        self.assertIsNotNone(history.data[0]["effective_until"])
+        self.assertIsNone(history.data[1]["manager_name"])
+        self.assertEqual(history.data[0]["effective_until"], history.data[1]["effective_from"])
+        rows = WorkspaceReportingManagerHistory.objects.filter(employee_membership=membership)
+        self.assertEqual(rows.count(), 2)
+        self.assertTrue(self.workspace.audit_events.filter(action="workspace.member_updated").exists())
+
+    def test_project_manager_role_can_manage_projects_without_admin_privileges(self):
+        member_link = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.member)
+        role = WorkspaceRole.objects.create(workspace=self.workspace, name="Workspace Project Manager", permissions={
+            "manage_projects": True, "manage_project_access": True, "manage_tasks": True, "view_analytics": True,
+        })
+        member_link.custom_role = role
+        member_link.save(update_fields=("custom_role",))
+        from apps.hierarchy.models import Space
+        private = Space.objects.create(workspace=self.workspace, name="Private project", visibility=Space.Visibility.PRIVATE, created_by=self.owner)
+        self.client.force_authenticate(self.member)
+        header = {"HTTP_X_WORKSPACE_ID": str(self.workspace.id)}
+
+        spaces = self.client.get("/api/v1/hierarchy/spaces/", **header)
+        self.assertEqual(spaces.status_code, 200, spaces.data)
+        self.assertIn(str(private.id), [item["id"] for item in spaces.data])
+        created_space = self.client.post("/api/v1/hierarchy/spaces/", {"name": "New project"}, format="json", **header)
+        self.assertEqual(created_space.status_code, 201, created_space.data)
+        task = self.client.post("/api/v1/home/tasks/", {"title": "Project manager task"}, format="json", **header)
+        self.assertEqual(task.status_code, 201, task.data)
+        changed_task = self.client.patch(f"/api/v1/home/tasks/{task.data['id']}/", {"title": "Updated project manager task"}, format="json", **header)
+        self.assertEqual(changed_task.status_code, 200, changed_task.data)
+
+        self.assertEqual(self.client.patch(f"/api/v1/workspaces/{self.workspace.id}/", {"name": "Not allowed"}, format="json").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/v1/workspaces/{self.workspace.id}/teams/", {"name": "Not allowed"}, format="json").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/v1/workspaces/{self.workspace.id}/roles/", {"name": "Not allowed"}, format="json").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/v1/workspaces/{self.workspace.id}/members/manual/", {"full_name": "Not allowed", "email": "no@example.test"}, format="json").status_code, 403)
     def test_admin_cannot_change_or_remove_another_admin(self):
         admin = get_user_model().objects.create_user(email="admin@example.test", full_name="Admin", password="Safe-Password-654!23")
         peer_admin = get_user_model().objects.create_user(email="peer-admin@example.test", full_name="Peer Admin", password="Safe-Password-654!23")

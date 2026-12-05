@@ -6,11 +6,11 @@ from apps.workspaces.models import WorkspaceMembership
 from .models import Folder, ScopeAccessGrant, Space, SpaceAccess, WorkList
 
 
-def accessible_spaces(request, *, write=False):
-    workspace = active_workspace_for(request)
+def accessible_spaces(request, *, write=False, workspace=None):
+    workspace = workspace or active_workspace_for(request)
     membership = active_membership_for(request, workspace)
     spaces = Space.objects.filter(workspace=workspace)
-    if membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
+    if membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_projects"):
         return spaces
     grant = Q(access_grants__user=request.user)
     if write:
@@ -19,7 +19,7 @@ def accessible_spaces(request, *, write=False):
 
 
 def can_edit_space(request, space):
-    return accessible_spaces(request, write=True).filter(pk=space.pk).exists()
+    return accessible_spaces(request, write=True, workspace=space.workspace).filter(pk=space.pk).exists()
 
 
 def require_space_edit(request, space):
@@ -32,14 +32,32 @@ def require_space_manage(request, space):
         raise PermissionDenied("Only a workspace owner, admin, or Space creator can manage this Space.")
 
 
+def can_manage_project_access(request, space):
+    membership = active_membership_for(request, space.workspace)
+    return (membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN)
+            or membership.has_permission("manage_project_access")
+            or space.created_by_id == request.user.id)
+
+
+def require_project_access_manage(request, space):
+    if not can_manage_project_access(request, space):
+        raise PermissionDenied("You do not have permission to manage project members.")
+
+
+def require_workspace_project_manage(request):
+    membership = active_membership_for(request)
+    if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) and not membership.has_permission("manage_projects"):
+        raise PermissionDenied("You do not have permission to manage workspace projects.")
+
+
 def can_manage_space(request, space):
-    membership = active_membership_for(request)
-    return membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or space.created_by_id == request.user.id
+    membership = active_membership_for(request, space.workspace)
+    return membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_projects") or space.created_by_id == request.user.id
 
 
-def _workspace_admin(request):
-    membership = active_membership_for(request)
-    return membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN)
+def _workspace_admin(request, workspace):
+    membership = active_membership_for(request, workspace)
+    return membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_projects")
 
 
 def _scope_chain(obj):
@@ -61,10 +79,10 @@ def _scope_chain(obj):
 
 
 def can_access_scope(request, obj, *, write=False):
-    if _workspace_admin(request):
-        return True
     space = obj.space
-    if not (accessible_spaces(request, write=write).filter(pk=space.pk).exists()):
+    if _workspace_admin(request, space.workspace):
+        return True
+    if not (accessible_spaces(request, write=write, workspace=space.workspace).filter(pk=space.pk).exists()):
         return False
     for scope in _scope_chain(obj):
         if scope.visibility != "PRIVATE":
@@ -81,11 +99,11 @@ def can_access_scope(request, obj, *, write=False):
     return True
 
 
-def accessible_folders(request, *, write=False):
-    ids = [row.id for row in Folder.objects.filter(space__in=accessible_spaces(request)).select_related("space", "parent") if can_access_scope(request, row, write=write)]
+def accessible_folders(request, *, write=False, workspace=None):
+    ids = [row.id for row in Folder.objects.filter(space__in=accessible_spaces(request, workspace=workspace)).select_related("space", "parent") if can_access_scope(request, row, write=write)]
     return Folder.objects.filter(id__in=ids)
 
 
-def accessible_lists(request, *, write=False):
-    ids = [row.id for row in WorkList.objects.filter(space__in=accessible_spaces(request)).select_related("space", "folder", "folder__parent") if can_access_scope(request, row, write=write)]
+def accessible_lists(request, *, write=False, workspace=None):
+    ids = [row.id for row in WorkList.objects.filter(space__in=accessible_spaces(request, workspace=workspace)).select_related("space", "folder", "folder__parent") if can_access_scope(request, row, write=write)]
     return WorkList.objects.filter(id__in=ids)

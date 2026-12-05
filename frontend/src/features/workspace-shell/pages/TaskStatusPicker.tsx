@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Task } from '../../home/homeService'
+import { statusOptionColor } from '../../home/taskStatusColors'
 
 type Option = NonNullable<Task['available_statuses']>[number]
 const categories = [
@@ -9,12 +10,13 @@ const categories = [
   ['CLOSED', 'Closed'],
 ] as const
 
-export function TaskStatusPicker({ value, options, onChange, onEditStatuses, blocked = false, label = 'Task status' }: {
+export function TaskStatusPicker({ value, options, onChange, onEditStatuses, blocked = false, disabled = false, label = 'Task status' }: {
   value: string
   options: Option[]
   onChange: (value: string) => void
   onEditStatuses?: () => void
   blocked?: boolean
+  disabled?: boolean
   label?: string
 }) {
   const [search, setSearch] = useState('')
@@ -30,8 +32,8 @@ export function TaskStatusPicker({ value, options, onChange, onEditStatuses, blo
     return () => { document.removeEventListener('pointerdown', closeOutside); document.removeEventListener('keydown', closeEscape) }
   }, [open])
   return <div className="task-status-picker" ref={root}>
-    <button type="button" className="task-status-trigger" aria-label={label} aria-expanded={open} onClick={() => { setOpen(!open); setSearch('') }}>
-      <i style={{ backgroundColor: current?.color || '#87909e' }}/><span>{current?.name || value}</span><span aria-hidden="true">⌄</span>
+    <button type="button" className="task-status-trigger" aria-label={label} aria-expanded={open} disabled={disabled} onClick={() => { setOpen(!open); setSearch('') }}>
+      <i style={{ backgroundColor: current ? statusOptionColor(current) : '#87909e' }}/><span>{current?.name || value}</span><span aria-hidden="true">⌄</span>
     </button>
     {open && <div className="task-status-popover">
       <input autoFocus aria-label="Search statuses" placeholder="Search statuses" value={search} onChange={event => setSearch(event.target.value)}/>
@@ -39,9 +41,9 @@ export function TaskStatusPicker({ value, options, onChange, onEditStatuses, blo
         const matches = options.filter(option => option.category === category && option.name.toLowerCase().includes(search.trim().toLowerCase()))
         return matches.length ? <section key={category}><h3>{title}</h3>{matches.map(option => {
           const waitingState = /block|wait|hold/i.test(`${option.code} ${option.name}`)
-          const disabled = blocked && category === 'ACTIVE' && !waitingState && option.code !== value
-          return <button type="button" key={option.code} disabled={disabled} aria-current={option.code === value ? 'true' : undefined} title={disabled ? 'Complete dependencies and buffer before starting this task' : undefined} onClick={() => { onChange(option.code); setOpen(false) }}>
-            <i style={{ backgroundColor: option.color }}/><span>{option.name}</span>{option.code === value && <b>✓</b>}
+          const blockedOption = blocked && category === 'ACTIVE' && !waitingState && option.code !== value
+          return <button type="button" key={option.code} disabled={disabled||blockedOption} aria-current={option.code === value ? 'true' : undefined} title={blockedOption ? 'Complete dependencies and buffer before starting this task' : undefined} onClick={() => { onChange(option.code); setOpen(false) }}>
+            <i style={{ backgroundColor: statusOptionColor(option) }}/><span>{option.name}</span>{option.code === value && <b>✓</b>}
           </button>
         })}</section> : null
       })}</div>

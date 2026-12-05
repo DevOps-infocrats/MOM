@@ -6,6 +6,7 @@ const LoginPage = lazy(() => import('../features/auth/pages/LoginPage'))
 const RegisterPage = lazy(() => import('../features/auth/pages/RegisterPage'))
 const ForgotPasswordPage = lazy(() => import('../features/auth/pages/ForgotPasswordPage'))
 const ResetPasswordConfirmPage = lazy(() => import('../features/auth/pages/ResetPasswordConfirmPage'))
+const AccountSetupPage = lazy(() => import('../features/auth/pages/AccountSetupPage'))
 const WorkspaceHome = lazy(() => import('../features/workspace-shell/pages/WorkspaceHome'))
 
 function Loadable({ children }: { children: React.ReactNode }) {
@@ -36,6 +37,7 @@ export default function AppRouter() {
       <Route path="/register" element={<GuestOnly><Loadable><RegisterPage /></Loadable></GuestOnly>} />
       <Route path="/forgot-password" element={<GuestOnly><Loadable><ForgotPasswordPage /></Loadable></GuestOnly>} />
       <Route path="/reset-password/confirm" element={<Loadable><ResetPasswordConfirmPage /></Loadable>} />
+      <Route path="/account-setup" element={<Loadable><AccountSetupPage /></Loadable>} />
       <Route element={<RouteGate />}>
         <Route path="/workspace/*" element={<Loadable><WorkspaceHome /></Loadable>} />
       </Route>

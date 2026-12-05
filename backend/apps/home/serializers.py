@@ -1,3 +1,6 @@
+import re
+from urllib.parse import urlparse
+
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -10,7 +13,7 @@ from apps.hierarchy.statuses import DEFAULT_STATUSES, map_status
 from .access import visible_task_filter
 from .exceptions import TaskDependencyConflict
 from .scheduling import add_dependency_buffer, add_working_minutes, workday_start_on_or_after
-from .models import HomeComment, HomeInboxItem, HomeMeeting, HomePost, HomeTask, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, MemberTaskPriority, HomeTaskAssigneeAllocation, HomeTaskAgentAssignment
+from .models import HomeComment, HomeInboxItem, HomeMeeting, HomeMeetingAgendaItem, HomeMeetingDecision, HomeMeetingActionItem, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, MemberTaskPriority, HomeTaskAssigneeAllocation, HomeTaskAgentAssignment
 from .statuses import task_status_options
 
 
@@ -67,6 +70,9 @@ class TaskSerializer(serializers.ModelSerializer):
     owner_id = serializers.UUIDField(source="owner.id", read_only=True)
     team_id = serializers.PrimaryKeyRelatedField(source="team", queryset=Team.objects.none(), allow_null=True, required=False)
     team_name = serializers.CharField(source="team.name", read_only=True, allow_null=True)
+    accountable_person_id = serializers.SlugRelatedField(source="accountable_membership", slug_field="user_id", queryset=WorkspaceMembership.objects.none(), allow_null=True, required=False)
+    accountable_person_name = serializers.CharField(source="accountable_membership.user.full_name", read_only=True, allow_null=True)
+    accountability_source = serializers.ChoiceField(choices=HomeTask.AccountabilitySource.choices, required=False)
     assignee_ids = serializers.PrimaryKeyRelatedField(source="assignees", many=True, queryset=get_user_model().objects.none(), required=False)
     assignee_allocations = AssigneeAllocationsField(required=False)
     agent_assignee_ids = serializers.PrimaryKeyRelatedField(many=True, queryset=WorkspaceAgent.objects.none(), required=False, write_only=True)
@@ -84,29 +90,31 @@ class TaskSerializer(serializers.ModelSerializer):
     subtasks = serializers.SerializerMethodField()
     list_ids = serializers.SerializerMethodField()
 
-    def _visible_list_ids(self):
+    def _visible_list_ids(self, workspace=None):
         request = self.context.get("request")
         if not request:
             return None
-        if "accessible_list_ids" not in self.context:
-            self.context["accessible_list_ids"] = set(accessible_lists(request).values_list("id", flat=True))
-        return self.context["accessible_list_ids"]
+        workspace_key = str(workspace.id) if workspace else "active"
+        cache = self.context.setdefault("accessible_list_ids_by_workspace", {})
+        if workspace_key not in cache:
+            cache[workspace_key] = set(accessible_lists(request, workspace=workspace).values_list("id", flat=True))
+        return cache[workspace_key]
     available_statuses = serializers.SerializerMethodField()
 
     class Meta:
         model = HomeTask
-        fields = ("id", "owner_id", "team_id", "team_name", "title", "description", "status", "available_statuses", "completed_at", "priority", "task_type", "due_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
+        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "completed_at", "priority", "task_type", "due_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
         read_only_fields = ("id", "owner_id", "completed_at", "progress_percent", "created_at", "updated_at")
 
     def get_subtasks(self, obj):
         request = self.context.get("request")
         queryset = obj.subtasks.filter(archived_at__isnull=True)
         if request:
-            queryset = queryset.filter(visible_task_filter(request)).distinct()
+            queryset = queryset.filter(visible_task_filter(request, workspace=obj.workspace)).distinct()
         return TaskSerializer(queryset, many=True, context=self.context).data
 
     def get_list_ids(self, obj):
-        visible_ids = self._visible_list_ids()
+        visible_ids = self._visible_list_ids(obj.workspace)
         ids = [str(obj.work_list_id)] if obj.work_list_id and (visible_ids is None or obj.work_list_id in visible_ids) else []
         ids.extend(str(membership.list_id) for membership in obj.list_memberships.all() if visible_ids is None or membership.list_id in visible_ids)
         return ids
@@ -148,6 +156,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "relation_type": edge.relation_type,
             "release_condition": edge.release_condition,
             "buffer_override_minutes": edge.buffer_override_minutes,
+            "position": edge.position,
         } for edge in obj.predecessor_edges.all()]
 
     @classmethod
@@ -282,6 +291,7 @@ class TaskSerializer(serializers.ModelSerializer):
         if request:
             workspace = active_workspace_for(request)
             self.fields["team_id"].queryset = Team.objects.filter(workspace=workspace)
+            self.fields["accountable_person_id"].queryset = WorkspaceMembership.objects.filter(workspace=workspace, state=WorkspaceMembership.State.ACTIVE).select_related("user")
             self.fields["agent_assignee_ids"].child_relation.queryset = WorkspaceAgent.objects.filter(workspace=workspace, state=WorkspaceAgent.State.ACTIVE)
             if "assignee_ids" in self.fields:
                 workspace_users = get_user_model().objects.filter(
@@ -294,20 +304,32 @@ class TaskSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        accountability_explicit = "accountable_membership" in validated_data
+        requested_accountable = validated_data.get("accountable_membership")
+        requested_source = validated_data.get("accountability_source")
+        validated_data.pop("accountable_membership", None)
+        validated_data.pop("accountability_source", None)
         allocations = validated_data.pop("assignee_allocations", None)
         agent_ids = validated_data.pop("agent_assignee_ids", [])
         agent_allocations = validated_data.pop("agent_assignee_allocations", None)
         task = super().create(validated_data)
         self._save_assignee_allocations(task, allocations)
         self._save_agent_assignments(task, agent_ids, agent_allocations)
+        self._apply_accountability(task, requested_accountable, requested_source, explicit=accountability_explicit or requested_source is not None, assignment_changed=True, reason="TASK_CREATED")
         for predecessor in task.blocked_by.all():
             HomeTaskDependency.objects.get_or_create(predecessor=predecessor, successor=task)
         return task
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        accountability_explicit = "accountable_membership" in validated_data
+        requested_accountable = validated_data.get("accountable_membership")
+        requested_source = validated_data.get("accountability_source")
+        validated_data.pop("accountable_membership", None)
+        validated_data.pop("accountability_source", None)
         dependencies_changed = "blocked_by" in validated_data
         assignees_changed = "assignees" in validated_data
+        previous_assignee_ids = set(instance.assignees.values_list("id", flat=True)) if assignees_changed else set()
         allocations = validated_data.pop("assignee_allocations", None)
         agents_changed = "agent_assignee_ids" in validated_data
         agent_ids = validated_data.pop("agent_assignee_ids", None)
@@ -317,12 +339,85 @@ class TaskSerializer(serializers.ModelSerializer):
             self._save_assignee_allocations(task, allocations)
         if agents_changed or agent_allocations is not None:
             self._save_agent_assignments(task, agent_ids if agents_changed else None, agent_allocations)
+        assignment_changed = assignees_changed and previous_assignee_ids != set(task.assignees.values_list("id", flat=True))
+        self._apply_accountability(
+            task, requested_accountable, requested_source,
+            explicit=accountability_explicit or requested_source is not None,
+            assignment_changed=assignment_changed,
+            reason="MANUAL_OVERRIDE" if accountability_explicit or requested_source is not None else "ASSIGNEE_CHANGED",
+        )
         if dependencies_changed:
             predecessor_ids = list(task.blocked_by.values_list("id", flat=True))
             task.predecessor_edges.exclude(predecessor_id__in=predecessor_ids).delete()
             for predecessor in task.blocked_by.all():
                 HomeTaskDependency.objects.get_or_create(predecessor=predecessor, successor=task)
         return task
+
+    def _apply_accountability(self, task, requested_membership, requested_source, *, explicit, assignment_changed, reason):
+        previous = task.accountable_membership
+        previous_source = task.accountability_source
+
+        if requested_source == HomeTask.AccountabilitySource.MANUAL:
+            if requested_membership is None:
+                raise serializers.ValidationError({"accountable_person_id": "Choose an accountable person for a manual override."})
+            current, source = requested_membership, HomeTask.AccountabilitySource.MANUAL
+        elif requested_source == HomeTask.AccountabilitySource.NONE:
+            if task.assignees.exists():
+                raise serializers.ValidationError({"accountable_person_id": "Assigned tasks need an accountable person. Choose a reporting manager or a manual override."})
+            current, source = None, HomeTask.AccountabilitySource.NONE
+        elif explicit and requested_membership is not None:
+            current, source = requested_membership, HomeTask.AccountabilitySource.MANUAL
+        elif requested_source == HomeTask.AccountabilitySource.MANAGER or explicit or (assignment_changed and previous_source != HomeTask.AccountabilitySource.MANUAL):
+            assignee_ids = list(task.assignees.values_list("id", flat=True))
+            if not assignee_ids:
+                current, source = None, HomeTask.AccountabilitySource.NONE
+            else:
+                memberships = list(WorkspaceMembership.objects.filter(
+                    workspace=task.workspace, user_id__in=assignee_ids,
+                    state=WorkspaceMembership.State.ACTIVE,
+                ).select_related("manager__user", "manager_agent"))
+                if len(memberships) != len(assignee_ids):
+                    raise serializers.ValidationError({"assignee_ids": "Every assignee must be an active member of this workspace."})
+                managers = [row.manager for row in memberships]
+                if any(
+                    row.manager_agent_id
+                    or row.manager_id is None
+                    or row.manager.state != WorkspaceMembership.State.ACTIVE
+                    for row in memberships
+                ):
+                    raise serializers.ValidationError({
+                        "accountable_person_id": "At least one assignee has no human reporting manager. Assign a reporting manager or choose an accountable person manually."
+                    })
+                manager_ids = {row.pk for row in managers}
+                if len(manager_ids) != 1:
+                    raise serializers.ValidationError({
+                        "accountable_person_id": "Assignees have different reporting managers. Choose one accountable person manually."
+                    })
+                current, source = managers[0], HomeTask.AccountabilitySource.MANAGER
+        else:
+            return
+
+        if current and (current.workspace_id != task.workspace_id or current.state != WorkspaceMembership.State.ACTIVE):
+            raise serializers.ValidationError({"accountable_person_id": "Choose an active accountable person from this workspace."})
+        if previous and current and previous.pk == current.pk and previous_source == source:
+            return
+        if previous is None and current is None and previous_source == source:
+            return
+
+        task.accountable_membership = current
+        task.accountability_source = source
+        task.save(update_fields=("accountable_membership", "accountability_source", "updated_at"))
+        actor = self.context.get("request").user if self.context.get("request") else None
+        HomeTaskAccountabilityHistory.objects.create(
+            task=task,
+            previous_membership=previous,
+            accountable_membership=current,
+            previous_name_snapshot=(previous.user.full_name or previous.user.email) if previous else "",
+            accountable_name_snapshot=(current.user.full_name or current.user.email) if current else "",
+            source=source,
+            reason=reason,
+            actor=actor,
+        )
 
     @staticmethod
     def _save_assignee_allocations(task, allocations):
@@ -506,14 +601,33 @@ class TaskSerializer(serializers.ModelSerializer):
                     edges = {edge.predecessor_id: edge for edge in self.instance.predecessor_edges.all() if edge.predecessor_id in {task.pk for task in proposed_dependencies}}
                 now = timezone.now()
                 latest_eligible = None
+                blocking_predecessors = []
                 for predecessor in proposed_dependencies:
                     edge = edges.get(predecessor.pk)
                     released_at = self._release_at(predecessor, edge)
                     if released_at is None:
-                        raise TaskDependencyConflict("This task is blocked until every dependency release condition is satisfied.", code="TASK_BLOCKED_BY_DEPENDENCY")
+                        release_condition = edge.release_condition if edge else HomeTaskDependency.ReleaseCondition.COMPLETE
+                        required_action = {
+                            HomeTaskDependency.ReleaseCondition.COMPLETE: "Complete this task",
+                            HomeTaskDependency.ReleaseCondition.APPROVED: "Approve this task",
+                            HomeTaskDependency.ReleaseCondition.DEPLOYED: "Record a successful deployment",
+                        }[release_condition]
+                        blocking_predecessors.append({
+                            "id": str(predecessor.id),
+                            "title": predecessor.title,
+                            "status": predecessor.status,
+                            "release_condition": release_condition,
+                            "required_action": required_action,
+                        })
+                        continue
                     buffer_minutes = (edge.buffer_override_minutes if edge and edge.buffer_override_minutes is not None else attrs.get("dependency_buffer_minutes", getattr(self.instance, "dependency_buffer_minutes", 0)))
                     eligible_at = add_dependency_buffer(released_at, buffer_minutes, workspace)
                     latest_eligible = max(latest_eligible, eligible_at) if latest_eligible else eligible_at
+                if blocking_predecessors:
+                    raise TaskDependencyConflict({
+                        "detail": "Complete the required dependency steps before moving this task forward.",
+                        "blocked_by": blocking_predecessors,
+                    }, code="TASK_BLOCKED_BY_DEPENDENCY")
                 if latest_eligible and latest_eligible > now:
                     raise TaskDependencyConflict(f"The dependency buffer ends at {latest_eligible.isoformat()}.", code="TASK_BUFFER_NOT_ELAPSED")
         return attrs
@@ -605,17 +719,61 @@ class CommentReadSerializer(serializers.Serializer):
 
 
 class PostSerializer(serializers.ModelSerializer):
+    mentioned_user_ids = serializers.PrimaryKeyRelatedField(source="mentioned_users", many=True, queryset=get_user_model().objects.all(), required=False)
+    mention_all = serializers.BooleanField(required=False, default=False)
+
     class Meta:
         model = HomePost
-        fields = ("id", "title", "body", "channel", "post_type", "scheduled_for", "created_at", "updated_at")
+        fields = ("id", "title", "body", "channel", "post_type", "scheduled_for", "mentioned_user_ids", "mention_all", "created_at", "updated_at")
         read_only_fields = ("id", "created_at", "updated_at")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        workspace = active_workspace_for(self.context["request"])
+
+    def validate(self, attrs):
+        users = attrs.get("mentioned_users", [])
+        workspace = active_workspace_for(self.context["request"])
+        valid_ids = set(WorkspaceMembership.objects.filter(
+            workspace=workspace, state=WorkspaceMembership.State.ACTIVE,
+            user_id__in=[user.id for user in users],
+        ).values_list("user_id", flat=True))
+        if valid_ids != {user.id for user in users}:
+            raise serializers.ValidationError({"mentioned_user_ids": "Mentions must target active members of this workspace."})
+        return attrs
+
+    def create(self, validated_data):
+        mentioned_users = validated_data.pop("mentioned_users", [])
+        post = super().create(validated_data)
+        post.mentioned_users.set(mentioned_users)
+        return post
+
+    def update(self, instance, validated_data):
+        mentioned_users = validated_data.pop("mentioned_users", None)
+        post = super().update(instance, validated_data)
+        if mentioned_users is not None:
+            post.mentioned_users.set(mentioned_users)
+        return post
 
 
 class MeetingSerializer(serializers.ModelSerializer):
+    agenda_items = serializers.SerializerMethodField()
+    decisions = serializers.SerializerMethodField()
+    action_items = serializers.SerializerMethodField()
+
     class Meta:
         model = HomeMeeting
-        fields = ("id", "title", "starts_at", "ends_at", "notes", "created_at", "updated_at")
-        read_only_fields = ("id", "created_at", "updated_at")
+        fields = ("id", "title", "starts_at", "ends_at", "notes", "summary", "mom_status", "published_at", "participants", "teams_event_id", "teams_join_url", "teams_web_url", "teams_last_synced_at", "zoom_meeting_id", "zoom_join_url", "zoom_last_synced_at", "google_event_id", "google_meet_url", "google_last_synced_at", "agenda_items", "decisions", "action_items", "created_at", "updated_at")
+        read_only_fields = ("id", "teams_event_id", "teams_join_url", "teams_web_url", "teams_last_synced_at", "zoom_meeting_id", "zoom_join_url", "zoom_last_synced_at", "google_event_id", "google_meet_url", "google_last_synced_at", "created_at", "updated_at")
+
+    def get_agenda_items(self, obj):
+        return MeetingAgendaItemSerializer(obj.agenda_items.select_related("owner").all(), many=True, context=self.context).data
+
+    def get_decisions(self, obj):
+        return MeetingDecisionSerializer(obj.decisions.select_related("agenda_item", "recorded_by").all(), many=True, context=self.context).data
+
+    def get_action_items(self, obj):
+        return MeetingActionItemSerializer(obj.action_items.select_related("team", "task").prefetch_related("assignees", "reviewers", "dependency_tasks").all(), many=True, context=self.context).data
 
     def validate(self, attrs):
         start = attrs.get("starts_at", getattr(self.instance, "starts_at", None))
@@ -625,11 +783,120 @@ class MeetingSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class MeetingAgendaItemSerializer(serializers.ModelSerializer):
+    owner_id = serializers.PrimaryKeyRelatedField(source="owner", queryset=get_user_model().objects.none(), allow_null=True, required=False)
+    owner_name = serializers.CharField(source="owner.full_name", read_only=True, allow_null=True)
+
+    class Meta:
+        model = HomeMeetingAgendaItem
+        fields = ("id", "meeting", "title", "details", "owner_id", "owner_name", "planned_minutes", "state", "position", "created_at", "updated_at")
+        read_only_fields = ("id", "created_at", "updated_at")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        workspace = active_workspace_for(self.context["request"])
+        self.fields["meeting"].queryset = HomeMeeting.objects.filter(workspace=workspace)
+        self.fields["owner_id"].queryset = get_user_model().objects.filter(workspace_memberships__workspace=workspace, workspace_memberships__state=WorkspaceMembership.State.ACTIVE).distinct()
+
+
+class MeetingDecisionSerializer(serializers.ModelSerializer):
+    recorded_by_name = serializers.CharField(source="recorded_by.full_name", read_only=True, allow_null=True)
+
+    class Meta:
+        model = HomeMeetingDecision
+        fields = ("id", "meeting", "agenda_item", "text", "rationale", "recorded_by", "recorded_by_name", "created_at", "updated_at")
+        read_only_fields = ("id", "recorded_by", "recorded_by_name", "created_at", "updated_at")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["meeting"].queryset = HomeMeeting.objects.filter(workspace=active_workspace_for(self.context["request"]))
+
+    def validate(self, attrs):
+        meeting = attrs.get("meeting", self.instance.meeting if self.instance else None)
+        agenda_item = attrs.get("agenda_item", self.instance.agenda_item if self.instance else None)
+        if agenda_item and meeting and agenda_item.meeting_id != meeting.id:
+            raise serializers.ValidationError({"agenda_item": "Choose an agenda item from this meeting."})
+        return attrs
+
+
+class MeetingActionItemSerializer(serializers.ModelSerializer):
+    team_id = serializers.PrimaryKeyRelatedField(source="team", queryset=Team.objects.none(), allow_null=True, required=False)
+    team_name = serializers.CharField(source="team.name", read_only=True, allow_null=True)
+    assignee_ids = serializers.PrimaryKeyRelatedField(source="assignees", many=True, queryset=get_user_model().objects.none(), required=False)
+    reviewer_ids = serializers.PrimaryKeyRelatedField(source="reviewers", many=True, queryset=get_user_model().objects.none(), required=False)
+    dependency_ids = serializers.PrimaryKeyRelatedField(source="dependency_tasks", many=True, queryset=HomeTask.objects.none(), required=False)
+    assignees_detail = serializers.SerializerMethodField()
+    reviewers_detail = serializers.SerializerMethodField()
+    linked_task = serializers.SerializerMethodField()
+
+    class Meta:
+        model = HomeMeetingActionItem
+        fields = ("id", "meeting", "agenda_item", "title", "description", "team_id", "team_name", "assignee_ids", "reviewer_ids", "dependency_ids", "assignees_detail", "reviewers_detail", "due_at", "time_estimate_minutes", "priority", "state", "task", "linked_task", "created_at", "updated_at")
+        read_only_fields = ("id", "state", "task", "linked_task", "created_at", "updated_at")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        workspace = active_workspace_for(self.context["request"])
+        self.fields["meeting"].queryset = HomeMeeting.objects.filter(workspace=workspace)
+        self.fields["agenda_item"].queryset = HomeMeetingAgendaItem.objects.filter(meeting__workspace=workspace)
+        self.fields["team_id"].queryset = Team.objects.filter(workspace=workspace)
+        users = get_user_model().objects.filter(workspace_memberships__workspace=workspace, workspace_memberships__state=WorkspaceMembership.State.ACTIVE).distinct()
+        self.fields["assignee_ids"].child_relation.queryset = users
+        self.fields["reviewer_ids"].child_relation.queryset = users
+        self.fields["dependency_ids"].child_relation.queryset = HomeTask.objects.filter(workspace=workspace, archived_at__isnull=True)
+
+    def validate(self, attrs):
+        meeting = attrs.get("meeting", self.instance.meeting if self.instance else None)
+        agenda_item = attrs.get("agenda_item", self.instance.agenda_item if self.instance else None)
+        if agenda_item and meeting and agenda_item.meeting_id != meeting.id:
+            raise serializers.ValidationError({"agenda_item": "Choose an agenda item from this meeting."})
+        if self.instance and self.instance.task_id:
+            raise serializers.ValidationError("A converted action item cannot be edited. Update the linked task instead.")
+        team = attrs.get("team", self.instance.team if self.instance else None)
+        if team:
+            active_ids = set(TeamMembership.objects.filter(team=team, membership__state=WorkspaceMembership.State.ACTIVE).values_list("membership__user_id", flat=True))
+            assignees = attrs.get("assignees", self.instance.assignees.all() if self.instance else [])
+            reviewers = attrs.get("reviewers", self.instance.reviewers.all() if self.instance else [])
+            if any(user.id not in active_ids for user in assignees):
+                raise serializers.ValidationError({"assignee_ids": "Every assignee must be an active member of the selected team."})
+            if any(user.id not in active_ids for user in reviewers):
+                raise serializers.ValidationError({"reviewer_ids": "Every reviewer must be an active member of the selected team."})
+        return attrs
+
+    def get_assignees_detail(self, obj):
+        return [{"id": str(member.id), "name": member.full_name or member.email, "email": member.email} for member in obj.assignees.all()]
+
+    def get_reviewers_detail(self, obj):
+        return [{"id": str(member.id), "name": member.full_name or member.email, "email": member.email} for member in obj.reviewers.all()]
+
+    def get_linked_task(self, obj):
+        if not obj.task_id:
+            return None
+        return {"id": str(obj.task_id), "title": obj.task.title, "status": obj.task.status, "due_at": obj.task.due_at, "completed_at": obj.task.completed_at, "progress_percent": obj.task.progress_percent}
+
+
 class CommentSerializer(serializers.ModelSerializer):
+    is_deleted = serializers.SerializerMethodField()
+    edited_at = serializers.SerializerMethodField()
+
     class Meta:
         model = HomeComment
-        fields = ("id", "task", "author", "assignee", "parent", "body", "resolved_at", "is_read", "created_at")
+        fields = ("id", "task", "author", "assignee", "parent", "body", "resolved_at", "is_read", "is_deleted", "edited_at", "created_at")
         read_only_fields = ("id", "author", "is_read", "created_at")
+
+    def get_is_deleted(self, obj):
+        metadata = getattr(obj, "chat_metadata", None)
+        return bool(metadata and metadata.deleted_at)
+
+    def get_edited_at(self, obj):
+        metadata = getattr(obj, "chat_metadata", None)
+        return metadata.edited_at if metadata else None
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data["is_deleted"]:
+            data["body"] = "Message deleted"
+        return data
 
     def validate_task(self, value):
         request = self.context["request"]
@@ -796,7 +1063,31 @@ class TaskFieldDefinitionSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"options": "Dropdown fields need at least one option."})
         if field_type != HomeTaskFieldDefinition.FieldType.DROPDOWN and options:
             raise serializers.ValidationError({"options": "Only dropdown fields accept options."})
+        if self.instance:
+            values = self.instance.values.exclude(value__isnull=True).values_list("value", flat=True)
+            invalid_values = []
+            for value in values:
+                valid = {
+                    HomeTaskFieldDefinition.FieldType.TEXT: lambda v: isinstance(v, str) and len(v) <= 5000,
+                    HomeTaskFieldDefinition.FieldType.NUMBER: lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+                    HomeTaskFieldDefinition.FieldType.DATE: lambda v: isinstance(v, str) and self._is_iso_date(v),
+                    HomeTaskFieldDefinition.FieldType.DROPDOWN: lambda v: isinstance(v, str) and v in options,
+                    HomeTaskFieldDefinition.FieldType.CHECKBOX: lambda v: isinstance(v, bool),
+                }[field_type](value)
+                if not valid:
+                    invalid_values.append(value)
+            if invalid_values:
+                raise serializers.ValidationError({"field_type": "This change would make values saved on other tasks invalid. Update those values first, then try again."})
         return attrs
+
+    @staticmethod
+    def _is_iso_date(value):
+        from datetime import date
+        try:
+            date.fromisoformat(value)
+            return True
+        except ValueError:
+            return False
 
 
 class TaskFieldValueSerializer(serializers.ModelSerializer):
@@ -880,3 +1171,76 @@ class TaskScheduleRevisionSerializer(serializers.ModelSerializer):
         model = HomeTaskScheduleRevision
         fields = ("id", "revision", "kind", "planned_start_date", "planned_start_at", "due_at", "planned_duration_minutes", "dependency_buffer_minutes", "forecast_start_at", "forecast_finish_at", "cause", "cause_task_id", "actor_id", "reason", "created_at")
         read_only_fields = fields
+
+
+class HomeOverviewPreferenceSerializer(serializers.Serializer):
+    widgets = serializers.ListField(child=serializers.DictField(), max_length=24)
+    allowed_types = {
+        "overview_metrics", "completion_progress", "recent_tasks", "upcoming_meetings",
+        "tasks_due_soon", "workload_by_status", "tasks_by_priority", "tasks_by_assignee",
+        "tags_overview", "sprint_groups", "estimated_time", "task_table", "custom_chart", "external_links",
+    }
+
+    def validate_widgets(self, widgets):
+        keys = set()
+        for index, widget in enumerate(widgets):
+            if set(widget) - {"key", "type", "settings"}:
+                raise serializers.ValidationError({index: "Only key, type, and settings are allowed."})
+            key, kind, settings = widget.get("key"), widget.get("type"), widget.get("settings", {})
+            if not isinstance(key, str) or not key or len(key) > 80 or key in keys:
+                raise serializers.ValidationError({index: "Each widget needs a unique, short key."})
+            if not isinstance(kind, str) or kind not in self.allowed_types:
+                raise serializers.ValidationError({index: "This card type is not available."})
+            if not isinstance(settings, dict):
+                raise serializers.ValidationError({index: "Card settings must be an object."})
+            if kind == "custom_chart":
+                if set(settings) != {"dimension"} or settings.get("dimension") not in {"status", "priority", "assignee", "team", "tag"}:
+                    raise serializers.ValidationError({index: "Choose a supported chart dimension."})
+            elif kind == "external_links":
+                if set(settings) - {"items"}:
+                    raise serializers.ValidationError({index: "Only saved links are allowed in this card."})
+            elif settings:
+                raise serializers.ValidationError({index: "This card does not accept settings."})
+            if kind == "external_links":
+                items = settings.get("items", [])
+                if not isinstance(items, list) or len(items) > 12:
+                    raise serializers.ValidationError({index: "External links must be a list of up to 12 links."})
+                for item in items:
+                    if not isinstance(item, dict) or not isinstance(item.get("title"), str) or not item["title"].strip() or len(item["title"]) > 80:
+                        raise serializers.ValidationError({index: "Each link needs a title of at most 80 characters."})
+                    url = item.get("url", "")
+                    parsed_url = urlparse(url) if isinstance(url, str) else None
+                    if not isinstance(url, str) or len(url) > 2048 or not parsed_url or parsed_url.scheme != "https" or not parsed_url.hostname:
+                        raise serializers.ValidationError({index: "External links must use HTTPS."})
+            keys.add(key)
+        return widgets
+
+
+class HomeTaskViewPreferenceSerializer(serializers.Serializer):
+    configuration = serializers.DictField()
+    allowed_views = {"TABLE", "GANTT", "CALENDAR", "KANBAN"}
+    allowed_scales = {"DAY", "WEEK", "MONTH"}
+    allowed_sort = {"UPDATED", "TARGET_DATE", "TITLE", "PRIORITY"}
+
+    def validate_configuration(self, value):
+        allowed = {"view", "workspace_filter", "search", "status", "priority", "assignee", "sort", "calendar_date", "gantt_scale", "priority_colors"}
+        if set(value) - allowed:
+            raise serializers.ValidationError("This view contains unsupported settings.")
+        if "view" in value and value["view"] not in self.allowed_views:
+            raise serializers.ValidationError("Choose Table, Gantt, Calendar, or Kanban.")
+        if "gantt_scale" in value and value["gantt_scale"] not in self.allowed_scales:
+            raise serializers.ValidationError("Choose a supported Gantt scale.")
+        if "sort" in value and value["sort"] not in self.allowed_sort:
+            raise serializers.ValidationError("Choose a supported sort order.")
+        for key, max_length in (("search", 160), ("status", 64), ("priority", 16), ("assignee", 64), ("workspace_filter", 64), ("calendar_date", 10)):
+            item = value.get(key)
+            if item is not None and (not isinstance(item, str) or len(item) > max_length):
+                raise serializers.ValidationError({key: f"Use a value of at most {max_length} characters."})
+        colors = value.get("priority_colors")
+        if colors is not None:
+            supported_priorities = {"URGENT", "HIGH", "NORMAL", "LOW"}
+            if not isinstance(colors, dict) or set(colors) - supported_priorities:
+                raise serializers.ValidationError({"priority_colors": "Choose colors for supported task priorities."})
+            if any(not isinstance(color, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", color) for color in colors.values()):
+                raise serializers.ValidationError({"priority_colors": "Use six-digit hexadecimal colors such as #5B5CE2."})
+        return value

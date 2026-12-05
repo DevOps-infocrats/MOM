@@ -42,3 +42,8 @@ export async function confirmPasswordReset(uid: string, token: string, password:
   const { data } = await http.post<{ detail: string }>('/auth/password-reset/confirm/', { uid, token, password, password_confirm })
   return data.detail
 }
+
+export async function completeAccountSetup(input: { email:string; temporary_password:string; first_name:string; last_name:string; phone_number:string; password:string; password_confirm:string }) {
+  const { data } = await http.post<{ detail:string }>('/auth/account-setup/', input)
+  return data.detail
+}

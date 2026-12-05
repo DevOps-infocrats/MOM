@@ -141,3 +141,7 @@ npm test
 npm run typecheck
 npm run build
 ```
+
+## Docker Compose (local development)
+
+See [Run Workboard with Docker Compose](docs/docker-local.md) for a separate local stack with Django, PostgreSQL, Redis, and React.

@@ -1,8 +1,10 @@
-from django.db.models import Count, Q
+from django.db.models import Count, Max, OuterRef, Q, Subquery
+from django.db.models.functions import TruncDate
 from django.db import transaction
 from django.contrib.auth import get_user_model
 from datetime import date, datetime, time, timedelta
 import math
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
@@ -18,8 +20,8 @@ from apps.hierarchy.models import TaskListMembership, WorkList
 from apps.hierarchy.access import can_access_scope
 from apps.hierarchy.statuses import is_completed
 from .access import require_task_edit, visible_task_filter
-from .models import HomeComment, HomeInboxItem, HomeMeeting, HomePost, HomeTask, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt
-from .serializers import CommentReadSerializer, CommentSerializer, InboxSerializer, InboxStateSerializer, MeetingSerializer, PostSerializer, TaskSerializer, TaskStatusSerializer, TaskCheckpointSerializer, TaskWorkItemSerializer, TaskWorkPlanGenerateSerializer, TaskTimeEntrySerializer, TaskTimerSerializer, TaskTimerStartSerializer, TaskFieldDefinitionSerializer, TaskProgressUpdateSerializer, TaskReviewCycleSerializer, TaskReviewDecisionInputSerializer, TaskDeploymentAttemptInputSerializer, TaskDeploymentAttemptSerializer, TaskScheduleRevisionSerializer, require_task_progress_ready
+from .models import HomeComment, HomeInboxItem, HomeMeeting, HomeMeetingAgendaItem, HomeMeetingDecision, HomeMeetingActionItem, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, HomeOverviewPreference, HomeTaskViewPreference
+from .serializers import CommentReadSerializer, CommentSerializer, InboxSerializer, InboxStateSerializer, MeetingSerializer, MeetingAgendaItemSerializer, MeetingDecisionSerializer, MeetingActionItemSerializer, PostSerializer, TaskSerializer, TaskStatusSerializer, TaskCheckpointSerializer, TaskWorkItemSerializer, TaskWorkPlanGenerateSerializer, TaskTimeEntrySerializer, TaskTimerSerializer, TaskTimerStartSerializer, TaskFieldDefinitionSerializer, TaskProgressUpdateSerializer, TaskReviewCycleSerializer, TaskReviewDecisionInputSerializer, TaskDeploymentAttemptInputSerializer, TaskDeploymentAttemptSerializer, TaskScheduleRevisionSerializer, HomeOverviewPreferenceSerializer, HomeTaskViewPreferenceSerializer, require_task_progress_ready
 from .schedule_history import record_downstream_schedule_revisions, record_schedule_revision
 from .statuses import task_status_options
 from .scheduling import add_working_minutes, workday_start_on_or_after
@@ -44,6 +46,15 @@ class TaskViewSet(OwnedViewSet):
             "agents": [{"agent_id": str(row.agent_id), "name": row.agent.name,
                         "allocation_percent": row.allocation_percent}
                        for row in task.agent_assignments.select_related("agent").order_by("agent_id")],
+        }
+
+    @staticmethod
+    def _accountability_snapshot(task):
+        membership = task.accountable_membership
+        return {
+            "user_id": str(membership.user_id) if membership else None,
+            "name": (membership.user.full_name or membership.user.email) if membership else None,
+            "source": task.accountability_source,
         }
 
     @staticmethod
@@ -79,7 +90,7 @@ class TaskViewSet(OwnedViewSet):
             raise serializers.ValidationError({"agent_assignee_ids": "Every agent assigned to a team task must be active and a member of that team."})
 
     def get_queryset(self):
-        return HomeTask.objects.filter(visible_task_filter(self.request), workspace=active_workspace_for(self.request), archived_at__isnull=True).distinct().select_related("workspace", "team", "work_list__space").prefetch_related("assignees", "assignee_allocations", "agent_assignments__agent", "reviewers", "subtasks", "blocked_by", "list_memberships")
+        return HomeTask.objects.filter(visible_task_filter(self.request), workspace=active_workspace_for(self.request), archived_at__isnull=True).distinct().select_related("workspace", "team", "work_list__space", "accountable_membership__user").prefetch_related("assignees", "assignee_allocations", "agent_assignments__agent", "reviewers", "subtasks", "blocked_by", "list_memberships")
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -89,6 +100,10 @@ class TaskViewSet(OwnedViewSet):
             task.completed_at = timezone.now()
             task.save(update_fields=("completed_at", "updated_at"))
         record_audit(self.request, task.workspace, "task.created", "task", task.id, {"task_type": task.task_type})
+        accountability = self._accountability_snapshot(task)
+        if accountability["user_id"]:
+            record_audit(self.request, task.workspace, "task.accountability_changed", "task", task.id,
+                         {"before": {"user_id": None, "name": None, "source": "NONE"}, "after": accountability})
         after = self._assignment_snapshot(task)
         if after["assignees"] or after["reviewer_ids"] or after["agents"]:
             record_audit(self.request, task.workspace, "task.assignments_changed", "task", task.id,
@@ -101,6 +116,7 @@ class TaskViewSet(OwnedViewSet):
         self._lock_and_validate_team_roster(serializer, serializer.instance)
         changed_fields = sorted(serializer.validated_data.keys())
         before_assignments = self._assignment_snapshot(serializer.instance)
+        before_accountability = self._accountability_snapshot(serializer.instance)
         obj = serializer.save()
         if obj.work_list_id:
             TaskListMembership.objects.filter(task=obj, list_id=obj.work_list_id).delete()
@@ -112,6 +128,10 @@ class TaskViewSet(OwnedViewSet):
         if before_assignments != after_assignments:
             record_audit(self.request, obj.workspace, "task.assignments_changed", "task", obj.id,
                          {"before": before_assignments, "after": after_assignments})
+        after_accountability = self._accountability_snapshot(obj)
+        if before_accountability != after_accountability:
+            record_audit(self.request, obj.workspace, "task.accountability_changed", "task", obj.id,
+                         {"before": before_accountability, "after": after_accountability})
         schedule_fields = {"planned_start_date", "planned_start_at", "due_at", "planned_duration_minutes", "dependency_buffer_minutes"}
         if schedule_fields.intersection(changed_fields) or "blocked_by" in changed_fields:
             cause = "DEPENDENCY_GRAPH_CHANGED" if "blocked_by" in changed_fields else "TASK_PLAN_EDIT"
@@ -141,12 +161,26 @@ class TaskViewSet(OwnedViewSet):
             "created_at": event.created_at,
         } for event in events])
 
+    @action(detail=True, methods=("get",), url_path="accountability-history")
+    def accountability_history(self, request, pk=None):
+        task = self.get_object()
+        rows = task.accountability_history.select_related("actor").all()[:100]
+        return Response([{
+            "id": str(row.id),
+            "previous_name": row.previous_name_snapshot or None,
+            "accountable_name": row.accountable_name_snapshot or None,
+            "source": row.source,
+            "reason": row.reason,
+            "actor_name": (row.actor.full_name or row.actor.email) if row.actor_id else "System",
+            "created_at": row.created_at,
+        } for row in rows])
+
     @action(detail=True, methods=("get", "post", "delete"), url_path="dependency-edges")
     def dependency_edges(self, request, pk=None):
         task = self.get_object()
         if request.method == "GET":
             edges = task.predecessor_edges.select_related("predecessor").all()
-            return Response([{"id": str(edge.id), "predecessor_id": str(edge.predecessor_id), "predecessor_title": edge.predecessor.title, "relation_type": edge.relation_type, "release_condition": edge.release_condition, "buffer_override_minutes": edge.buffer_override_minutes} for edge in edges])
+            return Response([{"id": str(edge.id), "predecessor_id": str(edge.predecessor_id), "predecessor_title": edge.predecessor.title, "relation_type": edge.relation_type, "release_condition": edge.release_condition, "buffer_override_minutes": edge.buffer_override_minutes, "position": edge.position} for edge in edges])
         require_task_edit(request, task)
         predecessor_id = serializers.UUIDField().run_validation(request.data.get("predecessor_id"))
         predecessor = get_object_or_404(HomeTask.objects.filter(visible_task_filter(request), workspace=task.workspace, archived_at__isnull=True).distinct(), pk=predecessor_id)
@@ -169,15 +203,20 @@ class TaskViewSet(OwnedViewSet):
                         continue
                     seen.add(node.pk)
                     pending.extend(HomeTask.objects.filter(successor_edges__predecessor=node, workspace=task.workspace).distinct())
+                existing_edge = HomeTaskDependency.objects.filter(predecessor=predecessor, successor=task).first()
+                next_position = (task.predecessor_edges.aggregate(max_position=Max("position"))["max_position"])
+                position = serializers.IntegerField(min_value=0, required=False).run_validation(request.data["position"]) if "position" in request.data else (next_position + 1 if next_position is not None else 0)
+                if existing_edge and "position" not in request.data:
+                    position = existing_edge.position
                 edge, _ = HomeTaskDependency.objects.update_or_create(
                     predecessor=predecessor, successor=task,
-                    defaults={"relation_type": relation_type, "release_condition": release_condition, "buffer_override_minutes": buffer_override},
+                    defaults={"relation_type": relation_type, "release_condition": release_condition, "buffer_override_minutes": buffer_override, "position": position},
                 )
                 task.blocked_by.add(predecessor)
             record_schedule_revision(task.id, request.user, "DEPENDENCY_GRAPH_CHANGED", f"Dependency on {predecessor.title} was configured.", cause_task=predecessor)
             record_downstream_schedule_revisions(task, request.user, f"Recalculated after dependency on {predecessor.title} changed.")
             record_audit(request, task.workspace, "task.dependency_configured", "task_dependency", edge.id, {"predecessor_id": str(predecessor.id), "release_condition": release_condition, "buffer_override_minutes": buffer_override})
-            return Response({"id": str(edge.id), "predecessor_id": str(predecessor.id), "predecessor_title": predecessor.title, "relation_type": edge.relation_type, "release_condition": edge.release_condition, "buffer_override_minutes": edge.buffer_override_minutes}, status=status.HTTP_201_CREATED)
+            return Response({"id": str(edge.id), "predecessor_id": str(predecessor.id), "predecessor_title": predecessor.title, "relation_type": edge.relation_type, "release_condition": edge.release_condition, "buffer_override_minutes": edge.buffer_override_minutes, "position": edge.position}, status=status.HTTP_201_CREATED)
         with transaction.atomic():
             edge = HomeTaskDependency.objects.select_for_update().filter(predecessor=predecessor, successor=task).first()
             if edge:
@@ -187,6 +226,25 @@ class TaskViewSet(OwnedViewSet):
         record_downstream_schedule_revisions(task, request.user, f"Recalculated after dependency on {predecessor.title} was removed.")
         record_audit(request, task.workspace, "task.dependency_removed", "task", task.id, {"predecessor_id": str(predecessor.id)})
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=("post",), url_path="dependency-edges/reorder")
+    def reorder_dependency_edges(self, request, pk=None):
+        task = self.get_object()
+        require_task_edit(request, task)
+        predecessor_ids = request.data.get("predecessor_ids")
+        if not isinstance(predecessor_ids, list) or any(not isinstance(value, str) for value in predecessor_ids):
+            raise serializers.ValidationError({"predecessor_ids": "Provide the dependency task IDs in the desired order."})
+        with transaction.atomic():
+            edges = list(task.predecessor_edges.select_for_update().all())
+            current_ids = {str(edge.predecessor_id) for edge in edges}
+            if len(predecessor_ids) != len(set(predecessor_ids)) or set(predecessor_ids) != current_ids:
+                raise serializers.ValidationError({"predecessor_ids": "The order must include every current dependency exactly once."})
+            edges_by_id = {str(edge.predecessor_id): edge for edge in edges}
+            for position, predecessor_id in enumerate(predecessor_ids):
+                edges_by_id[predecessor_id].position = position
+            HomeTaskDependency.objects.bulk_update(edges, ("position",))
+        record_audit(request, task.workspace, "task.dependencies_reordered", "task", task.id, {"predecessor_ids": predecessor_ids})
+        return Response([{"id": str(edge.id), "predecessor_id": str(edge.predecessor_id), "predecessor_title": edge.predecessor.title, "relation_type": edge.relation_type, "release_condition": edge.release_condition, "buffer_override_minutes": edge.buffer_override_minutes, "position": edge.position} for edge in task.predecessor_edges.select_related("predecessor").all()])
 
     @action(detail=True, methods=("get", "post"), url_path="deployments")
     def deployments(self, request, pk=None):
@@ -461,7 +519,11 @@ class TaskViewSet(OwnedViewSet):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             cycle = get_object_or_404(HomeTaskReviewCycle.objects.select_for_update().prefetch_related("reviewers"), pk=cycle_id, task=task)
-            if not cycle.reviewers.filter(pk=request.user.pk).exists():
+            assigned_reviewer = cycle.reviewers.filter(pk=request.user.pk).exists()
+            reviewer_permission = WorkspaceMembership.objects.select_related("custom_role__parent").filter(
+                workspace=task.workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE,
+            ).first()
+            if not assigned_reviewer and not (reviewer_permission and reviewer_permission.has_permission("approve_reviews")):
                 raise PermissionDenied("You are not assigned to review this task cycle.")
             if not WorkspaceMembership.objects.filter(workspace=task.workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE).exists():
                 raise PermissionDenied("Only active workspace members can submit a review decision.")
@@ -675,12 +737,30 @@ class PostViewSet(OwnedViewSet):
     def perform_create(self, serializer):
         self.require_publisher()
         post = serializer.save(author=self.request.user, workspace=active_workspace_for(self.request))
+        self.notify_post_recipients(post, post.mentioned_users.values_list("id", flat=True), post.mention_all)
         record_audit(self.request, post.workspace, "post.created", "post", post.id)
 
     def perform_update(self, serializer):
         self.require_publisher(serializer.instance.workspace)
+        previous_users = set(serializer.instance.mentioned_users.values_list("id", flat=True))
+        was_mention_all = serializer.instance.mention_all
         post = serializer.save()
+        added_users = set(post.mentioned_users.values_list("id", flat=True)) - previous_users
+        self.notify_post_recipients(post, added_users, post.mention_all and not was_mention_all)
         record_audit(self.request, post.workspace, "post.updated", "post", post.id)
+
+    def notify_post_recipients(self, post, user_ids, mention_all=False):
+        recipients = set(user_ids)
+        if mention_all:
+            recipients.update(WorkspaceMembership.objects.filter(
+                workspace=post.workspace, state=WorkspaceMembership.State.ACTIVE,
+            ).values_list("user_id", flat=True))
+        recipients.discard(self.request.user.id)
+        summary = f'{getattr(self.request.user, "full_name", "") or self.request.user.email} mentioned you in “{post.title or "a post"}”.'
+        HomeInboxItem.objects.bulk_create([
+            HomeInboxItem(user_id=user_id, title="You were mentioned", summary=summary)
+            for user_id in recipients
+        ])
 
     def perform_destroy(self, instance):
         self.require_publisher(instance.workspace)
@@ -696,23 +776,151 @@ class MeetingViewSet(OwnedViewSet):
 
     def require_scheduler(self, workspace=None):
         membership = active_membership_for(self.request, workspace)
-        if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-            raise PermissionDenied("Only a workspace owner or admin can manage workspace meetings.")
+        meeting = getattr(self, "_meeting_for_permission", None)
+        if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) and (meeting is None or meeting.owner_id != self.request.user.id):
+            raise PermissionDenied("Only the meeting owner or a workspace admin can manage this meeting.")
 
     def perform_create(self, serializer):
-        self.require_scheduler()
-        meeting = serializer.save(owner=self.request.user, workspace=active_workspace_for(self.request))
+        workspace = active_workspace_for(self.request)
+        self.require_scheduler(workspace)
+        meeting = serializer.save(owner=self.request.user, workspace=workspace)
         record_audit(self.request, meeting.workspace, "meeting.created", "meeting", meeting.id)
 
     def perform_update(self, serializer):
+        self._meeting_for_permission = serializer.instance
         self.require_scheduler(serializer.instance.workspace)
+        if serializer.instance.mom_status == HomeMeeting.MomStatus.PUBLISHED:
+            raise PermissionDenied("Published meeting minutes are read-only.")
         meeting = serializer.save()
         record_audit(self.request, meeting.workspace, "meeting.updated", "meeting", meeting.id)
 
     def perform_destroy(self, instance):
+        self._meeting_for_permission = instance
         self.require_scheduler(instance.workspace)
         record_audit(self.request, instance.workspace, "meeting.deleted", "meeting", instance.id)
         instance.delete()
+
+    @action(detail=True, methods=("post",))
+    def publish(self, request, pk=None):
+        meeting = self.get_object()
+        self._meeting_for_permission = meeting
+        self.require_scheduler(meeting.workspace)
+        if meeting.mom_status == HomeMeeting.MomStatus.ARCHIVED:
+            raise ValidationError("An archived meeting cannot be published.")
+        if meeting.mom_status != HomeMeeting.MomStatus.IN_REVIEW:
+            raise ValidationError({"mom_status": "Move the MOM to In review before publishing it."})
+        meeting.mom_status = HomeMeeting.MomStatus.PUBLISHED
+        meeting.published_at = timezone.now()
+        meeting.save(update_fields=("mom_status", "published_at", "updated_at"))
+        record_audit(request, meeting.workspace, "meeting.mom_published", "meeting", meeting.id)
+        return Response(self.get_serializer(meeting).data)
+
+
+class MeetingChildViewSet(OwnedViewSet):
+    """Workspace-scoped meeting records, editable by active workspace members."""
+    meeting_field = "meeting"
+
+    def get_queryset(self):
+        return self.queryset.filter(**{f"{self.meeting_field}__workspace": active_workspace_for(self.request)})
+
+    def _require_meeting_access(self, meeting, allow_published=False):
+        active_membership_for(self.request, meeting.workspace)
+        if meeting.mom_status == HomeMeeting.MomStatus.ARCHIVED or (meeting.mom_status == HomeMeeting.MomStatus.PUBLISHED and not allow_published):
+            raise PermissionDenied("Published or archived meeting minutes are read-only.")
+
+    def perform_create(self, serializer):
+        meeting = serializer.validated_data["meeting"]
+        self._require_meeting_access(meeting)
+        serializer.save()
+        record_audit(self.request, meeting.workspace, f"meeting.{self.audit_name}_created", "meeting", meeting.id)
+
+    def perform_update(self, serializer):
+        meeting = serializer.instance.meeting
+        self._require_meeting_access(meeting)
+        serializer.save()
+        record_audit(self.request, meeting.workspace, f"meeting.{self.audit_name}_updated", "meeting", meeting.id)
+
+    def perform_destroy(self, instance):
+        self._require_meeting_access(instance.meeting)
+        record_audit(self.request, instance.meeting.workspace, f"meeting.{self.audit_name}_deleted", "meeting", instance.meeting_id)
+        instance.delete()
+
+
+class MeetingAgendaItemViewSet(MeetingChildViewSet):
+    serializer_class = MeetingAgendaItemSerializer
+    queryset = HomeMeetingAgendaItem.objects.select_related("meeting", "owner")
+    audit_name = "agenda_item"
+
+
+class MeetingDecisionViewSet(MeetingChildViewSet):
+    serializer_class = MeetingDecisionSerializer
+    queryset = HomeMeetingDecision.objects.select_related("meeting", "agenda_item")
+    audit_name = "decision"
+
+    def perform_create(self, serializer):
+        meeting = serializer.validated_data["meeting"]
+        self._require_meeting_access(meeting)
+        decision = serializer.save(recorded_by=self.request.user)
+        record_audit(self.request, meeting.workspace, "meeting.decision_created", "meeting", decision.meeting_id)
+
+
+class MeetingActionItemViewSet(MeetingChildViewSet):
+    serializer_class = MeetingActionItemSerializer
+    queryset = HomeMeetingActionItem.objects.select_related("meeting", "team", "task").prefetch_related("assignees", "reviewers", "dependency_tasks")
+    audit_name = "action_item"
+
+    @action(detail=True, methods=("post",))
+    def cancel(self, request, pk=None):
+        item = self.get_object()
+        self._require_meeting_access(item.meeting)
+        if item.task_id:
+            raise ValidationError("This action item already has a task. Update or close the linked task instead.")
+        item.state = HomeMeetingActionItem.State.CANCELLED
+        item.save(update_fields=("state", "updated_at"))
+        record_audit(request, item.meeting.workspace, "meeting.action_item_cancelled", "meeting", item.meeting_id)
+        return Response(self.get_serializer(item).data)
+
+    @action(detail=True, methods=("post",), url_path="create-task")
+    def create_task(self, request, pk=None):
+        with transaction.atomic():
+            item = get_object_or_404(
+                HomeMeetingActionItem.objects.select_for_update().select_related("meeting", "team").prefetch_related("assignees", "reviewers", "dependency_tasks"),
+                pk=pk,
+                meeting__workspace=active_workspace_for(request),
+            )
+            self._require_meeting_access(item.meeting, allow_published=True)
+            if item.task_id:
+                task = item.task
+                created = False
+            else:
+                if item.state == HomeMeetingActionItem.State.CANCELLED:
+                    raise ValidationError("A cancelled action item cannot be converted to a task.")
+                assignees = list(item.assignees.all())
+                base, remainder = divmod(100, len(assignees)) if assignees else (0, 0)
+                allocations = [{"user_id": str(user.id), "allocation_percent": base + (index < remainder)} for index, user in enumerate(sorted(assignees, key=lambda user: str(user.id)))]
+                data = {
+                    "title": item.title,
+                    "description": item.description,
+                    "priority": item.priority,
+                    "task_type": HomeTask.TaskType.MEETING_NOTE,
+                    "due_at": item.due_at,
+                    "time_estimate_minutes": item.time_estimate_minutes,
+                    "team_id": str(item.team_id) if item.team_id else None,
+                    "assignee_ids": [str(user.id) for user in assignees],
+                    "assignee_allocations": allocations,
+                    "reviewer_ids": [str(user.id) for user in item.reviewers.all()],
+                    "review_policy": HomeTask.ReviewPolicy.ANY if item.reviewers.exists() else HomeTask.ReviewPolicy.NONE,
+                    "dependency_ids": [str(task.id) for task in item.dependency_tasks.all()],
+                }
+                task_serializer = TaskSerializer(data=data, context={"request": request})
+                task_serializer.is_valid(raise_exception=True)
+                task = task_serializer.save(owner=request.user, workspace=item.meeting.workspace)
+                item.task = task
+                item.state = HomeMeetingActionItem.State.CONVERTED
+                item.save(update_fields=("task", "state", "updated_at"))
+                record_audit(request, item.meeting.workspace, "meeting.action_item_converted", "meeting", item.meeting_id)
+                created = True
+        return Response({"action_item": self.get_serializer(item).data, "task": TaskSerializer(task, context={"request": request}).data}, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
 class CommentViewSet(OwnedViewSet):
@@ -753,22 +961,38 @@ class CommentViewSet(OwnedViewSet):
         return queryset
 
     def perform_create(self, serializer):
-        require_task_edit(self.request, serializer.validated_data["task"])
+        from apps.chat.access import require_task_comment
+        require_task_comment(self.request.user, serializer.validated_data["task"])
         comment = serializer.save(author=self.request.user)
         record_audit(self.request, comment.task.workspace, "comment.created", "comment", comment.id, {"task_id": str(comment.task_id)})
+        from apps.chat.services import task_message_event
+        task_message_event(comment)
 
     def perform_update(self, serializer):
-        require_task_edit(self.request, serializer.instance.task)
-        destination = serializer.validated_data.get("task")
-        if destination:
-            require_task_edit(self.request, destination)
+        from apps.chat.access import require_message_owner, require_task_comment
+        require_task_comment(self.request.user, serializer.instance.task)
+        require_message_owner(self.request.user, serializer.instance.author, serializer.instance.task.workspace)
+        if serializer.validated_data.get("task") and serializer.validated_data["task"].id != serializer.instance.task_id:
+            raise ValidationError("A task conversation message cannot be moved to another task.")
         comment = serializer.save()
         record_audit(self.request, comment.task.workspace, "comment.updated", "comment", comment.id)
+        from apps.chat.services import task_message_event
+        task_message_event(comment, "message.updated")
 
     def perform_destroy(self, instance):
-        require_task_edit(self.request, instance.task)
+        from apps.chat.access import require_message_owner, require_task_access
+        from apps.chat.models import TaskChatMetadata
+        require_task_access(self.request.user, instance.task)
+        require_message_owner(self.request.user, instance.author, instance.task.workspace)
         record_audit(self.request, instance.task.workspace, "comment.deleted", "comment", instance.id)
-        instance.delete()
+        metadata, _ = TaskChatMetadata.objects.get_or_create(comment=instance)
+        if not metadata.deleted_at:
+            metadata.deleted_at = timezone.now()
+            metadata.save(update_fields=("deleted_at",))
+            instance.body = ""
+            instance.save(update_fields=("body",))
+            from apps.chat.services import task_message_event
+            task_message_event(instance, "message.deleted")
 
     @action(detail=True, methods=("post",))
     def resolve(self, request, pk=None):
@@ -808,7 +1032,219 @@ def overview(request):
             "unread_inbox": HomeInboxItem.objects.filter(user=request.user, is_read=False).count(),
         },
         "recent_tasks": TaskSerializer(tasks.order_by("-updated_at")[:6], many=True, context={"request": request}).data,
-        "upcoming_meetings": MeetingSerializer(HomeMeeting.objects.filter(workspace=workspace, starts_at__gte=timezone.now())[:5], many=True).data,
+        "upcoming_meetings": MeetingSerializer(HomeMeeting.objects.filter(workspace=workspace, starts_at__gte=timezone.now())[:5], many=True, context={"request": request}).data,
         "task_statuses": TaskStatusSerializer(HomeTaskStatus.objects.filter(workspace=workspace), many=True).data,
     })
+
+
+@api_view(("GET",))
+@permission_classes((IsAuthenticated,))
+def overview_all_tasks(request):
+    """Return a permission-filtered task hierarchy across active workspace memberships."""
+    memberships = list(WorkspaceMembership.objects.filter(
+        user=request.user, state=WorkspaceMembership.State.ACTIVE,
+    ).select_related("workspace").order_by("workspace__name"))
+    requested_workspace = request.query_params.get("workspace")
+    if requested_workspace:
+        membership = next((row for row in memberships if str(row.workspace_id) == requested_workspace), None)
+        if not membership:
+            raise PermissionDenied("You are not an active member of that workspace.")
+        memberships = [membership]
+
+    search = request.query_params.get("search", "").strip()
+    status_filter = request.query_params.get("status", "").strip()
+    priority_filter = request.query_params.get("priority", "").strip()
+    assignee_filter = request.query_params.get("assignee", "").strip()
+    sort = request.query_params.get("sort", "UPDATED").upper()
+    if sort not in {"UPDATED", "TARGET_DATE", "TITLE", "PRIORITY"}:
+        raise ValidationError({"sort": "Choose UPDATED, TARGET_DATE, TITLE, or PRIORITY."})
+    try:
+        date_from = date.fromisoformat(request.query_params["date_from"]) if request.query_params.get("date_from") else None
+        date_to = date.fromisoformat(request.query_params["date_to"]) if request.query_params.get("date_to") else None
+    except ValueError as exc:
+        raise ValidationError({"date": "Use YYYY-MM-DD for date range filters."}) from exc
+    if date_from and date_to and date_from > date_to:
+        raise ValidationError({"date_to": "End date must be on or after the start date."})
+    try:
+        limit = min(200, max(1, int(request.query_params.get("limit", 100))))
+        offset = max(0, int(request.query_params.get("offset", 0)))
+    except (TypeError, ValueError) as exc:
+        raise ValidationError({"pagination": "Limit and offset must be whole numbers."}) from exc
+
+    completed = Q(status=HomeTask.Status.DONE) | Q(completed_at__isnull=False)
+    selected_roots = []
+    aggregate_counts = {"open_tasks": 0, "completed_tasks": 0, "overdue_tasks": 0}
+    matching_task_count = 0
+    meetings = []
+    workspace_rows = [{"id": str(row.workspace_id), "name": row.workspace.name,
+                       "time_zone": row.workspace.time_zone, "role": row.role}
+                      for row in WorkspaceMembership.objects.filter(
+                          user=request.user, state=WorkspaceMembership.State.ACTIVE,
+                      ).select_related("workspace").order_by("workspace__name")]
+
+    for membership in memberships:
+        workspace = membership.workspace
+        visible = HomeTask.objects.filter(
+            visible_task_filter(request, workspace=workspace),
+            workspace=workspace,
+            archived_at__isnull=True,
+        ).distinct()
+        matches = visible
+        if search:
+            matches = matches.filter(Q(title__icontains=search) | Q(description__icontains=search))
+        if status_filter:
+            matches = matches.filter(status=status_filter)
+        if priority_filter:
+            matches = matches.filter(priority=priority_filter)
+        if assignee_filter:
+            matches = matches.filter(assignees__id=assignee_filter)
+        if date_from or date_to:
+            # Forecast values on TaskSerializer are computed, not HomeTask columns.
+            # Use the latest recorded forecast plus the stored plan and dates.
+            try:
+                schedule_zone = ZoneInfo(workspace.time_zone)
+            except (ZoneInfoNotFoundError, ValueError):
+                schedule_zone = timezone.get_current_timezone()
+            revision = HomeTaskScheduleRevision.objects.filter(task_id=OuterRef("pk")).order_by("-revision")
+            matches = matches.alias(
+                schedule_due=TruncDate("due_at", tzinfo=schedule_zone),
+                schedule_completed=TruncDate("completed_at", tzinfo=schedule_zone),
+                schedule_start=TruncDate("planned_start_at", tzinfo=schedule_zone),
+                schedule_forecast_start=TruncDate(Subquery(revision.values("forecast_start_at")[:1]), tzinfo=schedule_zone),
+                schedule_forecast_end=TruncDate(Subquery(revision.values("forecast_finish_at")[:1]), tzinfo=schedule_zone),
+            )
+            dates = ("schedule_due", "schedule_completed", "planned_start_date", "schedule_start", "schedule_forecast_start", "schedule_forecast_end")
+            lookup, value = ("range", (date_from, date_to)) if date_from and date_to else ("gte", date_from) if date_from else ("lte", date_to)
+            date_match = Q()
+            for field in dates:
+                date_match |= Q(**{f"{field}__{lookup}": value})
+            if date_from and date_to:
+                date_match |= (
+                    Q(planned_start_date__lte=date_to, schedule_due__gte=date_from)
+                    | Q(schedule_start__lte=date_to, schedule_due__gte=date_from)
+                    | Q(schedule_forecast_start__lte=date_to, schedule_forecast_end__gte=date_from)
+                )
+            matches = matches.filter(date_match)
+        matches = matches.distinct()
+        matching_task_count += matches.count()
+        today = timezone.localdate()
+        try:
+            today = timezone.localdate(timezone=ZoneInfo(workspace.time_zone))
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+        counts = matches.aggregate(
+            open_tasks=Count("id", filter=~completed, distinct=True),
+            completed_tasks=Count("id", filter=completed, distinct=True),
+            overdue_tasks=Count("id", filter=Q(due_at__date__lt=today) & ~completed, distinct=True),
+        )
+        for key in aggregate_counts:
+            aggregate_counts[key] += counts[key] or 0
+
+        parent_rows = list(visible.values_list("id", "parent_id"))
+        parent_by_id = {str(task_id): str(parent_id) if parent_id else None for task_id, parent_id in parent_rows}
+        roots = set()
+        for task_id in matches.values_list("id", flat=True):
+            cursor = str(task_id)
+            seen = set()
+            while parent_by_id.get(cursor) and cursor not in seen:
+                seen.add(cursor)
+                cursor = parent_by_id[cursor]
+            roots.add(cursor)
+        if roots:
+            queryset = HomeTask.objects.filter(
+                workspace=workspace, id__in=roots, archived_at__isnull=True,
+            ).select_related("workspace", "team", "work_list__space").prefetch_related(
+                "assignees", "assignee_allocations", "reviewers", "subtasks", "predecessor_edges",
+                "list_memberships", "agent_assignments__agent",
+            )
+            selected_roots.extend(queryset)
+
+        upcoming = HomeMeeting.objects.filter(workspace=workspace, starts_at__gte=timezone.now()).order_by("starts_at")[:5]
+        meetings.extend((meeting, workspace) for meeting in upcoming)
+
+    priority_order = {"URGENT": 0, "HIGH": 1, "NORMAL": 2, "LOW": 3}
+    if sort == "TITLE":
+        selected_roots.sort(key=lambda task: (task.title.casefold(), str(task.id)))
+    elif sort == "TARGET_DATE":
+        selected_roots.sort(key=lambda task: (task.due_at is None, task.due_at or datetime.max.replace(tzinfo=timezone.get_current_timezone()), task.title.casefold()))
+    elif sort == "PRIORITY":
+        selected_roots.sort(key=lambda task: (priority_order.get(task.priority, 4), -task.updated_at.timestamp()))
+    else:
+        selected_roots.sort(key=lambda task: task.updated_at, reverse=True)
+
+    root_count = len(selected_roots)
+    page = selected_roots[offset:offset + limit]
+    serialized = list(TaskSerializer(page, many=True, context={"request": request}).data)
+    user_ids = {str(user_id) for task in page for user_id in task.assignees.values_list("id", flat=True)}
+    names = {str(user.id): user.full_name or user.email for user in get_user_model().objects.filter(id__in=user_ids)}
+
+    def add_workspace_context(rows, workspace):
+        for row in rows:
+            row["workspace_id"] = str(workspace.id)
+            row["workspace_name"] = workspace.name
+            row["workspace_time_zone"] = workspace.time_zone
+            row["assignee_details"] = [{"id": str(user_id), "name": names.get(str(user_id), "Workspace member")}
+                                       for user_id in row.get("assignee_ids", [])]
+            add_workspace_context(row.get("subtasks", []), workspace)
+
+    workspace_by_id = {str(row.workspace_id): row.workspace for row in memberships}
+    for row, task in zip(serialized, page):
+        workspace = workspace_by_id[str(task.workspace_id)]
+        add_workspace_context([row], workspace)
+
+    recent_meetings = sorted(meetings, key=lambda pair: pair[0].starts_at)[:10]
+    meeting_data = []
+    for meeting, workspace in recent_meetings:
+        item = MeetingSerializer(meeting, context={"request": request}).data
+        item["workspace_id"] = str(workspace.id)
+        item["workspace_name"] = workspace.name
+        meeting_data.append(item)
+
+    return Response({
+        "counts": {**aggregate_counts, "unread_inbox": HomeInboxItem.objects.filter(user=request.user, is_read=False).count()},
+        "workspaces": workspace_rows,
+        "count": root_count,
+        "task_count": matching_task_count,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + limit if offset + limit < root_count else None,
+        "results": serialized,
+        "recent_tasks": serialized[:6],
+        "upcoming_meetings": meeting_data,
+        "task_statuses": [],
+    })
+
+
+@api_view(("GET", "PUT"))
+@permission_classes((IsAuthenticated,))
+def overview_task_view_preferences(request):
+    scope = request.query_params.get("scope", HomeTaskViewPreference.Scope.ALL_WORKSPACES)
+    if scope not in HomeTaskViewPreference.Scope.values:
+        raise ValidationError({"scope": "Choose ALL_WORKSPACES or WORKSPACE."})
+    workspace = active_workspace_for(request) if scope == HomeTaskViewPreference.Scope.WORKSPACE else None
+    lookup = {"user": request.user, "scope": scope, "workspace": workspace}
+    if request.method == "GET":
+        preference = HomeTaskViewPreference.objects.filter(**lookup).first()
+        return Response({"scope": scope, "configuration": preference.configuration if preference else {}, "configured": preference is not None})
+    serializer = HomeTaskViewPreferenceSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    preference, _ = HomeTaskViewPreference.objects.update_or_create(
+        **lookup, defaults={"configuration": serializer.validated_data["configuration"]},
+    )
+    return Response({"scope": scope, "configuration": preference.configuration, "configured": True, "updated_at": preference.updated_at})
+
+
+@api_view(("GET", "PUT"))
+@permission_classes((IsAuthenticated,))
+def overview_preferences(request):
+    workspace = active_workspace_for(request)
+    if request.method == "GET":
+        preference = HomeOverviewPreference.objects.filter(workspace=workspace, user=request.user).first()
+        return Response({"widgets": preference.widgets if preference else [], "configured": preference is not None})
+    serializer = HomeOverviewPreferenceSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    preference, _ = HomeOverviewPreference.objects.update_or_create(
+        workspace=workspace, user=request.user, defaults={"widgets": serializer.validated_data["widgets"]},
+    )
+    return Response({"widgets": preference.widgets, "configured": True, "updated_at": preference.updated_at}, status=status.HTTP_200_OK)
 

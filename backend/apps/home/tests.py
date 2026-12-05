@@ -1,12 +1,13 @@
-from datetime import timedelta
+from datetime import date, timedelta
+from unittest.mock import patch
 from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.utils import timezone
-from rest_framework.test import APITestCase
-from apps.workspaces.models import Team, TeamAgentMembership, TeamMembership, WorkspaceAgent, WorkspaceMembership
+from rest_framework.test import APIClient, APITestCase
+from apps.workspaces.models import Team, TeamAgentMembership, TeamMembership, Workspace, WorkspaceAgent, WorkspaceMembership
 
-from .models import HomeInboxItem, HomeMeeting, HomePost, HomeTask, HomeTaskAgentAssignment, HomeTaskStatus, HomeTaskTimer
+from .models import HomeInboxItem, HomeMeeting, HomeOverviewPreference, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskAgentAssignment, HomeTaskStatus, HomeTaskTimer, HomeTaskViewPreference
 
 
 class HomeApiTests(APITestCase):
@@ -41,6 +42,92 @@ class HomeApiTests(APITestCase):
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.get("/api/v1/home/overview/").status_code, 401)
 
+    def test_overview_all_tasks_returns_visible_workspace_hierarchies_only(self):
+        second_workspace = self.other.owned_workspaces.get()
+        WorkspaceMembership.objects.create(workspace=second_workspace, user=self.user)
+        root = HomeTask.objects.create(owner=self.other, workspace=second_workspace, title="Cross workspace parent")
+        child = HomeTask.objects.create(owner=self.other, workspace=second_workspace, parent=root, title="Cross workspace child")
+        private_workspace = Workspace.objects.create(name="Not joined", slug="not-joined-home-test", owner=self.other)
+        HomeTask.objects.create(owner=self.other, workspace=private_workspace, title="Must stay hidden")
+
+        response = self.client.get("/api/v1/home/overview/all-tasks/?limit=20")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["task_count"], 2)
+        self.assertEqual([row["id"] for row in response.data["results"]], [str(root.id)])
+        returned = response.data["results"][0]
+        self.assertEqual(returned["workspace_id"], str(second_workspace.id))
+        self.assertEqual(returned["workspace_name"], second_workspace.name)
+        self.assertEqual(returned["subtasks"][0]["id"], str(child.id))
+        self.assertNotIn("Must stay hidden", str(response.data))
+
+    def test_overview_all_tasks_rejects_workspace_without_active_membership(self):
+        response = self.client.get(f"/api/v1/home/overview/all-tasks/?workspace={self.other.owned_workspaces.get().id}")
+        self.assertEqual(response.status_code, 403)
+
+    def test_overview_range_includes_start_only_tasks(self):
+        matching = HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Start only", planned_start_date=date(2026, 12, 18))
+        HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Unscheduled")
+        HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Outside range", planned_start_date=date(2027, 1, 2))
+        response = self.client.get("/api/v1/home/overview/all-tasks/", {"date_from": "2026-12-01", "date_to": "2026-12-31"})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([row["id"] for row in response.data["results"]], [str(matching.id)])
+
+    def test_overview_task_view_preferences_can_restore_kanban(self):
+        url = "/api/v1/home/overview/task-view-preferences/"
+        configuration = {"view": "KANBAN", "workspace_filter": "ALL"}
+        saved = self.client.put(url, {"configuration": configuration}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(self.client.get(url).data["configuration"], configuration)
+
+    def test_overview_task_view_preferences_are_separate_by_scope(self):
+        url = "/api/v1/home/overview/task-view-preferences/"
+        all_config = {"view": "CALENDAR", "workspace_filter": "ALL", "calendar_date": "2026-12-01"}
+        workspace_config = {"view": "GANTT", "workspace_filter": str(self.workspace.id), "gantt_scale": "MONTH"}
+        initial = self.client.get(f"{url}?scope=WORKSPACE")
+        self.assertEqual(initial.status_code, 200, initial.data)
+        self.assertEqual(initial.data["configuration"], {})
+        self.assertEqual(self.client.put(f"{url}?scope=ALL_WORKSPACES", {"configuration": all_config}, format="json").status_code, 200)
+        self.assertEqual(self.client.put(f"{url}?scope=WORKSPACE", {"configuration": workspace_config}, format="json").status_code, 200)
+        self.assertEqual(self.client.get(f"{url}?scope=ALL_WORKSPACES").data["configuration"], all_config)
+        self.assertEqual(self.client.get(f"{url}?scope=WORKSPACE").data["configuration"], workspace_config)
+
+    def test_overview_task_view_preferences_validate_priority_color_palette(self):
+        url = "/api/v1/home/overview/task-view-preferences/?scope=WORKSPACE"
+        config = {"priority_colors": {"URGENT": "#d9364f", "HIGH": "#f29e38", "NORMAL": "#5c78df", "LOW": "#8791a2"}}
+        saved = self.client.put(url, {"configuration": config}, format="json")
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.data["configuration"]["priority_colors"], config["priority_colors"])
+
+        invalid = self.client.put(url, {"configuration": {"priority_colors": {"URGENT": "red"}}}, format="json")
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_overview_widget_layout_is_saved_per_user_and_workspace(self):
+        url = "/api/v1/home/overview/preferences/"
+        initial = self.client.get(url)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.data["widgets"], [])
+        widgets = [
+            {"key": "summary-1", "type": "overview_metrics", "settings": {}},
+            {"key": "chart-1", "type": "custom_chart", "settings": {"dimension": "priority"}},
+        ]
+        saved = self.client.put(url, {"widgets": widgets}, format="json")
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.data["widgets"], widgets)
+        self.assertEqual(HomeOverviewPreference.objects.filter(workspace=self.workspace, user=self.user).count(), 1)
+        self.client.force_authenticate(self.other)
+        other_layout = self.client.get(url)
+        self.assertEqual(other_layout.status_code, 200)
+        self.assertEqual(other_layout.data["widgets"], [])
+
+    def test_overview_widget_layout_rejects_unknown_cards_and_unsafe_links(self):
+        url = "/api/v1/home/overview/preferences/"
+        unsupported = self.client.put(url, {"widgets": [{"key": "fake-ai", "type": "ai_brain", "settings": {}}]}, format="json")
+        self.assertEqual(unsupported.status_code, 400)
+        unsafe = self.client.put(url, {"widgets": [{"key": "link-1", "type": "external_links", "settings": {"items": [{"title": "Unsafe", "url": "javascript:alert(1)"}]}}]}, format="json")
+        self.assertEqual(unsafe.status_code, 400)
+
     def test_task_crud_and_soft_delete_are_owner_scoped(self):
         created = self.client.post("/api/v1/home/tasks/", {"title": "Plan launch", "status": "TODO", "priority": "HIGH"}, format="json")
         self.assertEqual(created.status_code, 201)
@@ -55,6 +142,39 @@ class HomeApiTests(APITestCase):
         self.client.force_authenticate(self.user)
         self.assertEqual(self.client.delete(f"/api/v1/home/tasks/{task_id}/").status_code, 204)
         self.assertIsNotNone(HomeTask.objects.get(pk=task_id).archived_at)
+
+    def test_task_accountability_defaults_to_manager_and_requires_manual_resolution_when_missing(self):
+        employee = get_user_model().objects.create_user(email="employee@example.test", full_name="Employee", password="Valid-Password-983!")
+        unmanaged = get_user_model().objects.create_user(email="unmanaged@example.test", full_name="Unmanaged Employee", password="Valid-Password-983!")
+        manager = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other)
+        employee_link = WorkspaceMembership.objects.create(workspace=self.workspace, user=employee, manager=manager)
+        unmanaged_link = WorkspaceMembership.objects.create(workspace=self.workspace, user=unmanaged)
+        url = "/api/v1/home/tasks/"
+
+        automatic = self.client.post(url, {"title": "Automatic accountability", "assignee_ids": [str(employee.id)]}, format="json")
+        self.assertEqual(automatic.status_code, 201, automatic.data)
+        self.assertEqual(str(automatic.data["accountable_person_id"]), str(self.other.id))
+        self.assertEqual(automatic.data["accountability_source"], "MANAGER")
+        self.assertEqual(HomeTask.objects.get(pk=automatic.data["id"]).accountable_membership, manager)
+
+        missing_manager = self.client.post(url, {"title": "Needs accountability", "assignee_ids": [str(unmanaged.id)]}, format="json")
+        self.assertEqual(missing_manager.status_code, 400, missing_manager.data)
+        self.assertIn("accountable_person_id", missing_manager.data)
+
+        manual = self.client.post(url, {
+            "title": "Manual accountability", "assignee_ids": [str(unmanaged.id)],
+            "accountable_person_id": str(self.user.id),
+        }, format="json")
+        self.assertEqual(manual.status_code, 201, manual.data)
+        self.assertEqual(str(manual.data["accountable_person_id"]), str(self.user.id))
+        self.assertEqual(manual.data["accountability_source"], "MANUAL")
+        self.assertTrue(HomeTaskAccountabilityHistory.objects.filter(task_id=manual.data["id"], reason="TASK_CREATED").exists())
+        self.assertTrue(self.workspace.audit_events.filter(action="task.accountability_changed", entity_id=manual.data["id"]).exists())
+
+        reassigned = self.client.patch(f"{url}{manual.data['id']}/", {"assignee_ids": [str(employee.id)]}, format="json")
+        self.assertEqual(reassigned.status_code, 200, reassigned.data)
+        self.assertEqual(str(reassigned.data["accountable_person_id"]), str(self.user.id))
+        self.assertEqual(reassigned.data["accountability_source"], "MANUAL")
 
     def test_task_agent_assignment_is_separate_workspace_scoped_and_allocated(self):
         agent = WorkspaceAgent.objects.create(workspace=self.workspace, name="Planner agent", created_by=self.user)
@@ -101,6 +221,7 @@ class HomeApiTests(APITestCase):
         TeamMembership.objects.create(team=team, membership=WorkspaceMembership.objects.get(workspace=self.workspace, user=self.user))
         mixed = self.client.post("/api/v1/home/tasks/", {
             **payload, "title": "Mixed allocation", "assignee_ids": [str(self.user.id)],
+            "accountable_person_id": str(self.user.id),
             "assignee_allocations": [{"user_id": str(self.user.id), "allocation_percent": 60}],
             "agent_assignee_allocations": [{"agent_id": str(agent.id), "allocation_percent": 40}],
         }, format="json")
@@ -111,6 +232,59 @@ class HomeApiTests(APITestCase):
             "agent_assignee_allocations": [{"agent_id": str(agent.id), "allocation_percent": 30}],
         }, format="json")
         self.assertEqual(invalid_split.status_code, 400)
+
+    def test_tasks_login_assignment_and_updates_across_accounts(self):
+        password = "Valid-Password-983!"
+        third = get_user_model().objects.create_user(email="external-task@example.test", full_name="External Task User", password=password)
+        lead_membership = WorkspaceMembership.objects.get(workspace=self.workspace, user=self.user)
+        member = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other)
+        team = Team.objects.create(workspace=self.workspace, name="Isolated Delivery")
+        TeamMembership.objects.create(team=team, membership=lead_membership)
+        TeamMembership.objects.create(team=team, membership=member)
+
+        def login(user):
+            client = APIClient()
+            result = client.post("/api/v1/auth/login/", {"email": user.email, "password": password}, format="json")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(str(result.data["user"]["id"]), str(user.id))
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {result.data['access']}", HTTP_X_WORKSPACE_ID=str(self.workspace.id))
+            return client
+
+        lead, assignee, external = login(self.user), login(self.other), login(third)
+        workspace_url = f"/api/v1/workspaces/{self.workspace.id}/"
+        member_url = f"{workspace_url}members/{member.id}/"
+        manager = lead.patch(member_url, {"manager_id": str(self.user.id)}, format="json")
+        self.assertEqual(manager.status_code, 200, manager.data)
+        self.assertEqual(manager.data["manager_id"], str(self.user.id))
+
+        parent = lead.post(f"{workspace_url}roles/", {"name": "Team operations", "permissions": {"manage_teams": True}}, format="json")
+        self.assertEqual(parent.status_code, 201, parent.data)
+        child = lead.post(f"{workspace_url}roles/", {"name": "Delivery coordinator", "parent": parent.data["id"], "permissions": {}}, format="json")
+        self.assertEqual(child.status_code, 201, child.data)
+        access = lead.patch(member_url, {"custom_role_id": child.data["id"]}, format="json")
+        self.assertEqual(access.status_code, 200, access.data)
+        self.assertEqual(assignee.post(f"{workspace_url}teams/", {"name": "Inherited team"}, format="json").status_code, 201)
+        self.assertEqual(assignee.post(f"{workspace_url}roles/", {"name": "Restricted role"}, format="json").status_code, 403)
+        self.assertEqual(assignee.patch(member_url, {"manager_id": None}, format="json").status_code, 403)
+        override = lead.patch(member_url, {"permission_overrides": {"manage_teams": False}}, format="json")
+        self.assertEqual(override.status_code, 200, override.data)
+        self.assertEqual(assignee.post(f"{workspace_url}teams/", {"name": "Denied team"}, format="json").status_code, 403)
+
+        url = "/api/v1/home/tasks/"
+        created = lead.post(url, {"title": "Isolated assignment check", "team_id": str(team.id), "assignee_ids": [str(self.other.id)]}, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(str(created.data["accountable_person_id"]), str(self.user.id))
+        self.assertEqual(created.data["accountability_source"], "MANAGER")
+        detail = f"{url}{created.data['id']}/"
+        visible = assignee.get(detail)
+        self.assertEqual(visible.status_code, 200, visible.data)
+        self.assertEqual([str(user_id) for user_id in visible.data["assignee_ids"]], [str(self.other.id)])
+        updated = assignee.patch(detail, {"description": "Updated by the signed-in assignee."}, format="json")
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(lead.get(detail).data["description"], "Updated by the signed-in assignee.")
+        self.assertEqual(external.get(detail).status_code, 403)
+        self.assertEqual(external.patch(detail, {"title": "Not authorized"}, format="json").status_code, 403)
+        self.assertEqual(lead.get(detail).data["title"], "Isolated assignment check")
 
     def test_team_task_create_and_update_require_active_team_assignees_and_reviewers(self):
         membership = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other)
@@ -137,6 +311,7 @@ class HomeApiTests(APITestCase):
         created = self.client.post(task_url, {
             "title": "Valid team task", "team_id": str(team.id),
             "assignee_ids": [str(self.user.id)], "reviewer_ids": [str(self.other.id)],
+            "accountable_person_id": str(self.user.id),
         }, format="json")
         self.assertEqual(created.status_code, 201, created.data)
 
@@ -187,7 +362,7 @@ class HomeApiTests(APITestCase):
     def test_custom_statuses_and_self_assignment(self):
         status = self.client.post("/api/v1/home/task-statuses/", {"name": "Ready for review", "color": "#6655DD"}, format="json")
         self.assertEqual(status.status_code, 201)
-        task = self.client.post("/api/v1/home/tasks/", {"title": "Review schema", "status": "Ready for review", "assignee_ids": [str(self.user.id)]}, format="json")
+        task = self.client.post("/api/v1/home/tasks/", {"title": "Review schema", "status": "Ready for review", "assignee_ids": [str(self.user.id)], "accountable_person_id": str(self.user.id)}, format="json")
         self.assertEqual(task.status_code, 201)
         self.assertEqual(task.data["status"], "Ready for review")
         self.assertEqual(task.data["assignee_ids"], [self.user.id])
@@ -208,17 +383,17 @@ class HomeApiTests(APITestCase):
 
     def test_status_reorder_is_atomic_and_workspace_scoped(self):
         first = self.client.post("/api/v1/home/task-statuses/", {"name": "Reviewing", "category": "ACTIVE", "position": 0}, format="json")
-        second = self.client.post("/api/v1/home/task-statuses/", {"name": "Testing", "category": "ACTIVE", "position": 1}, format="json")
+        second = self.client.post("/api/v1/home/task-statuses/", {"name": "Quality Check", "category": "ACTIVE", "position": 1}, format="json")
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 201)
         ids = [second.data["id"], first.data["id"]]
         reordered = self.client.post("/api/v1/home/task-statuses/reorder/", {"ids": ids}, format="json")
         self.assertEqual(reordered.status_code, 200, reordered.data)
-        self.assertEqual(list(HomeTaskStatus.objects.filter(workspace=self.workspace).values_list("name", flat=True)), ["Testing", "Reviewing"])
+        self.assertEqual(list(HomeTaskStatus.objects.filter(workspace=self.workspace).values_list("name", flat=True)), ["Quality Check", "Reviewing"])
         foreign = HomeTaskStatus.objects.create(workspace=self.other.owned_workspaces.get(), owner=self.other, name="Private status")
         invalid = self.client.post("/api/v1/home/task-statuses/reorder/", {"ids": [str(first.data["id"]), str(foreign.id)]}, format="json")
         self.assertEqual(invalid.status_code, 400)
-        self.assertEqual(list(HomeTaskStatus.objects.filter(workspace=self.workspace).values_list("name", flat=True)), ["Testing", "Reviewing"])
+        self.assertEqual(list(HomeTaskStatus.objects.filter(workspace=self.workspace).values_list("name", flat=True)), ["Quality Check", "Reviewing"])
 
     def test_subtask_creation_and_nested_listing(self):
         parent = self.client.post("/api/v1/home/tasks/", {"title": "Parent"}, format="json")
@@ -235,6 +410,7 @@ class HomeApiTests(APITestCase):
             "tags": ["launch", "launch"], "checklist": [{"text": "Review", "done": False}],
             "dependency_ids": [prerequisite.data["id"]],
             "assignee_ids": [str(self.user.id)], "reviewer_ids": [str(self.user.id)],
+            "accountable_person_id": str(self.user.id),
             "dependency_buffer_minutes": 45,
         }, format="json")
         self.assertEqual(created.status_code, 201, created.data)
@@ -406,7 +582,9 @@ class HomeApiTests(APITestCase):
         self.assertEqual(cycle.status_code, 201, cycle.data)
         cycle_id = cycle.data["id"]
         self.assertEqual(cycle.data["policy"], "ALL")
-        self.client.force_authenticate(self.user)
+        spectator = get_user_model().objects.create_user(email="spectator@example.test", full_name="Spectator", password="Valid-Password-983!")
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=spectator, role=WorkspaceMembership.Role.MEMBER)
+        self.client.force_authenticate(spectator)
         not_reviewer = self.client.post(f"/api/v1/home/tasks/{task_id}/review-cycles/{cycle_id}/decision/", {"decision": "APPROVE"}, format="json")
         self.assertEqual(not_reviewer.status_code, 403, not_reviewer.data)
         self.client.force_authenticate(self.other)
@@ -462,6 +640,18 @@ class HomeApiTests(APITestCase):
         invalid = self.client.post("/api/v1/home/meetings/", {"title": "Invalid", "starts_at": start.isoformat(), "ends_at": start.isoformat()}, format="json")
         self.assertEqual(invalid.status_code, 400)
 
+    def test_post_mentions_notify_workspace_members_and_reject_external_users(self):
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, role=WorkspaceMembership.Role.MEMBER)
+        response = self.client.post("/api/v1/home/posts/", {"title": "Release update", "body": "Hi @Other User", "mentioned_user_ids": [str(self.other.id)]}, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual([str(user_id) for user_id in response.data["mentioned_user_ids"]], [str(self.other.id)])
+        notice = HomeInboxItem.objects.get(user=self.other)
+        self.assertEqual(notice.title, "You were mentioned")
+        self.assertIn("Release update", notice.summary)
+        everyone = self.client.post("/api/v1/home/posts/", {"title": "Workspace news", "body": "@all", "mention_all": True}, format="json")
+        self.assertEqual(everyone.status_code, 201, everyone.data)
+        self.assertEqual(HomeInboxItem.objects.filter(user=self.other, title="You were mentioned").count(), 2)
+
     def test_workspace_members_cannot_manage_shared_posts_or_meetings(self):
         from apps.workspaces.models import WorkspaceMembership
         member = get_user_model().objects.create_user(email="shared-member@example.test", full_name="Member", password="Safe-Password-654!23")
@@ -512,4 +702,316 @@ class HomeApiTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([comment["body"] for comment in response.data], ["First thread"])
         self.assertEqual(self.client.get("/api/v1/home/comments/?task=not-a-uuid").status_code, 400)
+
+
+class IntegrationOAuthServiceTests(APITestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        self.user = get_user_model().objects.create_user(email="oauth@example.test", full_name="OAuth User", password="Valid-Password-983!")
+        self.workspace = self.user.owned_workspaces.get()
+        self.client.force_authenticate(self.user)
+
+    def test_connector_routes_keep_the_existing_connect_status_and_disconnect_contract(self):
+        from urllib.parse import parse_qs, urlparse
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from unittest.mock import patch
+        from apps.home.integrations.base import ExternalAccount, TokenSet
+        from apps.home.integrations.registry import providers
+        from apps.home.models import IntegrationConnection
+
+        key = Fernet.generate_key().decode("ascii")
+        config = {
+            "DEBUG": False,
+            "CONNECTOR_TOKEN_ENCRYPTION_KEY": key,
+            "CONNECTOR_TOKEN_ENCRYPTION_KEYS": "",
+            "MICROSOFT_CLIENT_ID": "microsoft-client",
+            "MICROSOFT_CLIENT_SECRET": "microsoft-secret",
+            "MICROSOFT_REDIRECT_URI": "https://app.example.test/api/v1/home/teams/callback/",
+            "ZOOM_CLIENT_ID": "zoom-client",
+            "ZOOM_CLIENT_SECRET": "zoom-secret",
+            "ZOOM_REDIRECT_URI": "https://app.example.test/api/v1/home/zoom/callback/",
+        }
+        with override_settings(**config):
+            for key_name, provider_name in (("teams", "microsoft"), ("zoom", "zoom")):
+                connect_response = self.client.post(f"/api/v1/home/{key_name}/connect/", {}, format="json")
+                self.assertEqual(connect_response.status_code, 200, connect_response.data)
+                parsed = parse_qs(urlparse(connect_response.data["authorization_url"]).query)
+                self.assertIn("code_challenge", parsed)
+                provider = providers.get(provider_name)
+                token_set = TokenSet("access-token", "refresh-token", 2700, scopes=provider.default_scopes)
+                with patch.object(provider, "exchange_code", return_value=token_set), patch.object(
+                    provider, "fetch_account_info", return_value=ExternalAccount(f"{provider_name}-account", f"{provider_name}@example.test", f"{provider_name.title()} Account")
+                ):
+                    callback = self.client.get(f"/api/v1/home/{key_name}/callback/?state={parsed['state'][0]}&code=authorization-code", secure=True)
+                self.assertEqual(callback.status_code, 302)
+                self.assertIn(f"{key_name}=connected", callback["Location"])
+                status_response = self.client.get(f"/api/v1/home/{key_name}/status/")
+                self.assertEqual(status_response.status_code, 200, status_response.data)
+                self.assertTrue(status_response.data["configured"])
+                self.assertTrue(status_response.data["connected"])
+                self.assertEqual(status_response.data["account"]["email"], f"{provider_name}@example.test")
+                connection = IntegrationConnection.objects.get(workspace=self.workspace, user=self.user, provider=provider_name)
+                self.assertTrue(connection.access_token_encrypted)
+                if provider_name == "zoom":
+                    with patch.object(provider, "revoke") as revoke:
+                        disconnected = self.client.post("/api/v1/home/zoom/disconnect/", {}, format="json")
+                    self.assertEqual(disconnected.status_code, 204)
+                    revoke.assert_called_once()
+                else:
+                    disconnected = self.client.post("/api/v1/home/teams/disconnect/", {}, format="json")
+                    self.assertEqual(disconnected.status_code, 204)
+                self.assertFalse(IntegrationConnection.objects.filter(pk=connection.pk).exists())
+
+
+    def test_account_connector_lifecycle(self):
+        from urllib.parse import parse_qs, urlparse
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from rest_framework.test import APIClient
+        from unittest.mock import patch
+        from apps.home.integrations.base import ExternalAccount, TokenSet
+        from apps.home.integrations.registry import providers
+        from apps.home.models import IntegrationConnection
+
+        expected_scopes = {
+            "gmail": "https://www.googleapis.com/auth/gmail.metadata", "github": "offline_access",
+            "figma": "current_user:read", "outlook-calendar": "Calendars.ReadBasic", "outlook-mail": "Mail.ReadBasic",
+        }
+        for name, required_scope in expected_scopes.items():
+            with self.subTest(provider=name):
+                prefix = f"/api/v1/home/{name}/"
+                callback_uri = f"https://app.example.test{prefix}callback/"
+                setting_prefix = name.upper().replace("-", "_")
+                settings = {f"{setting_prefix}_CLIENT_ID": "fake-id", f"{setting_prefix}_CLIENT_SECRET": "fake-secret", f"{setting_prefix}_REDIRECT_URI": callback_uri}
+                with override_settings(DEBUG=False, CONNECTOR_TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode(), CONNECTOR_TOKEN_ENCRYPTION_KEYS="", **settings):
+                    begin = self.client.post(f"{prefix}connect/", {}, format="json")
+                    self.assertEqual(begin.status_code, 200, begin.data)
+                    query = parse_qs(urlparse(begin.data["authorization_url"]).query)
+                    self.assertEqual(query["redirect_uri"], [callback_uri])
+                    self.assertEqual(query["code_challenge_method"], ["S256"])
+                    self.assertIn(required_scope, query["scope"][0].split())
+                    for excessive in ("repo", "file_content:read", "Mail.Send", "Mail.ReadWrite", "Calendars.ReadWrite"):
+                        self.assertNotIn(excessive, query["scope"][0].split())
+                    path = f"{prefix}callback/?state={query['state'][0]}&code=test-code"
+                    other_browser = APIClient()
+                    self.assertIn(f"{name}=state_error", other_browser.get(path, secure=True)["Location"])
+                    provider = providers.get(name)
+                    with patch.object(provider, "exchange_code", return_value=TokenSet("fake-access", "fake-refresh")), patch.object(provider, "fetch_account_info", return_value=ExternalAccount("account-id", "person@example.test", "Example account")), patch.object(provider, "verify_connection") as verify:
+                        completed = self.client.get(path, secure=True)
+                        self.assertIn(f"{name}=connected", completed["Location"])
+                        connected = self.client.get(f"{prefix}status/").data
+                        self.assertTrue(connected["connected"])
+                        self.assertNotIn("access_token", connected)
+                        self.assertEqual(self.client.post(f"{prefix}check/", {}, format="json").data, {"verified": True})
+                        verify.assert_called_with("fake-access")
+                    row = IntegrationConnection.objects.get(workspace=self.workspace, user=self.user, provider=name)
+                    self.assertNotEqual(row.access_token_encrypted, "fake-access")
+                    self.assertNotEqual(row.refresh_token_encrypted, "fake-refresh")
+                    with patch.object(provider, "revoke") as revoke:
+                        self.assertEqual(self.client.post(f"{prefix}disconnect/", {}, format="json").status_code, 204)
+                        if name == "gmail":
+                            revoke.assert_called_once_with("fake-refresh")
+                    self.assertFalse(self.client.get(f"{prefix}status/").data["connected"])
+
+    def test_figma_exchanges_and_refreshes_using_documented_basic_auth_endpoints(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+        from apps.home.integrations.registry import providers
+
+        provider = providers.get("figma")
+        with override_settings(FIGMA_CLIENT_ID="test-id", FIGMA_CLIENT_SECRET="test-secret"):
+            with patch("apps.home.integrations.providers.request_json", side_effect=[
+                {"access_token": "first", "refresh_token": "refresh", "expires_in": 90},
+                {"access_token": "second", "expires_in": 180},
+                {"id": "figma-profile", "handle": "Designer", "email": "designer@example.test"},
+            ]) as request:
+                self.assertEqual(provider.exchange_code("test-code", "test-verifier").refresh_token, "refresh")
+                self.assertEqual(provider.refresh("refresh").access_token, "second")
+                self.assertEqual(provider.fetch_account_info("second").id, "figma-profile")
+                first, second, profile = request.call_args_list
+                self.assertEqual(first.args[1], "https://api.figma.com/v1/oauth/token")
+                self.assertEqual(first.kwargs["form"]["code_verifier"], "test-verifier")
+                self.assertTrue(first.kwargs["basic_auth"])
+                self.assertEqual(second.args[1], "https://api.figma.com/v1/oauth/refresh")
+                self.assertEqual(second.kwargs["form"], {"refresh_token": "refresh"})
+                self.assertTrue(second.kwargs["basic_auth"])
+                self.assertEqual(profile.args[1], "https://api.figma.com/v1/me")
+
+    def test_google_oauth_connect_callback_and_redirect_uri(self):
+        from urllib.parse import parse_qs, urlparse
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from unittest.mock import patch
+        from apps.home.integrations.base import ExternalAccount, TokenSet
+        from apps.home.integrations.registry import providers
+        from apps.home.models import IntegrationConnection
+
+        key = Fernet.generate_key().decode("ascii")
+        redirect_uri = "https://app.example.test/api/v1/home/google/callback/"
+        with override_settings(
+            DEBUG=False,
+            CONNECTOR_TOKEN_ENCRYPTION_KEY=key,
+            CONNECTOR_TOKEN_ENCRYPTION_KEYS="",
+            GOOGLE_CLIENT_ID="google-client",
+            GOOGLE_CLIENT_SECRET="google-secret",
+            GOOGLE_REDIRECT_URI=redirect_uri,
+        ):
+            connect = self.client.post("/api/v1/home/google/connect/", {}, format="json")
+            self.assertEqual(connect.status_code, 200, connect.data)
+            parsed = parse_qs(urlparse(connect.data["authorization_url"]).query)
+            self.assertEqual(parsed["redirect_uri"], [redirect_uri])
+            self.assertIn("https://www.googleapis.com/auth/calendar.events.readonly", parsed["scope"][0])
+            self.assertEqual(parsed["access_type"], ["offline"])
+            state_cookie = next(name for name in connect.cookies if name.startswith("workboard_oauth_google_calendar_"))
+            self.assertTrue(connect.cookies[state_cookie]["httponly"])
+            self.assertEqual(connect.cookies[state_cookie]["samesite"], "Lax")
+
+            provider = providers.get("google-calendar")
+            tokens = TokenSet("google-access", "google-refresh", 2700, scopes=provider.default_scopes)
+            with patch.object(provider, "exchange_code", return_value=tokens), patch.object(
+                provider, "fetch_account_info", return_value=ExternalAccount("google-user", "google@example.test", "Google User")
+            ):
+                callback = self.client.get(
+                    f"/api/v1/home/google/callback/?state={parsed['state'][0]}&code=authorization-code",
+                    secure=True,
+                )
+            self.assertEqual(callback.status_code, 302)
+            self.assertIn("google-calendar=connected", callback["Location"])
+            connection = IntegrationConnection.objects.get(workspace=self.workspace, user=self.user, provider="google-calendar")
+            self.assertTrue(connection.access_token_encrypted)
+            status_response = self.client.get("/api/v1/home/google/status/")
+            self.assertTrue(status_response.data["connected"])
+            self.assertEqual(status_response.data["redirect_uri"], redirect_uri)
+
+    def test_google_oauth_callback_rejects_state_from_another_browser(self):
+        from urllib.parse import parse_qs, urlparse
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from apps.home.models import IntegrationConnection
+
+        key = Fernet.generate_key().decode("ascii")
+        with override_settings(
+            DEBUG=False,
+            CONNECTOR_TOKEN_ENCRYPTION_KEY=key,
+            CONNECTOR_TOKEN_ENCRYPTION_KEYS="",
+            GOOGLE_CLIENT_ID="google-client",
+            GOOGLE_CLIENT_SECRET="google-secret",
+            GOOGLE_REDIRECT_URI="https://app.example.test/api/v1/home/google/callback/",
+        ):
+            connect = self.client.post("/api/v1/home/google/connect/", {}, format="json")
+            parsed = parse_qs(urlparse(connect.data["authorization_url"]).query)
+            cookie_name = next(name for name in connect.cookies if name.startswith("workboard_oauth_google_calendar_"))
+            self.client.cookies[cookie_name] = "not-the-authorized-state"
+            callback = self.client.get(
+                f"/api/v1/home/google/callback/?state={parsed['state'][0]}&code=authorization-code",
+                secure=True,
+            )
+            self.assertIn("google-calendar=state_error", callback["Location"])
+            self.assertFalse(IntegrationConnection.objects.filter(workspace=self.workspace, user=self.user, provider="google-calendar").exists())
+
+    def test_oauth_state_is_hashed_one_time_provider_scoped_and_pkce_is_requested(self):
+        from urllib.parse import parse_qs, urlparse
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from apps.home.integrations.service import start_oauth, consume_oauth_state
+        from apps.home.models import IntegrationOAuthState
+        from apps.home.integrations.security import hash_state
+
+        key = Fernet.generate_key().decode("ascii")
+        with override_settings(
+            CONNECTOR_TOKEN_ENCRYPTION_KEY=key,
+            CONNECTOR_TOKEN_ENCRYPTION_KEYS="",
+            ZOOM_CLIENT_ID="zoom-client",
+            ZOOM_CLIENT_SECRET="zoom-secret",
+            ZOOM_REDIRECT_URI="https://app.example.test/api/v1/home/zoom/callback/",
+            DEBUG=False,
+        ):
+            authorization_url, scopes = start_oauth("zoom", self.workspace, self.user)
+            query = parse_qs(urlparse(authorization_url).query)
+            self.assertEqual(query["code_challenge_method"], ["S256"])
+            self.assertEqual(query["scope"], [" ".join(scopes)])
+            raw_state = query["state"][0]
+            state_row = IntegrationOAuthState.objects.get(state_hash=hash_state(raw_state))
+            self.assertNotEqual(state_row.state_hash, raw_state)
+            self.assertTrue(state_row.code_verifier)
+            self.assertIsNone(consume_oauth_state("microsoft", raw_state))
+            consumed = consume_oauth_state("zoom", raw_state)
+            self.assertEqual(consumed.workspace_id, self.workspace.id)
+            self.assertIsNone(consume_oauth_state("zoom", raw_state))
+
+    def test_access_token_is_cached_until_expiry_margin_then_rotated_token_is_saved(self):
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from unittest.mock import Mock, patch
+        from apps.home.integrations.base import TokenSet
+        from apps.home.integrations.security import decrypt, encrypt
+        from apps.home.integrations.service import valid_access_token
+        from apps.home.models import IntegrationConnection
+
+        key = Fernet.generate_key().decode("ascii")
+        with override_settings(CONNECTOR_TOKEN_ENCRYPTION_KEY=key, CONNECTOR_TOKEN_ENCRYPTION_KEYS=""):
+            connection = IntegrationConnection.objects.create(
+                provider="zoom", workspace=self.workspace, user=self.user,
+                external_account_id="zoom-user", refresh_token_encrypted=encrypt("old-refresh"),
+                access_token_encrypted=encrypt("cached-access"), expires_at=timezone.now() + timedelta(minutes=30),
+                scopes=["meeting:read:list_meetings"],
+            )
+            provider = Mock()
+            with patch("apps.home.integrations.service.providers.get", return_value=provider):
+                self.assertEqual(valid_access_token(connection.id, workspace_id=self.workspace.id, user_id=self.user.id, provider_name="zoom"), "cached-access")
+                provider.refresh.assert_not_called()
+                IntegrationConnection.objects.filter(pk=connection.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+                provider.refresh.return_value = TokenSet("new-access", "new-refresh", 1800, "Bearer", ("meeting:read:list_meetings",))
+                self.assertEqual(valid_access_token(connection.id, workspace_id=self.workspace.id, user_id=self.user.id, provider_name="zoom"), "new-access")
+            connection.refresh_from_db()
+            self.assertEqual(decrypt(connection.access_token_encrypted), "new-access")
+            self.assertEqual(decrypt(connection.refresh_token_encrypted), "new-refresh")
+            self.assertGreater(connection.expires_at, timezone.now())
+
+    def test_transient_refresh_failure_preserves_connection_and_rejected_grant_expires_it(self):
+        from cryptography.fernet import Fernet
+        from django.test import override_settings
+        from rest_framework.exceptions import ValidationError
+        from unittest.mock import Mock, patch
+        from apps.home.integrations.http import ProviderHTTPError
+        from apps.home.integrations.security import encrypt
+        from apps.home.integrations.service import valid_access_token
+        from apps.home.models import IntegrationConnection
+
+        key = Fernet.generate_key().decode("ascii")
+        with override_settings(CONNECTOR_TOKEN_ENCRYPTION_KEY=key, CONNECTOR_TOKEN_ENCRYPTION_KEYS=""):
+            connection = IntegrationConnection.objects.create(
+                provider="zoom", workspace=self.workspace, user=self.user,
+                refresh_token_encrypted=encrypt("refresh-token"), expires_at=timezone.now() - timedelta(seconds=1),
+            )
+            provider = Mock()
+            with patch("apps.home.integrations.service.providers.get", return_value=provider):
+                provider.refresh.side_effect = ProviderHTTPError("Zoom", 503)
+                with self.assertRaises(ValidationError):
+                    valid_access_token(connection.id, workspace_id=self.workspace.id, user_id=self.user.id, provider_name="zoom")
+                connection.refresh_from_db()
+                self.assertEqual(connection.status, IntegrationConnection.Status.ACTIVE)
+                provider.refresh.side_effect = ProviderHTTPError("Zoom", 400)
+                with self.assertRaises(ValidationError):
+                    valid_access_token(connection.id, workspace_id=self.workspace.id, user_id=self.user.id, provider_name="zoom")
+            connection.refresh_from_db()
+            self.assertEqual(connection.status, IntegrationConnection.Status.EXPIRED)
+
+
+class ZoomTokenRequestTests(APITestCase):
+    @patch("apps.home.zoom.urllib.request.urlopen")
+    def test_token_exchange_posts_form_parameters_in_request_body(self, urlopen):
+        from django.test import override_settings
+        from apps.home.zoom import _token
+        from urllib.parse import parse_qs
+
+        response = type("Response", (), {"read": lambda self: b'{"access_token":"test-token"}', "__enter__": lambda self: self, "__exit__": lambda self, *_: None})()
+        urlopen.return_value = response
+        with override_settings(ZOOM_CLIENT_ID="client-id", ZOOM_CLIENT_SECRET="client-secret"):
+            result = _token({"grant_type": "authorization_code", "code": "code-value", "redirect_uri": "https://app.test/callback"})
+        request = urlopen.call_args.args[0]
+        self.assertEqual(result["access_token"], "test-token")
+        self.assertEqual(request.full_url, "https://zoom.us/oauth/token")
+        self.assertEqual(parse_qs(request.data.decode()), {"grant_type": ["authorization_code"], "code": ["code-value"], "redirect_uri": ["https://app.test/callback"]})
 

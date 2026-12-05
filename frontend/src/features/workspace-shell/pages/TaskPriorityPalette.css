@@ -1,0 +1,66 @@
+/* The workspace preference provides these values. Defaults keep older tasks readable while it loads. */
+.workboard-app {
+  --priority-urgent: #df4357;
+  --priority-high: #ed9b36;
+  --priority-normal: #5f79df;
+  --priority-low: #8992a3;
+}
+
+.workboard-app .priority.urgent,
+.workboard-app .priority-dot.urgent,
+.workboard-app .reporting-priority-chip[data-priority="URGENT"] {
+  background-color: color-mix(in srgb, var(--priority-urgent) 12%, #fff);
+  color: var(--priority-urgent);
+}
+.workboard-app .priority.high,
+.workboard-app .priority-dot.high,
+.workboard-app .reporting-priority-chip[data-priority="HIGH"] {
+  background-color: color-mix(in srgb, var(--priority-high) 14%, #fff);
+  color: var(--priority-high);
+}
+.workboard-app .priority.normal,
+.workboard-app .priority-dot.normal,
+.workboard-app .reporting-priority-chip[data-priority="NORMAL"] {
+  background-color: color-mix(in srgb, var(--priority-normal) 12%, #fff);
+  color: var(--priority-normal);
+}
+.workboard-app .priority.low,
+.workboard-app .priority-dot.low,
+.workboard-app .reporting-priority-chip[data-priority="LOW"] {
+  background-color: color-mix(in srgb, var(--priority-low) 14%, #fff);
+  color: var(--priority-low);
+}
+
+.workboard-app .task-list-priority.urgent,
+.workboard-app .task-read-badges .task-read-priority.urgent,
+.workboard-app .overview-priority-tag.priority-urgent { border-color: color-mix(in srgb, var(--priority-urgent) 34%, #fff); background: color-mix(in srgb, var(--priority-urgent) 11%, #fff); color: var(--priority-urgent); }
+.workboard-app .task-list-priority.high,
+.workboard-app .task-read-badges .task-read-priority.high,
+.workboard-app .overview-priority-tag.priority-high { border-color: color-mix(in srgb, var(--priority-high) 34%, #fff); background: color-mix(in srgb, var(--priority-high) 12%, #fff); color: var(--priority-high); }
+.workboard-app .task-list-priority.normal,
+.workboard-app .task-read-badges .task-read-priority.normal,
+.workboard-app .overview-priority-tag.priority-normal { border-color: color-mix(in srgb, var(--priority-normal) 34%, #fff); background: color-mix(in srgb, var(--priority-normal) 11%, #fff); color: var(--priority-normal); }
+.workboard-app .task-list-priority.low,
+.workboard-app .task-read-badges .task-read-priority.low,
+.workboard-app .overview-priority-tag.priority-low { border-color: color-mix(in srgb, var(--priority-low) 34%, #fff); background: color-mix(in srgb, var(--priority-low) 12%, #fff); color: var(--priority-low); }
+
+.workboard-app.dark .priority.urgent,
+.workboard-app.dark .priority-dot.urgent,
+.workboard-app.dark .task-list-priority.urgent,
+.workboard-app.dark .task-read-badges .task-read-priority.urgent,
+.workboard-app.dark .overview-priority-tag.priority-urgent { background: color-mix(in srgb, var(--priority-urgent) 23%, #252d3a); color: color-mix(in srgb, var(--priority-urgent) 70%, #fff); }
+.workboard-app.dark .priority.high,
+.workboard-app.dark .priority-dot.high,
+.workboard-app.dark .task-list-priority.high,
+.workboard-app.dark .task-read-badges .task-read-priority.high,
+.workboard-app.dark .overview-priority-tag.priority-high { background: color-mix(in srgb, var(--priority-high) 23%, #252d3a); color: color-mix(in srgb, var(--priority-high) 65%, #fff); }
+.workboard-app.dark .priority.normal,
+.workboard-app.dark .priority-dot.normal,
+.workboard-app.dark .task-list-priority.normal,
+.workboard-app.dark .task-read-badges .task-read-priority.normal,
+.workboard-app.dark .overview-priority-tag.priority-normal { background: color-mix(in srgb, var(--priority-normal) 23%, #252d3a); color: color-mix(in srgb, var(--priority-normal) 65%, #fff); }
+.workboard-app.dark .priority.low,
+.workboard-app.dark .priority-dot.low,
+.workboard-app.dark .task-list-priority.low,
+.workboard-app.dark .task-read-badges .task-read-priority.low,
+.workboard-app.dark .overview-priority-tag.priority-low { background: color-mix(in srgb, var(--priority-low) 22%, #252d3a); color: color-mix(in srgb, var(--priority-low) 58%, #fff); }

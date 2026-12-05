@@ -11,7 +11,7 @@ from apps.workspaces.models import WorkspaceMembership
 from rest_framework.exceptions import PermissionDenied
 from apps.home.models import HomeTask
 from .models import Folder, ListGroup, ScopeAccessGrant, Space, SpaceAccess, StatusOption, WorkList
-from .access import accessible_folders, accessible_lists, accessible_spaces, can_access_scope, require_space_edit, require_space_manage
+from .access import accessible_folders, accessible_lists, accessible_spaces, can_access_scope, require_project_access_manage, require_space_edit, require_space_manage, require_workspace_project_manage
 from .statuses import DEFAULT_STATUSES, effective_statuses, is_completed, map_status
 from .lifecycle import archive_tree, restore_tree
 from .serializers import FolderSerializer, ListGroupSerializer, SpaceSerializer, StatusConfigSerializer, WorkListSerializer
@@ -19,7 +19,7 @@ from .serializers import FolderSerializer, ListGroupSerializer, SpaceSerializer,
 
 def scoped_access(viewset, request, obj, target):
     space = viewset.space_for(obj)
-    require_space_manage(request, space)
+    require_project_access_manage(request, space)
     lookup = {target: obj}
     grants = ScopeAccessGrant.objects.filter(**lookup)
     if request.method == "GET":
@@ -48,8 +48,8 @@ def scoped_access(viewset, request, obj, target):
 
 def configure_statuses(request, scope, affected_lists, inherit=False):
     membership = active_membership_for(request)
-    if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-        raise PermissionDenied("Only a workspace owner or admin can configure statuses.")
+    if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) and not membership.has_permission("manage_projects"):
+        raise PermissionDenied("Only a workspace project manager can configure statuses.")
     incoming = StatusConfigSerializer(data=request.data)
     incoming.is_valid(raise_exception=True)
     if not inherit and incoming.validated_data["inherit"]:
@@ -119,7 +119,9 @@ class HierarchyViewSet(viewsets.ModelViewSet):
         return queryset
 
     def perform_create(self, serializer):
-        if self.entity != "space":
+        if self.entity == "space":
+            require_workspace_project_manage(self.request)
+        else:
             destination = serializer.validated_data.get("space") or serializer.validated_data.get("list").space
             require_space_edit(self.request, destination)
             if "visibility" in serializer.validated_data:
@@ -191,9 +193,7 @@ class HierarchyViewSet(viewsets.ModelViewSet):
             if len(selected) != len(ids):
                 raise serializers.ValidationError({"ids": "All ids must be active members of this workspace."})
             if self.entity == "space":
-                membership = active_membership_for(request)
-                if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-                    raise PermissionDenied("Only a workspace owner or admin can reorder Spaces.")
+                require_workspace_project_manage(request)
             else:
                 require_space_edit(request, self.space_for(selected[0]))
                 if self.entity in ("folder", "list", "group") and not can_access_scope(request, self.access_scope_for(selected[0]), write=True):
@@ -224,7 +224,7 @@ class SpaceViewSet(HierarchyViewSet):
     @action(detail=True, methods=("get", "post", "delete"), url_path="access")
     def access(self, request, pk=None):
         space = self.get_object()
-        require_space_manage(request, space)
+        require_project_access_manage(request, space)
         if request.method == "GET":
             return Response([{"user_id": str(grant.user_id), "email": grant.user.email, "role": grant.role}
                              for grant in SpaceAccess.objects.filter(space=space).select_related("user")])

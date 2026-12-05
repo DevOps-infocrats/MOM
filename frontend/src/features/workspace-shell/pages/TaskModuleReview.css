@@ -1,0 +1,15 @@
+
+/* My Tasks only: a clear scope and actionable form and loading states. */
+.workspace-task-page .workspace-task-title{display:grid;gap:3px;align-items:start}
+.workspace-task-page .workspace-task-title h1{margin:0;color:#1d293d;font-size:clamp(23px,2.3vw,32px);letter-spacing:-.025em}
+.workspace-task-page .task-scope-caption{color:#58667d;font-size:13px}
+.workspace-task-page .task-reset-filters,.workspace-task-page .task-module-notice button,.workspace-task-page .task-form-warning button{color:#5443c1;text-decoration:underline;font-size:13px;font-weight:650}
+.workspace-task-page .task-module-notice,.workspace-task-page .task-form-warning{margin:6px 0;padding:10px 12px;border:1px solid #ded9f2;border-radius:8px;background:#f5f3ff;color:#443a65;font-size:13px}
+.workspace-task-page .task-form-warning{flex:1 1 100%}
+.workspace-task-page :is(button,input,select,summary):focus-visible{outline:2px solid #7361d5;outline-offset:2px}
+.workspace-task-page .task-table-wrap,.workspace-task-page .task-grouped-list{min-width:0;max-width:100%}
+.workboard-app.dark .workspace-task-page .workspace-task-title h1{color:#eef1f8}
+.workboard-app.dark .workspace-task-page .task-scope-caption{color:#b5c0d4}
+.workboard-app.dark .workspace-task-page :is(.task-module-notice,.task-form-warning){background:#332d48;color:#eee8ff;border-color:#5a5175}
+.workboard-app.dark .workspace-task-page :is(.task-reset-filters,.task-module-notice button,.task-form-warning button){color:#d7ccff}
+@media(max-width:620px){.workspace-task-page .workspace-task-heading{gap:10px;flex-wrap:wrap}.workspace-task-page .task-board-controls{gap:8px}.workspace-task-page .task-view-tabs{flex-wrap:wrap}.workspace-task-page .task-view-tabs button{min-height:38px}}

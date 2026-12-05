@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     LoginView,
+    AccountSetupView,
     LogoutView,
     MeView,
     PasswordResetConfirmView,
@@ -13,6 +14,7 @@ app_name = "authentication"
 
 urlpatterns = [
     path("login/", LoginView.as_view(), name="login"),
+    path("account-setup/", AccountSetupView.as_view(), name="account-setup"),
     path("register/", RegisterView.as_view(), name="register"),
     path("token/refresh/", RefreshView.as_view(), name="token-refresh"),
     path("logout/", LogoutView.as_view(), name="logout"),

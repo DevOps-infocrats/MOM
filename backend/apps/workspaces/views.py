@@ -3,6 +3,7 @@ import secrets
 from datetime import datetime, time as datetime_time, timedelta
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Prefetch, Q
@@ -19,12 +20,21 @@ from apps.home.access import visible_task_filter
 from apps.home.models import HomeTask, HomeTaskTimeEntry, MemberTaskPriority
 from apps.home.schedule_history import record_schedule_revision
 from apps.home.serializers import MemberTaskPrioritySerializer
-from apps.authentication.services.password_reset import send_password_reset_email
+from apps.authentication.services.member_setup import generate_temporary_password, send_member_setup_email, send_workspace_invitation_email
 from .audit import record_audit
 from .context import active_workspace_for
-from .models import Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceSavedTaskView, WorkspaceTimeOff
+from .models import Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceReportingManagerHistory, WorkspaceRole, WorkspaceSavedTaskView, WorkspaceTimeOff
 from .presence import hourly_presence_for_date, record_presence_hour
-from .serializers import AuditEventSerializer, ManualWorkspaceMemberSerializer, TeamAgentMembershipSerializer, TeamBookmarkSerializer, TeamMembershipSerializer, TeamSerializer, TeamStandupSerializer, WorkspaceAgentSerializer, WorkspaceInvitationSerializer, WorkspaceMembershipSerializer, WorkspaceSavedTaskViewSerializer, WorkspaceSerializer, WorkspaceTimeOffSerializer
+from .serializers import AuditEventSerializer, ManualWorkspaceMemberSerializer, TeamAgentMembershipSerializer, TeamBookmarkSerializer, TeamMembershipSerializer, TeamSerializer, TeamStandupSerializer, WorkspaceAgentSerializer, WorkspaceInvitationSerializer, WorkspaceMembershipSerializer, WorkspaceRoleSerializer, WorkspaceSavedTaskViewSerializer, WorkspaceSerializer, WorkspaceTimeOffSerializer, WorkspacePriorityColorsSerializer, WORKSPACE_PERMISSION_KEYS
+
+
+def _workspace_permission_set(membership):
+    """Resolve inherited role permissions, then apply per-person allow/deny overrides."""
+    return {key: membership.has_permission(key) for key in WORKSPACE_PERMISSION_KEYS}
+
+
+def _has_workspace_permission(membership, permission):
+    return membership.has_permission(permission)
 
 
 def _team_reporting_graph(members, agents):
@@ -42,7 +52,8 @@ def _team_reporting_graph(members, agents):
     return graph
 
 
-def _set_workspace_reporting_manager(workspace, actor_kind, actor_id, manager_kind, manager_id):
+@transaction.atomic
+def _set_workspace_reporting_manager(workspace, actor_kind, actor_id, manager_kind, manager_id, changed_by=None):
     """Set one workspace-level reporting edge and reject mixed-actor cycles."""
     # Keep locking queries on their base tables: PostgreSQL rejects FOR UPDATE
     # on the nullable side of the manager outer joins.
@@ -88,10 +99,29 @@ def _set_workspace_reporting_manager(workspace, actor_kind, actor_id, manager_ki
         seen.add(cursor)
         cursor = graph.get(cursor)
 
+    old_manager_id = actor.manager_id if actor_kind == "human" else None
+    old_manager_agent_id = actor.manager_agent_id if actor_kind == "human" else None
     if actor_kind == "human":
         actor.manager = selected_manager if manager_kind == "human" else None
         actor.manager_agent = selected_manager if manager_kind == "agent" else None
         actor.save(update_fields=("manager", "manager_agent"))
+        if (old_manager_id, old_manager_agent_id) != (actor.manager_id, actor.manager_agent_id):
+            effective_at = timezone.now()
+            WorkspaceReportingManagerHistory.objects.filter(
+                employee_membership=actor, effective_until__isnull=True,
+            ).update(effective_until=effective_at)
+            manager_member = selected_manager if manager_kind == "human" else None
+            manager_agent = selected_manager if manager_kind == "agent" else None
+            WorkspaceReportingManagerHistory.objects.create(
+                workspace=workspace,
+                employee_membership=actor,
+                manager_membership=manager_member,
+                manager_agent=manager_agent,
+                employee_name_snapshot=actor.user.full_name or actor.user.email,
+                manager_name_snapshot=(manager_member.user.full_name or manager_member.user.email) if manager_member else (manager_agent.name if manager_agent else ""),
+                effective_from=effective_at,
+                changed_by=changed_by,
+            )
     else:
         actor.manager_agent = selected_manager if manager_kind == "agent" else None
         actor.manager_member = selected_manager if manager_kind == "human" else None
@@ -147,8 +177,8 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_update(self, serializer):
         membership = self.get_object().memberships.get(user=self.request.user, state=WorkspaceMembership.State.ACTIVE)
-        if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-            raise PermissionDenied("Only a workspace owner or admin can edit its settings.")
+        if not membership.has_permission("manage_workspace"):
+            raise PermissionDenied("You do not have permission to edit workspace settings.")
         workspace = serializer.instance
         previous_name = workspace.name
         previous_calendar = {key: getattr(workspace, key) for key in ("time_zone", "work_days", "workday_start", "workday_end", "holidays")}
@@ -177,6 +207,21 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
                     "Forecast recalculated after workspace working calendar settings changed.",
                 )
 
+    @action(detail=True, methods=("get", "put"), url_path="priority-colors")
+    def priority_colors(self, request, pk=None):
+        workspace = self.get_object()
+        membership = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if request.method == "GET":
+            return Response({"priority_colors": workspace.priority_colors})
+        if not membership.has_permission("manage_tasks"):
+            raise PermissionDenied("You do not have permission to manage workspace task settings.")
+        serializer = WorkspacePriorityColorsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        workspace.priority_colors = serializer.validated_data["priority_colors"]
+        workspace.save(update_fields=("priority_colors", "updated_at"))
+        record_audit(request, workspace, "workspace.priority_colors_updated", "workspace", workspace.id, {"priority_colors": workspace.priority_colors})
+        return Response({"priority_colors": workspace.priority_colors})
+
     @action(detail=True, methods=("get",), url_path="members")
     def members(self, request, pk=None):
         workspace = self.get_object()
@@ -186,11 +231,48 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             rows = rows.filter(state=WorkspaceMembership.State.ACTIVE)
         return Response(WorkspaceMembershipSerializer(rows, many=True).data)
 
+    @action(detail=True, methods=("get", "post"), url_path="roles")
+    def roles(self, request, pk=None):
+        workspace = self.get_object()
+        if request.method == "GET":
+            return Response(WorkspaceRoleSerializer(workspace.roles.select_related("parent"), many=True).data)
+        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if not _has_workspace_permission(actor, "manage_roles"):
+            raise PermissionDenied("You do not have permission to manage workspace roles.")
+        serializer = WorkspaceRoleSerializer(data=request.data, context={"workspace": workspace})
+        serializer.is_valid(raise_exception=True)
+        role = serializer.save(workspace=workspace)
+        record_audit(request, workspace, "workspace.role_created", "role", role.id, {"name": role.name})
+        return Response(WorkspaceRoleSerializer(role).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=("patch", "delete"), url_path=r"roles/(?P<role_id>[^/.]+)")
+    def role_detail(self, request, pk=None, role_id=None):
+        workspace = self.get_object()
+        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if not _has_workspace_permission(actor, "manage_roles"):
+            raise PermissionDenied("You do not have permission to manage workspace roles.")
+        role = workspace.roles.select_related("parent").filter(pk=role_id).first()
+        if role is None:
+            raise NotFound("Workspace role not found.")
+        if request.method == "DELETE":
+            if role.memberships.exists() or role.child_roles.exists():
+                raise ValidationError("Reassign members and child roles before deleting this role.")
+            record_audit(request, workspace, "workspace.role_deleted", "role", role.id, {"name": role.name})
+            role.delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        serializer = WorkspaceRoleSerializer(role, data=request.data, partial=True, context={"workspace": workspace})
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        record_audit(request, workspace, "workspace.role_updated", "role", updated.id, {"name": updated.name, "permissions": updated.permissions})
+        return Response(WorkspaceRoleSerializer(updated).data)
+
     @action(detail=True, methods=("post",), url_path="members/manual")
     @transaction.atomic
     def add_member_manually(self, request, pk=None):
         workspace = self.get_object()
-        self._require_team_admin(workspace, request)
+        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if not actor.has_permission("manage_members"):
+            raise PermissionDenied("You do not have permission to add workspace members.")
         serializer = ManualWorkspaceMemberSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         details = serializer.validated_data
@@ -230,9 +312,25 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             return Response({"email": ["This account is inactive and cannot be added to a team."]}, status=status.HTTP_409_CONFLICT)
         if user and workspace.memberships.filter(user=user).exists():
             return Response({"email": ["This person already has a workspace membership. Use the existing member controls instead."]}, status=status.HTTP_409_CONFLICT)
+        if user and details.get("temporary_password"):
+            return Response({"temporary_password": ["A password can only be set while creating a new account. Existing users keep their current password."]}, status=status.HTTP_400_BAD_REQUEST)
 
+        temporary_password = None
         if account_created:
-            user = User.objects.create_user(email=email, full_name=details["full_name"], password=None)
+            temporary_password = details.get("temporary_password") or generate_temporary_password()
+            user = User.objects.create_user(
+                email=email,
+                full_name=details["full_name"],
+                password=temporary_password,
+                password_setup_required=True,
+                password_setup_expires_at=timezone.now() + timedelta(hours=24),
+            )
+        elif user.password_setup_required or not user.has_usable_password():
+            temporary_password = generate_temporary_password()
+            user.set_password(temporary_password)
+            user.password_setup_required = True
+            user.password_setup_expires_at = timezone.now() + timedelta(hours=24)
+            user.save(update_fields=("password", "password_setup_required", "password_setup_expires_at", "updated_at"))
         elif user.full_name != details["full_name"]:
             user.full_name = details["full_name"]
             user.save(update_fields=("full_name", "updated_at"))
@@ -242,7 +340,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             user=user,
             role=details["role"],
             state=WorkspaceMembership.State.ACTIVE,
-            manager=manager,
+            manager=None,
             employee_id=employee_id,
             phone_number=details.get("phone_number", "").strip(),
             job_title=details.get("job_title", "").strip(),
@@ -251,6 +349,10 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             employment_type=details.get("employment_type", ""),
             start_date=details.get("start_date"),
         )
+        if manager:
+            membership = _set_workspace_reporting_manager(
+                workspace, "human", user.id, "human", manager.user_id, changed_by=request.user,
+            )
 
         team_member = None
         if team:
@@ -266,14 +368,13 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             "team_id": str(team.id) if team else None, "role": membership.role,
         })
 
-        if account_created:
-            send_password_reset_email(user)
+        password_setup_email_sent = bool(temporary_password and send_member_setup_email(user, temporary_password))
 
         return Response({
             "member": WorkspaceMembershipSerializer(membership).data,
             "team_member": TeamMembershipSerializer(team_member).data if team_member else None,
             "account_created": account_created,
-            "password_setup_email_sent": account_created,
+            "password_setup_email_sent": password_setup_email_sent,
         }, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=("get", "post"), url_path="agents")
@@ -314,7 +415,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         if manager_change:
             manager_kind = "human" if request.data.get("manager_member_id") else "agent"
             manager_id = request.data.get("manager_member_id") or request.data.get("manager_agent_id")
-            updated = _set_workspace_reporting_manager(workspace, "agent", updated.id, manager_kind, manager_id)
+            updated = _set_workspace_reporting_manager(workspace, "agent", updated.id, manager_kind, manager_id, changed_by=request.user)
         record_audit(request, workspace, "workspace.agent_updated", "agent", updated.id, {
             "name": updated.name, "kind": updated.kind, "state": updated.state,
             "manager_agent_id": str(updated.manager_agent_id) if updated.manager_agent_id else None,
@@ -383,7 +484,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             if team is None:
                 raise NotFound("Choose a team in the active workspace.")
             actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-            if actor.role == WorkspaceMembership.Role.MEMBER and not TeamMembership.objects.filter(
+            if not actor.has_permission("view_analytics") and actor.role == WorkspaceMembership.Role.MEMBER and not TeamMembership.objects.filter(
                 team=team,
                 membership=actor,
                 membership__state=WorkspaceMembership.State.ACTIVE,
@@ -393,9 +494,9 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
 
     @staticmethod
     def _require_team_admin(workspace, request):
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        if actor.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-            raise PermissionDenied("Only a workspace owner or admin can manage teams.")
+        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if not _has_workspace_permission(actor, "manage_teams"):
+            raise PermissionDenied("You do not have permission to manage teams.")
         return actor
 
     @action(detail=True, methods=("get", "post"), url_path="teams")
@@ -686,7 +787,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Only members of this team can access its bookmarks.")
         if request.method == "GET":
             visible_tasks = HomeTask.objects.filter(
-                visible_task_filter(request), workspace=workspace, team=team, archived_at__isnull=True,
+                visible_task_filter(request, workspace=workspace), workspace=workspace, team=team, archived_at__isnull=True,
             )
             rows = team.bookmarks.select_related("created_by").prefetch_related(
                 Prefetch("task", queryset=visible_tasks, to_attr="visible_task"),
@@ -718,7 +819,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         if actor.role == WorkspaceMembership.Role.MEMBER and not TeamMembership.objects.filter(team=team, membership=actor, membership__state=WorkspaceMembership.State.ACTIVE).exists():
             raise PermissionDenied("Only members of this team can view its activity.")
         task_ids = list(HomeTask.objects.filter(
-            visible_task_filter(request),
+            visible_task_filter(request, workspace=workspace),
             workspace=workspace,
             team=team,
             archived_at__isnull=True,
@@ -747,7 +848,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             raise serializers.ValidationError({"end_date": "Timesheet ranges cannot exceed 93 days."})
 
         task_scope = HomeTask.objects.filter(
-            visible_task_filter(request), workspace=workspace,
+            visible_task_filter(request, workspace=workspace), workspace=workspace,
         ).distinct()
         include_archived = serializers.BooleanField().run_validation(request.query_params.get("include_archived", False))
         if not include_archived:
@@ -868,11 +969,12 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         } for user_id, start_date, end_date in records])
 
     @action(detail=True, methods=("post", "get"), url_path="invitations")
+    @transaction.atomic
     def invitations(self, request, pk=None):
         workspace = self.get_object()
         actor_membership = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        if actor_membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-            raise PermissionDenied("Only a workspace owner or admin can manage invitations.")
+        if not actor_membership.has_permission("manage_members"):
+            raise PermissionDenied("You do not have permission to manage workspace invitations.")
         if request.method == "GET":
             pending = workspace.invitations.filter(accepted_at__isnull=True, revoked_at__isnull=True, expires_at__gt=timezone.now())
             return Response(WorkspaceInvitationSerializer(pending, many=True).data)
@@ -886,29 +988,57 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         if workspace.memberships.filter(user__email__iexact=email, state=WorkspaceMembership.State.ACTIVE).exists():
             return Response({"email": ["This user is already an active workspace member."]}, status=status.HTTP_409_CONFLICT)
 
+        User = get_user_model()
+        user = User.objects.filter(email__iexact=email).first()
+        if user and not user.is_active:
+            return Response({"email": ["This account is inactive and cannot accept a workspace invitation."]}, status=status.HTTP_409_CONFLICT)
+        temporary_password = None
+        if not user:
+            display_name = email.partition("@")[0].replace(".", " ").replace("_", " ").strip().title() or "New member"
+            temporary_password = generate_temporary_password()
+            user = User.objects.create_user(
+                email=email,
+                full_name=display_name,
+                password=temporary_password,
+                password_setup_required=True,
+                password_setup_expires_at=timezone.now() + timedelta(hours=24),
+            )
+        elif user.password_setup_required or not user.has_usable_password():
+            temporary_password = generate_temporary_password()
+            user.set_password(temporary_password)
+            user.password_setup_required = True
+            user.password_setup_expires_at = timezone.now() + timedelta(hours=24)
+            user.save(update_fields=("password", "password_setup_required", "password_setup_expires_at", "updated_at"))
+
         raw_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        with transaction.atomic():
-            WorkspaceInvitation.objects.filter(workspace=workspace, email__iexact=email, accepted_at__isnull=True, revoked_at__isnull=True).update(revoked_at=timezone.now())
-            invitation = WorkspaceInvitation.objects.create(
-                workspace=workspace,
-                email=email,
-                role=role,
-                token_hash=token_hash,
-                invited_by=request.user,
-                expires_at=timezone.now() + timedelta(days=7),
-            )
-            record_audit(request, workspace, "workspace.invitation_created", "invitation", invitation.id, {"email": email, "role": role})
+        WorkspaceInvitation.objects.filter(workspace=workspace, email__iexact=email, accepted_at__isnull=True, revoked_at__isnull=True).update(revoked_at=timezone.now())
+        invitation = WorkspaceInvitation.objects.create(
+            workspace=workspace,
+            email=email,
+            role=role,
+            token_hash=token_hash,
+            invited_by=request.user,
+            expires_at=timezone.now() + timedelta(days=7),
+        )
+        record_audit(request, workspace, "workspace.invitation_created", "invitation", invitation.id, {"email": email, "role": role})
+        invitation_url = f"{settings.FRONTEND_URL}/workspace/accept-invitation?token={raw_token}"
+        if temporary_password:
+            email_sent = bool(send_member_setup_email(user, temporary_password, workspace_name=workspace.name, invitation_url=invitation_url))
+        else:
+            email_sent = bool(send_workspace_invitation_email(email, workspace.name, invitation_url))
         data = WorkspaceInvitationSerializer(invitation).data
         data["token"] = raw_token
+        data["email_sent"] = email_sent
+        data["account_setup_required"] = bool(temporary_password)
         return Response(data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=("post",), url_path=r"invitations/(?P<invitation_id>[^/.]+)/revoke")
     def revoke_invitation(self, request, pk=None, invitation_id=None):
         workspace = self.get_object()
         actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        if actor.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-            raise PermissionDenied("Only a workspace owner or admin can revoke invitations.")
+        if not actor.has_permission("manage_members"):
+            raise PermissionDenied("You do not have permission to revoke workspace invitations.")
         try:
             invitation = workspace.invitations.get(pk=invitation_id)
         except WorkspaceInvitation.DoesNotExist as exc:
@@ -935,7 +1065,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             membership, _ = WorkspaceMembership.objects.get_or_create(
                 workspace=invitation.workspace,
                 user=request.user,
-                defaults={"role": invitation.role, "state": WorkspaceMembership.State.ACTIVE},
+                defaults={"role": invitation.role, "state": WorkspaceMembership.State.ACTIVE, "phone_number": request.user.phone_number},
             )
             if membership.state != WorkspaceMembership.State.ACTIVE:
                 membership.state = WorkspaceMembership.State.ACTIVE
@@ -950,9 +1080,9 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def manage_member(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        if actor.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
-            raise PermissionDenied("Only a workspace owner or admin can manage members.")
+        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if not _has_workspace_permission(actor, "manage_members"):
+            raise PermissionDenied("You do not have permission to manage workspace members.")
         try:
             membership = workspace.memberships.select_related("user").get(pk=membership_id)
         except WorkspaceMembership.DoesNotExist as exc:
@@ -976,6 +1106,23 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
                 self._require_reassignment(self._open_tasks_for_member(workspace, membership.user))
             membership.state = state_value
         update_fields = ["role", "state"]
+        if "custom_role_id" in request.data:
+            if not _has_workspace_permission(actor, "manage_roles"):
+                raise PermissionDenied("You do not have permission to assign workspace roles.")
+            role_id = request.data.get("custom_role_id") or None
+            custom_role = workspace.roles.filter(pk=role_id).first() if role_id else None
+            if role_id and custom_role is None:
+                raise serializers.ValidationError({"custom_role_id": "Choose a role from this workspace."})
+            membership.custom_role = custom_role
+            update_fields.append("custom_role")
+        if "permission_overrides" in request.data:
+            if not _has_workspace_permission(actor, "manage_roles"):
+                raise PermissionDenied("You do not have permission to assign user-specific permissions.")
+            overrides = request.data["permission_overrides"]
+            if not isinstance(overrides, dict) or any(key not in WORKSPACE_PERMISSION_KEYS or type(value) is not bool for key, value in overrides.items()):
+                raise serializers.ValidationError({"permission_overrides": "Use supported permission keys with true or false values."})
+            membership.permission_overrides = overrides
+            update_fields.append("permission_overrides")
         manager_change = "manager_id" in request.data or "manager_agent_id" in request.data
         if "manager_id" in request.data and "manager_agent_id" in request.data and request.data.get("manager_id") and request.data.get("manager_agent_id"):
             raise serializers.ValidationError({"manager_id": "Choose either a person or an agent as manager."})
@@ -983,7 +1130,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         if manager_change:
             manager_kind = "agent" if request.data.get("manager_agent_id") else "human"
             manager_id = request.data.get("manager_agent_id") or request.data.get("manager_id")
-            membership = _set_workspace_reporting_manager(workspace, "human", membership.user_id, manager_kind, manager_id)
+            membership = _set_workspace_reporting_manager(workspace, "human", membership.user_id, manager_kind, manager_id, changed_by=request.user)
         record_audit(request, workspace, "workspace.member_updated", "membership", membership.id, {
             "email": membership.user.email, "role": membership.role, "state": membership.state,
             "manager_id": str(membership.manager.user_id) if membership.manager_id else None,
@@ -991,6 +1138,27 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         })
         membership = workspace.memberships.select_related("user", "manager__user", "manager_agent").get(pk=membership.pk)
         return Response(WorkspaceMembershipSerializer(membership).data)
+
+    @action(detail=True, methods=("get",), url_path=r"members/(?P<membership_id>[^/.]+)/reporting-history")
+    def member_reporting_history(self, request, pk=None, membership_id=None):
+        workspace = self.get_object()
+        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        target = workspace.memberships.filter(pk=membership_id).first()
+        if target is None:
+            raise NotFound("Workspace member not found.")
+        if target.user_id != request.user.id and not actor.has_permission("manage_members"):
+            raise PermissionDenied("You do not have permission to view this reporting history.")
+        rows = WorkspaceReportingManagerHistory.objects.filter(
+            workspace=workspace, employee_membership=target,
+        ).order_by("effective_from")
+        return Response([{
+            "id": str(row.id),
+            "employee_name": row.employee_name_snapshot,
+            "manager_name": row.manager_name_snapshot or None,
+            "effective_from": row.effective_from,
+            "effective_until": row.effective_until,
+            "changed_by_id": str(row.changed_by_id) if row.changed_by_id else None,
+        } for row in rows])
 
     @action(detail=True, methods=("get", "post"), url_path=r"members/(?P<membership_id>[^/.]+)/priorities")
     def member_priorities(self, request, pk=None, membership_id=None):

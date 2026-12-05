@@ -2,10 +2,16 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 
 class HomeTask(models.Model):
+    class AccountabilitySource(models.TextChoices):
+        NONE = "NONE", "Not assigned"
+        MANAGER = "MANAGER", "Reporting manager"
+        MANUAL = "MANUAL", "Manual override"
+
     class Status(models.TextChoices):
         TODO = "TODO", "Assigned"
         IN_PROGRESS = "IN_PROGRESS", "In Progress"
@@ -38,6 +44,8 @@ class HomeTask(models.Model):
     work_list = models.ForeignKey("hierarchy.WorkList", null=True, blank=True, on_delete=models.SET_NULL, related_name="tasks")
     work_group = models.ForeignKey("hierarchy.ListGroup", null=True, blank=True, on_delete=models.SET_NULL, related_name="tasks")
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_tasks")
+    accountable_membership = models.ForeignKey("workspaces.WorkspaceMembership", null=True, blank=True, on_delete=models.SET_NULL, related_name="accountable_tasks")
+    accountability_source = models.CharField(max_length=8, choices=AccountabilitySource.choices, default=AccountabilitySource.NONE)
     title = models.CharField(max_length=240)
     description = models.TextField(blank=True)
     status = models.CharField(max_length=32, default=Status.TODO)
@@ -68,6 +76,22 @@ class HomeTask(models.Model):
         ordering = ("due_at", "created_at")
         indexes = [models.Index(fields=("owner", "status", "due_at"))]
         constraints = [models.CheckConstraint(condition=models.Q(progress_percent__lte=100), name="home_task_progress_percent_lte_100")]
+
+
+class HomeTaskAccountabilityHistory(models.Model):
+    task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="accountability_history")
+    previous_membership = models.ForeignKey("workspaces.WorkspaceMembership", null=True, blank=True, on_delete=models.SET_NULL, related_name="accountability_history_previous")
+    accountable_membership = models.ForeignKey("workspaces.WorkspaceMembership", null=True, blank=True, on_delete=models.SET_NULL, related_name="accountability_history_current")
+    previous_name_snapshot = models.CharField(max_length=180, blank=True)
+    accountable_name_snapshot = models.CharField(max_length=180, blank=True)
+    source = models.CharField(max_length=8, choices=HomeTask.AccountabilitySource.choices, default=HomeTask.AccountabilitySource.NONE)
+    reason = models.CharField(max_length=32)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="task_accountability_changes")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [models.Index(fields=("task", "created_at"), name="task_account_history_idx")]
 
 
 class HomeTaskAssigneeAllocation(models.Model):
@@ -111,11 +135,12 @@ class HomeTaskDependency(models.Model):
     relation_type = models.CharField(max_length=2, choices=RelationType.choices, default=RelationType.FINISH_TO_START)
     release_condition = models.CharField(max_length=10, choices=ReleaseCondition.choices, default=ReleaseCondition.COMPLETE)
     buffer_override_minutes = models.PositiveIntegerField(null=True, blank=True)
+    position = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ("created_at",)
+        ordering = ("position", "created_at")
         constraints = [
             models.UniqueConstraint(fields=("predecessor", "successor"), name="home_task_dependency_edge_uniq"),
             models.CheckConstraint(condition=~models.Q(predecessor=models.F("successor")), name="home_task_dependency_no_self"),
@@ -346,7 +371,7 @@ class HomeComment(models.Model):
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_comments")
     assignee = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="assigned_home_comments")
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE, related_name="replies")
-    body = models.TextField()
+    body = models.TextField(blank=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
     is_read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -375,6 +400,42 @@ class HomeInboxItem(models.Model):
         ordering = ("-created_at",)
 
 
+class HomeOverviewPreference(models.Model):
+    """Private Overview widget layout for one member in one workspace."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="overview_preferences")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_overview_preferences")
+    widgets = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("workspace", "user"), name="home_overview_pref_workspace_user_uniq")]
+
+
+class HomeTaskViewPreference(models.Model):
+    """Private table, Gantt, and calendar settings for a member's overview scope."""
+    class Scope(models.TextChoices):
+        ALL_WORKSPACES = "ALL_WORKSPACES", "All workspaces"
+        WORKSPACE = "WORKSPACE", "Workspace"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_task_view_preferences")
+    scope = models.CharField(max_length=20, choices=Scope.choices, default=Scope.ALL_WORKSPACES)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, null=True, blank=True, related_name="task_view_preferences")
+    configuration = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(scope="ALL_WORKSPACES", workspace__isnull=True) | Q(scope="WORKSPACE", workspace__isnull=False)),
+                name="home_task_view_pref_scope_workspace_check",
+            ),
+            models.UniqueConstraint(fields=("user",), condition=Q(scope="ALL_WORKSPACES"), name="home_task_view_pref_all_user_uniq"),
+            models.UniqueConstraint(fields=("user", "workspace"), condition=Q(scope="WORKSPACE"), name="home_task_view_pref_workspace_user_uniq"),
+        ]
+
+
 class HomePost(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="posts")
@@ -383,6 +444,8 @@ class HomePost(models.Model):
     body = models.TextField()
     channel = models.CharField(max_length=120, default="General")
     post_type = models.CharField(max_length=24, default="POST")
+    mentioned_users = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="mentioned_in_home_posts")
+    mention_all = models.BooleanField(default=False)
     scheduled_for = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -392,6 +455,14 @@ class HomePost(models.Model):
 
 
 class HomeMeeting(models.Model):
+    class MomStatus(models.TextChoices):
+        PREPARING = "PREPARING", "Preparing"
+        IN_PROGRESS = "IN_PROGRESS", "In progress"
+        DRAFT = "DRAFT", "Draft"
+        IN_REVIEW = "IN_REVIEW", "In review"
+        PUBLISHED = "PUBLISHED", "Published"
+        ARCHIVED = "ARCHIVED", "Archived"
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="meetings")
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_meetings")
@@ -399,11 +470,185 @@ class HomeMeeting(models.Model):
     starts_at = models.DateTimeField()
     ends_at = models.DateTimeField()
     notes = models.TextField(blank=True)
+    summary = models.TextField(blank=True)
+    mom_status = models.CharField(max_length=16, choices=MomStatus.choices, default=MomStatus.PREPARING)
+    published_at = models.DateTimeField(null=True, blank=True)
+    participants = models.JSONField(default=list, blank=True)
+    teams_event_id = models.CharField(max_length=512, null=True, blank=True)
+    teams_join_url = models.URLField(max_length=2048, blank=True)
+    teams_web_url = models.URLField(max_length=2048, blank=True)
+    teams_last_synced_at = models.DateTimeField(null=True, blank=True)
+    zoom_meeting_id = models.CharField(max_length=64, null=True, blank=True)
+    zoom_join_url = models.URLField(max_length=2048, blank=True)
+    zoom_last_synced_at = models.DateTimeField(null=True, blank=True)
+    google_event_id = models.CharField(max_length=1024, null=True, blank=True)
+    google_meet_url = models.URLField(max_length=2048, blank=True)
+    google_last_synced_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ("starts_at",)
+        constraints = [
+            models.UniqueConstraint(fields=("workspace", "owner", "teams_event_id"), condition=models.Q(teams_event_id__isnull=False), name="home_meeting_teams_event_once"),
+            models.UniqueConstraint(fields=("workspace", "owner", "zoom_meeting_id"), condition=models.Q(zoom_meeting_id__isnull=False), name="home_meeting_zoom_event_once"),
+            models.UniqueConstraint(fields=("workspace", "owner", "google_event_id"), condition=models.Q(google_event_id__isnull=False), name="home_meeting_google_event_once"),
+        ]
+
+
+class IntegrationOAuthState(models.Model):
+    """One-time OAuth transaction state bound to a user and active workspace."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=48)
+    state_hash = models.CharField(max_length=64, unique=True)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="integration_oauth_states")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="integration_oauth_states")
+    code_verifier = models.CharField(max_length=128, blank=True)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class IntegrationConnection(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        EXPIRED = "expired", "Expired"
+        REVOKED = "revoked", "Revoked"
+        ERROR = "error", "Error"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=48)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="integration_connections")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="integration_connections")
+    external_account_id = models.CharField(max_length=256, blank=True)
+    external_account_email = models.EmailField(blank=True)
+    display_name = models.CharField(max_length=240, blank=True)
+    scopes = models.JSONField(default=list, blank=True)
+    access_token_encrypted = models.TextField(blank=True)
+    refresh_token_encrypted = models.TextField()
+    expires_at = models.DateTimeField(null=True, blank=True)
+    token_type = models.CharField(max_length=40, default="Bearer")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    connected_at = models.DateTimeField(auto_now_add=True)
+    last_refreshed_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=160, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("workspace", "user", "provider"), name="home_integration_user_provider_once")]
+        indexes = [models.Index(fields=("workspace", "provider", "status"), name="home_integration_scope_idx")]
+
+
+class TeamsOAuthState(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    state_hash = models.CharField(max_length=64, unique=True)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="teams_oauth_states")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="teams_oauth_states")
+    code_verifier = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class MicrosoftTeamsConnection(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="teams_connections")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="teams_connections")
+    tenant_id = models.CharField(max_length=128, blank=True)
+    microsoft_user_id = models.CharField(max_length=128)
+    display_name = models.CharField(max_length=240, blank=True)
+    email = models.EmailField(blank=True)
+    refresh_token_encrypted = models.TextField()
+    connected_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("workspace", "user"), name="home_teams_connection_per_user")]
+
+
+class ZoomOAuthState(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    state_hash = models.CharField(max_length=64, unique=True)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="zoom_oauth_states")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="zoom_oauth_states")
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ZoomConnection(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="zoom_connections")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="zoom_connections")
+    zoom_user_id = models.CharField(max_length=128)
+    display_name = models.CharField(max_length=240, blank=True)
+    email = models.EmailField(blank=True)
+    refresh_token_encrypted = models.TextField()
+    connected_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("workspace", "user"), name="home_zoom_connection_per_user")]
+
+
+class HomeMeetingAgendaItem(models.Model):
+    class State(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        DISCUSSED = "DISCUSSED", "Discussed"
+        DEFERRED = "DEFERRED", "Deferred"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    meeting = models.ForeignKey(HomeMeeting, on_delete=models.CASCADE, related_name="agenda_items")
+    title = models.CharField(max_length=240)
+    details = models.TextField(blank=True)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="meeting_agenda_items")
+    planned_minutes = models.PositiveSmallIntegerField(null=True, blank=True)
+    state = models.CharField(max_length=12, choices=State.choices, default=State.OPEN)
+    position = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("position", "created_at")
+
+
+class HomeMeetingDecision(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    meeting = models.ForeignKey(HomeMeeting, on_delete=models.CASCADE, related_name="decisions")
+    agenda_item = models.ForeignKey(HomeMeetingAgendaItem, null=True, blank=True, on_delete=models.SET_NULL, related_name="decisions")
+    text = models.TextField()
+    rationale = models.TextField(blank=True)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="meeting_decisions_recorded")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at",)
+
+
+class HomeMeetingActionItem(models.Model):
+    class State(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        CONVERTED = "CONVERTED", "Task created"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    meeting = models.ForeignKey(HomeMeeting, on_delete=models.CASCADE, related_name="action_items")
+    agenda_item = models.ForeignKey(HomeMeetingAgendaItem, null=True, blank=True, on_delete=models.SET_NULL, related_name="action_items")
+    title = models.CharField(max_length=240)
+    description = models.TextField(blank=True)
+    team = models.ForeignKey("workspaces.Team", null=True, blank=True, on_delete=models.SET_NULL, related_name="meeting_action_items")
+    assignees = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="meeting_action_items", blank=True)
+    reviewers = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="meeting_action_reviews", blank=True)
+    due_at = models.DateTimeField(null=True, blank=True)
+    time_estimate_minutes = models.PositiveIntegerField(null=True, blank=True)
+    priority = models.CharField(max_length=8, choices=HomeTask.Priority.choices, default=HomeTask.Priority.NORMAL)
+    dependency_tasks = models.ManyToManyField(HomeTask, blank=True, related_name="meeting_action_dependencies")
+    state = models.CharField(max_length=12, choices=State.choices, default=State.OPEN)
+    task = models.OneToOneField(HomeTask, null=True, blank=True, on_delete=models.SET_NULL, related_name="meeting_action_item")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="meeting_action_items_created")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at",)
 
 
 class MemberTaskPriority(models.Model):
