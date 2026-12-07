@@ -51,6 +51,7 @@ class HomeTask(models.Model):
     status = models.CharField(max_length=32, default=Status.TODO)
     priority = models.CharField(max_length=8, choices=Priority.choices, default=Priority.NORMAL)
     task_type = models.CharField(max_length=20, choices=TaskType.choices, default=TaskType.TASK)
+    project_wbs_position = models.PositiveIntegerField(null=True, blank=True)
     due_at = models.DateTimeField(null=True, blank=True)
     # Planned duration is wall-clock working time; estimated effort remains separate.
     planned_start_date = models.DateField(null=True, blank=True)
@@ -470,10 +471,30 @@ class HomeMeeting(models.Model):
     starts_at = models.DateTimeField()
     ends_at = models.DateTimeField()
     notes = models.TextField(blank=True)
+    notes_rich = models.TextField(blank=True)
+    capture_teams_notes = models.BooleanField(default=False)
+    teams_notes_checked_at = models.DateTimeField(null=True, blank=True)
     summary = models.TextField(blank=True)
     mom_status = models.CharField(max_length=16, choices=MomStatus.choices, default=MomStatus.PREPARING)
     published_at = models.DateTimeField(null=True, blank=True)
     participants = models.JSONField(default=list, blank=True)
+    class Template(models.TextChoices):
+        BLANK = "BLANK", "Blank"
+        WEEKLY_REVIEW = "WEEKLY_REVIEW", "Weekly review"
+        STANDUP = "STANDUP", "Standup"
+        RETROSPECTIVE = "RETROSPECTIVE", "Retrospective"
+        ONE_ON_ONE = "ONE_ON_ONE", "1:1"
+        CLIENT_CALL = "CLIENT_CALL", "Client call"
+
+    class Sharing(models.TextChoices):
+        WORKSPACE = "WORKSPACE", "Workspace"
+        ATTENDEES = "ATTENDEES", "Attendees only"
+
+    time_zone = models.CharField(max_length=64, blank=True)
+    location_or_link = models.CharField(max_length=2048, blank=True)
+    template = models.CharField(max_length=20, choices=Template.choices, default=Template.BLANK)
+    sharing = models.CharField(max_length=10, choices=Sharing.choices, default=Sharing.WORKSPACE)
+    project = models.ForeignKey("project_planning.Project", null=True, blank=True, on_delete=models.SET_NULL, related_name="meetings")
     teams_event_id = models.CharField(max_length=512, null=True, blank=True)
     teams_join_url = models.URLField(max_length=2048, blank=True)
     teams_web_url = models.URLField(max_length=2048, blank=True)
@@ -489,10 +510,32 @@ class HomeMeeting(models.Model):
 
     class Meta:
         ordering = ("starts_at",)
+        indexes = [
+            models.Index(fields=("workspace", "starts_at"), name="home_meet_workspace_start_idx"),
+            models.Index(fields=("workspace", "mom_status"), name="home_meet_workspace_status_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(fields=("workspace", "owner", "teams_event_id"), condition=models.Q(teams_event_id__isnull=False), name="home_meeting_teams_event_once"),
             models.UniqueConstraint(fields=("workspace", "owner", "zoom_meeting_id"), condition=models.Q(zoom_meeting_id__isnull=False), name="home_meeting_zoom_event_once"),
             models.UniqueConstraint(fields=("workspace", "owner", "google_event_id"), condition=models.Q(google_event_id__isnull=False), name="home_meeting_google_event_once"),
+        ]
+
+
+class HomeMeetingAttendee(models.Model):
+    class Role(models.TextChoices):
+        REQUIRED = "REQUIRED", "Required"
+        OPTIONAL = "OPTIONAL", "Optional"
+
+    meeting = models.ForeignKey(HomeMeeting, on_delete=models.CASCADE, related_name="attendees")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    email = models.EmailField()
+    role = models.CharField(max_length=8, choices=Role.choices, default=Role.REQUIRED)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = [
+            models.UniqueConstraint(fields=("meeting", "user"), condition=models.Q(user__isnull=False), name="home_meet_attendee_user_once"),
+            models.UniqueConstraint(models.F("meeting"), models.functions.Lower("email"), name="home_meet_attendee_email_once"),
         ]
 
 
@@ -600,6 +643,8 @@ class HomeMeetingAgendaItem(models.Model):
     details = models.TextField(blank=True)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="meeting_agenda_items")
     planned_minutes = models.PositiveSmallIntegerField(null=True, blank=True)
+    capture_key = models.CharField(max_length=64, null=True, blank=True)
+    capture_timestamp = models.CharField(max_length=20, blank=True)
     state = models.CharField(max_length=12, choices=State.choices, default=State.OPEN)
     position = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -607,6 +652,7 @@ class HomeMeetingAgendaItem(models.Model):
 
     class Meta:
         ordering = ("position", "created_at")
+        constraints = [models.UniqueConstraint(fields=("meeting", "capture_key"), name="home_meeting_transcript_cue_once")]
 
 
 class HomeMeetingDecision(models.Model):
@@ -615,6 +661,8 @@ class HomeMeetingDecision(models.Model):
     agenda_item = models.ForeignKey(HomeMeetingAgendaItem, null=True, blank=True, on_delete=models.SET_NULL, related_name="decisions")
     text = models.TextField()
     rationale = models.TextField(blank=True)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="meeting_decisions_owned")
+    decided_on = models.DateField(null=True, blank=True)
     recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="meeting_decisions_recorded")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -662,3 +710,13 @@ class MemberTaskPriority(models.Model):
         ordering = ("position", "created_at")
         constraints = [models.UniqueConstraint(fields=("membership", "task"), name="member_task_priority_uniq")]
         indexes = [models.Index(fields=("membership", "position"), name="member_priority_order_idx")]
+
+
+class HomeTaskTeamShare(models.Model):
+    """A team can collaborate on exactly this task, not its list or project."""
+
+    task = models.ForeignKey("HomeTask", on_delete=models.CASCADE, related_name="team_shares")
+    team = models.ForeignKey("workspaces.Team", on_delete=models.CASCADE, related_name="shared_tasks")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("task", "team"), name="home_task_team_share_uniq")]

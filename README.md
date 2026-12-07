@@ -1,10 +1,10 @@
 # Workboard portal — phased project build
 
-ClickUp-inspired project portal built with Django REST Framework, PostgreSQL, React and TypeScript. Implemented foundations include authentication, personal workspaces, workspace invitations and membership controls, tenant-scoped Home data, a first Spaces hierarchy, and Home pages for Overview, Inbox, Replies, Assigned Comments, Posts, Meetings, My Tasks and People. The product roadmap and its current phase gaps are tracked in [`docs/roadmap_status.md`](docs/roadmap_status.md). Chat navigation is still a placeholder.
+ClickUp-inspired project portal built with Django REST Framework, PostgreSQL, React and TypeScript. Implemented foundations include authentication, personal workspaces, workspace invitations and membership controls, tenant-scoped Home data, a first Spaces hierarchy, and Home pages for Overview, Inbox, Replies, Assigned Comments, Posts, Meetings, My Tasks and People. The portal includes task and project planning, Teams, Chat, meetings, and role-aware workspaces.
 
 ## Project layout
 
-See [`docs/architecture.md`](docs/architecture.md) for module boundaries and folder responsibilities. Django schema history is app-owned under `backend/apps/<app>/migrations/`. PostgreSQL setup utilities live under `database/`.
+Django schema history is app-owned under `backend/apps/<app>/migrations/`. PostgreSQL setup utilities live under `database/`.
 
 ## Home module
 
@@ -16,7 +16,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries and fol
 - **Meetings:** create local events with start/end times, add notes and delete events.
 - **My Tasks:** List, Board and due-date Calendar views; create Tasks, Milestones, Form responses and Meeting notes; prioritize, date, assign workspace members, set estimates, tags, checklists and prerequisites, change status, configure workspace statuses, edit, complete, archive, add subtasks and comment.
 
-Tasks, statuses, posts, meetings and comments are scoped to the selected workspace; inbox items remain personal. Workspace membership and task prerequisite links are access-checked, and dependency and parent-task cycles are rejected. Workspace and membership lifecycle changes create audit events. Invitation delivery is currently a manually shared link; email delivery, backup/restore rehearsal, advanced hierarchy behavior, custom fields, external integrations, AI and Chat remain future work. This is a staged implementation inspired by the reference products, not a complete ClickUp or monday.com replacement.
+Tasks, statuses, posts, meetings and comments are scoped to the selected workspace; inbox items remain personal. Workspace membership and task prerequisite links are access-checked, and dependency and parent-task cycles are rejected. Workspace and membership lifecycle changes create audit events. Invitations can be sent by SMTP when the backend is configured with an approved sender and a reachable frontend URL. This is a staged implementation inspired by the reference products, not a complete ClickUp or monday.com replacement.
 
 ## Spaces hierarchy
 
@@ -28,12 +28,12 @@ The Teams module provides team directories, member management, workspace and tea
 
 Workspace AI agent profiles are separate records from login users and can be created, updated, paused, resumed, and retired through owner/admin-only APIs. Team agent roster membership and agent-to-agent reporting links are also available through owner/admin-only APIs. Agents are not yet task assignees or executable workers; typed task assignment, workload capacity, and runtime integration remain planned phases. Agent profile APIs: `GET/POST /api/v1/workspaces/{id}/agents/` and `GET/PATCH/DELETE /api/v1/workspaces/{id}/agents/{agent_id}/`; `DELETE` retires the record so it remains available for audit and history. Team agent roster APIs: `GET/POST/DELETE /api/v1/workspaces/{id}/teams/{team_id}/agents/` and `PATCH /api/v1/workspaces/{id}/teams/{team_id}/agents/{membership_id}/` for reporting managers.
 
-Workload uses task effort estimates, each assignee's persisted effort allocation percentage, completion percentage, planned dates, workspace working hours, holidays and time off. New multi-assignee tasks default to equal shares; explicit shares must add to 100%. Existing assignments are backfilled to equal shares by migration. Unestimated tasks appear as needing an estimate and do not contribute invented capacity values. The workload view also lists open team tasks with no assignee or schedule, and tasks scheduled outside the selected date window, so they do not look like missing data. Time-off dates are scoped to the selected team's roster; unscoped requests from regular workspace members return only their own dates. Timesheet supports billable status, entry tags, minimum tracked duration, archived task inclusion and weekend hiding. Manual and timer-based time logging save billable status and tags on each entry. Presence uses a best-effort heartbeat; Analytics stores one per-member sample per workspace-local hour and exposes a 30-day query window, pruning older samples during new check-in processing. It counts teammates seen during each hour rather than claiming time worked. StandUps store each member's daily yesterday/today/blocker note; they do not create calendar meetings. See [`docs/roadmap_status.md`](docs/roadmap_status.md) for the current delivered scope and limitations.
+Workload uses task effort estimates, each assignee's persisted effort allocation percentage, completion percentage, planned dates, workspace working hours, holidays and time off. New multi-assignee tasks default to equal shares; explicit shares must add to 100%. Existing assignments are backfilled to equal shares by migration. Unestimated tasks appear as needing an estimate and do not contribute invented capacity values. The workload view also lists open team tasks with no assignee or schedule, and tasks scheduled outside the selected date window, so they do not look like missing data. Time-off dates are scoped to the selected team's roster; unscoped requests from regular workspace members return only their own dates. Timesheet supports billable status, entry tags, minimum tracked duration, archived task inclusion and weekend hiding. Manual and timer-based time logging save billable status and tags on each entry. Presence uses a best-effort heartbeat; Analytics stores one per-member sample per workspace-local hour and exposes a 30-day query window, pruning older samples during new check-in processing. It counts teammates seen during each hour rather than claiming time worked. StandUps store each member's daily yesterday/today/blocker note; they do not create calendar meetings.
 
 ## Local setup
 
-1. Copy `.env.example` to `.env` and set your local PostgreSQL password and a long random `SECRET_KEY`. The root `.env` is git-ignored.
-2. Create a Python environment and install backend requirements:
+1. Create an ignored root .env file. Supply a long random SECRET_KEY and your PostgreSQL settings (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD). For local development set DEBUG=true and FRONTEND_URL=http://127.0.0.1:5173. Use runtime secrets or an ignored file; do not commit configuration values.
+2. Create a Python environment and install the backend dependencies:
 
    ```powershell
    python -m venv .venv
@@ -41,17 +41,17 @@ Workload uses task effort estimates, each assignee's persisted effort allocation
    python -m pip install -r requirements.txt
    ```
 
-3. Create the database and apply migrations:
+3. Create the local PostgreSQL database, migrate, and bootstrap the administrator:
 
    ```powershell
    python database/scripts/create_database.py
    python backend/manage.py migrate
-   python backend/manage.py seed_auth_user
+   python backend/manage.py seed_workboard --email admin@example.com
    ```
 
-   The seed command creates `admin@local.test` by default. Set `SEED_ADMIN_PASSWORD` in `.env` to choose a local password; if left blank, the command generates and prints a one-time password.
+   The seed command prompts privately on first creation, provisions the admin's workspace, and ensures Management, Business Analyst, and Developer presets are available. Reruns preserve an existing administrator's credentials and memberships. For automation, inject WORKBOARD_SEED_ADMIN_EMAIL and WORKBOARD_SEED_ADMIN_PASSWORD from a secret store and run seed_workboard --no-input. Never put the password in a command-line argument.
 
-4. Start the API and frontend in separate terminals:
+4. Run the backend and frontend in separate terminals:
 
    ```powershell
    python backend/manage.py runserver 127.0.0.1:8000
@@ -59,12 +59,16 @@ Workload uses task effort estimates, each assignee's persisted effort allocation
 
    ```powershell
    cd frontend
-   Copy-Item .env.example .env.local
-   npm install
+   $env:VITE_API_BASE_URL = 'http://127.0.0.1:8000/api/v1'
+   npm ci
    npm run dev
    ```
 
-   Open `http://127.0.0.1:5173`. Vite proxies no API traffic; the explicit `VITE_API_BASE_URL` setting and Django CORS allowlist connect it to the local API.
+   Open http://127.0.0.1:5173. Allow that origin in Django CORS and CSRF configuration.
+
+## Workspace role presets
+
+Assign presets under **Settings → People & access → Roles & permissions**. Management administers its workspace, Business Analyst works across granted scopes, and Developer has read-only access to its teams and specifically shared work. Use **Collaborating teams** on a task to share only that task. Private List and Project access still applies. Developer assignment is opt-in via ENABLE_DEVELOPER_WORKSPACE_ROLE=true after validating the deployment. No preset grants portal-wide admin access.
 
 ## Auth API
 
@@ -142,6 +146,6 @@ npm run typecheck
 npm run build
 ```
 
-## Docker Compose (local development)
+## Local deployment files
 
-See [Run Workboard with Docker Compose](docs/docker-local.md) for a separate local stack with Django, PostgreSQL, Redis, and React.
+Environment files, Docker Compose files, and the internal docs directory are intentionally kept out of Git.

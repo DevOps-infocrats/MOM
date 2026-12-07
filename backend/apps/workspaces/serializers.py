@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -12,11 +13,21 @@ from .models import AuditEvent, Team, TeamAgentMembership, TeamBookmark, TeamMem
 
 class WorkspaceRoleSerializer(serializers.ModelSerializer):
     parent_name = serializers.CharField(source="parent.name", read_only=True, allow_null=True)
+    assignable = serializers.SerializerMethodField()
+
+    def get_assignable(self, obj):
+        return obj.preset != WorkspaceRole.Preset.DEVELOPER or settings.ENABLE_DEVELOPER_WORKSPACE_ROLE
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        if obj.preset == WorkspaceRole.Preset.DEVELOPER:
+            data["description"] = "Read-only access to assigned teams, directly related work, and tasks shared with those teams."
+        return data
 
     class Meta:
         model = WorkspaceRole
-        fields = ("id", "workspace", "name", "description", "parent", "parent_name", "permissions", "created_at", "updated_at")
-        read_only_fields = ("id", "workspace", "parent_name", "created_at", "updated_at")
+        fields = ("id", "workspace", "name", "description", "parent", "parent_name", "permissions", "preset", "assignable", "created_at", "updated_at")
+        read_only_fields = ("id", "workspace", "parent_name", "preset", "assignable", "created_at", "updated_at")
 
     def validate_name(self, value):
         value = value.strip()
@@ -28,6 +39,8 @@ class WorkspaceRoleSerializer(serializers.ModelSerializer):
         workspace = self.context.get("workspace")
         if value and value.workspace_id != workspace.id:
             raise serializers.ValidationError("Choose a parent role from this workspace.")
+        if value and value.preset:
+            raise serializers.ValidationError("Built-in presets cannot be inherited by custom roles.")
         if self.instance and value:
             cursor, seen = value, set()
             while cursor and cursor.pk not in seen:
@@ -187,7 +200,18 @@ class TeamSerializer(serializers.ModelSerializer):
         fields = ("id", "workspace", "parent_id", "parent_name", "child_team_count", "name", "description", "member_count", "is_member", "created_by", "created_at", "updated_at")
         read_only_fields = ("id", "workspace", "member_count", "created_by", "created_at", "updated_at")
 
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        visible = self.context.get("visible_team_ids")
+        if visible is not None and obj.parent_team_id not in visible:
+            data["parent_id"] = None
+            data["parent_name"] = None
+        return data
+
     def get_child_team_count(self, obj):
+        visible = self.context.get("visible_team_ids")
+        if visible is not None:
+            return obj.child_teams.filter(pk__in=visible).count()
         prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("child_teams")
         return len(prefetched) if prefetched is not None else obj.child_teams.count()
 
@@ -350,7 +374,7 @@ class WorkspaceSavedTaskViewSerializer(serializers.ModelSerializer):
         if not isinstance(value, dict) or set(value) - allowed:
             raise serializers.ValidationError("Saved view configuration contains unsupported fields.")
         choices = {
-            "view": {"LIST", "BOARD", "CALENDAR", "TABLE"},
+            "view": {"LIST", "BOARD", "CALENDAR", "TABLE", "GANTT"},
             "sort": {"UPDATED", "DUE", "PRIORITY", "TITLE"},
             "filter": {"all", "assigned", "today", "personal"},
         }
@@ -367,20 +391,36 @@ class WorkspaceSavedTaskViewSerializer(serializers.ModelSerializer):
 
 class WorkspaceSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
+    work_role = serializers.SerializerMethodField()
+    effective_permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
-        fields = ("id", "name", "slug", "role", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
+        fields = ("id", "name", "slug", "role", "work_role", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
         read_only_fields = ("id", "slug", "role", "priority_colors", "created_at", "updated_at")
 
-    def get_role(self, obj):
-        request = self.context.get("request")
-        if not request:
-            return None
+    def _active_member(self, obj):
         memberships = getattr(obj, "request_memberships", None)
-        if memberships is not None:
-            return memberships[0].role if memberships else None
-        return obj.memberships.filter(user=request.user, state=WorkspaceMembership.State.ACTIVE).values_list("role", flat=True).first()
+        if memberships is None:
+            request = self.context.get("request")
+            if not request or not request.user.is_authenticated:
+                return None
+            memberships = list(obj.memberships.select_related("custom_role__parent").filter(
+                user=request.user, state=WorkspaceMembership.State.ACTIVE))
+            obj.request_memberships = memberships
+        return memberships[0] if memberships else None
+
+    def get_role(self, obj):
+        member = self._active_member(obj)
+        return member.role if member else None
+
+    def get_work_role(self, obj):
+        member = self._active_member(obj)
+        return member.work_role if member else None
+
+    def get_effective_permissions(self, obj):
+        member = self._active_member(obj)
+        return {key: member.has_permission(key) for key in WORKSPACE_PERMISSION_KEYS} if member else {}
 
     def validate_name(self, value):
         value = value.strip()
@@ -443,5 +483,5 @@ class AuditEventSerializer(serializers.ModelSerializer):
 class WorkspaceInvitationSerializer(serializers.ModelSerializer):
     class Meta:
         model = WorkspaceInvitation
-        fields = ("id", "email", "role", "created_at", "expires_at", "accepted_at", "revoked_at")
+        fields = ("id", "email", "role", "created_at", "expires_at", "accepted_at", "revoked_at", "onboarding", "team_name", "delivery_state", "last_delivery_attempt_at")
         read_only_fields = fields

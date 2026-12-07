@@ -22,6 +22,10 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return base
 
 
+class UserDisplayNameSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=180, allow_blank=False)
+
+
 class LoginSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
         data = super().validate(attrs)

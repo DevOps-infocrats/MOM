@@ -22,6 +22,7 @@ from .serializers import (
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     RegisterSerializer,
+    UserDisplayNameSerializer,
     UserProfileSerializer,
 )
 from .services.member_setup import generate_temporary_password, send_member_setup_email
@@ -51,9 +52,18 @@ class RegisterView(generics.CreateAPIView):
 
 class MeView(generics.RetrieveAPIView):
     serializer_class = UserProfileSerializer
+    permission_classes = (permissions.IsAuthenticated,)
 
     def get_object(self):
         return self.request.user
+
+    def patch(self, request):
+        name = UserDisplayNameSerializer(data=request.data)
+        name.is_valid(raise_exception=True)
+        user = self.get_object()
+        user.full_name = name.validated_data["full_name"]
+        user.save(update_fields=("full_name", "updated_at"))
+        return Response(self.get_serializer(user).data)
 
 
 class LogoutView(APIView):

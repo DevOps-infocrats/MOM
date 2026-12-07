@@ -20,6 +20,8 @@ from .serializers import FolderSerializer, ListGroupSerializer, SpaceSerializer,
 def scoped_access(viewset, request, obj, target):
     space = viewset.space_for(obj)
     require_project_access_manage(request, space)
+    if request.method != "GET" and not can_access_scope(request, obj, write=True):
+        raise PermissionDenied("Manage this scope in its Project Planner.")
     lookup = {target: obj}
     grants = ScopeAccessGrant.objects.filter(**lookup)
     if request.method == "GET":
@@ -156,6 +158,10 @@ class HierarchyViewSet(viewsets.ModelViewSet):
                 destination = serializer.validated_data["list"].space
             if destination:
                 require_space_edit(self.request, destination)
+        for key in ("parent", "folder", "list"):
+            destination_scope = serializer.validated_data.get(key)
+            if destination_scope is not None and not can_access_scope(self.request, destination_scope, write=True):
+                raise PermissionDenied("You cannot move this item into that hierarchy scope.")
         obj = serializer.save()
         if self.entity in ("folder", "list") and obj.visibility == "PRIVATE":
             ScopeAccessGrant.objects.get_or_create(folder=obj if self.entity == "folder" else None,
@@ -164,6 +170,8 @@ class HierarchyViewSet(viewsets.ModelViewSet):
         record_audit(self.request, active_workspace_for(self.request), f"hierarchy.{self.entity}.updated", self.entity, obj.id, {"fields": sorted(serializer.validated_data)})
 
     def perform_destroy(self, instance):
+        if self.entity == "space" and instance.projects.exists():
+            raise serializers.ValidationError({"detail": "Archive projects from Project Planner before managing the Space lifecycle; Spaces containing projects cannot be archived here in the pilot."})
         require_space_edit(self.request, self.space_for(instance))
         if self.entity in ("folder", "list", "group") and not can_access_scope(self.request, self.access_scope_for(instance), write=True):
             raise PermissionDenied("You cannot edit this hierarchy scope.")
@@ -174,6 +182,10 @@ class HierarchyViewSet(viewsets.ModelViewSet):
     def restore(self, request, pk=None):
         obj = self.get_object()
         require_space_edit(request, self.space_for(obj))
+        if self.entity != "space" and not can_access_scope(request, self.access_scope_for(obj), write=True):
+            raise PermissionDenied("Restore project work in Project Planner.")
+        if self.entity == "space" and obj.projects.exists():
+            raise PermissionDenied("Restore Spaces with project roots through the project lifecycle workflow.")
         restore_tree(obj)
         record_audit(request, active_workspace_for(request), f"hierarchy.{self.entity}.restored", self.entity, obj.id)
         return Response(self.get_serializer(obj).data)
@@ -252,6 +264,8 @@ class SpaceViewSet(HierarchyViewSet):
     def statuses(self, request, pk=None):
         space = self.get_object()
         if request.method == "PUT":
+            if space.projects.exists():
+                raise PermissionDenied("Changing inherited Space statuses is disabled while this Space contains pilot projects.")
             inheriting = list(WorkList.objects.filter(space=space).exclude(status_options__isnull=False).distinct())
             return configure_statuses(request, {"space": space}, inheriting)
         rows = list(StatusOption.objects.filter(space=space).values("code", "name", "category", "color", "position"))
@@ -287,6 +301,8 @@ class WorkListViewSet(HierarchyViewSet):
     def statuses(self, request, pk=None):
         work_list = self.get_object()
         if request.method == "PUT":
+            if not can_access_scope(request, work_list, write=True):
+                raise PermissionDenied("You cannot edit this List workflow.")
             return configure_statuses(request, {"list": work_list}, [work_list], inherit=True)
         return Response({"inherited": not StatusOption.objects.filter(list=work_list).exists(), "statuses": effective_statuses(work_list)})
 

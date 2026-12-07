@@ -1,4 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +14,7 @@ vi.mock('../home/homeService', () => ({
 vi.mock('./workspaceService', () => ({
   workspaceApi: {
     members: vi.fn(), agents: vi.fn(), roles: vi.fn(), updateRole: vi.fn(), updateMember: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
-    teamBookmarks: vi.fn(), teamActivity: vi.fn(),
+    teamBookmarks: vi.fn(), teamActivity: vi.fn(), invitations: vi.fn(),
     presence: vi.fn(), memberTaskPriorities: vi.fn(), memberActivity: vi.fn(), timeOff: vi.fn(),
   },
 }))
@@ -40,7 +41,7 @@ const task = (id: string, title: string, teamId: string) => ({
 
 function renderTeams({ actingWorkspace = workspace, ...props }: { onCreateTask?: (teamId: string) => void; actingWorkspace?: Workspace } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><TeamsPage workspace={actingWorkspace} currentUserId="user-1" {...props} /></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><MemoryRouter><TeamsPage workspace={actingWorkspace} currentUserId="user-1" {...props} /></MemoryRouter></QueryClientProvider>)
 }
 
 describe('Teams page scope', () => {
@@ -55,6 +56,7 @@ describe('Teams page scope', () => {
     vi.mocked(workspaceApi.heartbeat).mockResolvedValue({ last_seen_at: '2026-11-29T00:00:00Z' })
     vi.mocked(workspaceApi.teamBookmarks).mockResolvedValue([])
     vi.mocked(workspaceApi.teamActivity).mockResolvedValue([])
+    vi.mocked(workspaceApi.invitations).mockResolvedValue([])
     vi.mocked(workspaceApi.presence).mockResolvedValue({ observed_at: '2026-11-29T00:00:00Z', online_window_seconds: 300, members: [] })
     vi.mocked(workspaceApi.memberTaskPriorities).mockResolvedValue([])
     vi.mocked(workspaceApi.memberActivity).mockResolvedValue([])
@@ -64,6 +66,24 @@ describe('Teams page scope', () => {
       task('task-2', 'Workspace task', 'team-2'),
     ])
     vi.mocked(homeApi.comments).mockResolvedValue([])
+  })
+
+  it('shows scoped invitation delivery and acceptance on the team overview', async () => {
+    const base = { id: 'i1', email: 'pending@example.test', role: 'MEMBER' as const, created_at: '',
+      expires_at: '2099-01-01T00:00:00Z', accepted_at: null, revoked_at: null, delivery_state: 'URL_REQUIRED' as const }
+    vi.mocked(workspaceApi.invitations).mockResolvedValue([
+      base,
+      { ...base, id: 'i2', email: 'joined@example.test', accepted_at: '2026-12-07T00:00:00Z', delivery_state: 'SENT' },
+    ])
+    const user = userEvent.setup()
+    renderTeams()
+    await user.click(await screen.findByRole('button', { name: 'Open Design Team' }))
+    const panel = within(await screen.findByRole('region', { name: 'Team invitations' }))
+    expect(await panel.findByText('Pending acceptance')).toBeInTheDocument()
+    expect(panel.getByText('Accepted')).toBeInTheDocument()
+    expect(panel.getByText('Not sent: invite URL blocked')).toBeInTheDocument()
+    expect(panel.getByText('Sent to mail server')).toBeInTheDocument()
+    expect(workspaceApi.invitations).toHaveBeenCalledWith(workspace.id, team.id)
   })
 
   it('uses workspace-wide task counts in All People after visiting a team', async () => {
@@ -96,10 +116,39 @@ describe('Teams page scope', () => {
     const user = userEvent.setup()
     renderTeams()
     const platformCard = await waitFor(() => screen.getAllByRole('button', { name: /Platform/ }).find(button => button.classList.contains('teams-team-card'))!)
-    expect(platformCard.closest('.teams-hierarchy-children')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Subteams of Design Team' })).getByRole('button', { name: 'Open Platform' })).toBe(platformCard)
     await user.click(screen.getByRole('button', { name: 'Add subteam to Design Team' }))
     expect(screen.getByRole('dialog', { name: 'Create a team' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Parent team' })).toHaveValue(team.id)
+  }, 15000)
+
+  it('finds a child even when its parent was collapsed and keeps context only in hierarchy view', async () => {
+    vi.mocked(workspaceApi.teams).mockResolvedValue([
+      { ...team, child_team_count: 1 },
+      { ...team, id: 'child-search', name: 'Platform', parent_id: team.id, parent_name: team.name, is_member: false },
+    ])
+    const user = userEvent.setup()
+    renderTeams()
+    await user.click(await screen.findByRole('button', { name: 'Collapse Design Team' }))
+    expect(screen.queryByRole('button', { name: 'Open Platform' })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('searchbox', { name: 'Search teams' }), 'Platform')
+    expect(screen.getByRole('button', { name: 'Open Design Team' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open Platform' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'List layout' }))
+    expect(screen.queryByRole('button', { name: 'Open Design Team' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Teams list' })).getByText('Under Design Team')).toBeInTheDocument()
+  }, 15000)
+
+  it('loads a member preview only when requested and opens a team roster from there', async () => {
+    const user = userEvent.setup()
+    renderTeams()
+    const preview = await screen.findByRole('button', { name: 'Show members of Design Team' })
+    expect(workspaceApi.teamMembers).not.toHaveBeenCalled()
+    await user.click(preview)
+    expect(await screen.findByText('Team Member')).toBeInTheDocument()
+    expect(workspaceApi.teamMembers).toHaveBeenCalledWith(workspace.id, team.id)
+    await user.click(screen.getByRole('button', { name: 'Open roster' }))
+    expect(await screen.findByRole('region', { name: 'Team roster' })).toBeInTheDocument()
   }, 15000)
 
   it('closes the member inspector with Escape or its backdrop', async () => {
@@ -128,6 +177,8 @@ describe('Teams page scope', () => {
     await user.click(screen.getByRole('button', { name: /All People/ }))
     await user.click(await screen.findByRole('button', { name: /Team Member/ }))
     await user.selectOptions(screen.getByRole('combobox', { name: 'Workspace reporting manager' }), manager.user_id)
+    expect(workspaceApi.updateMember).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save reporting line' }))
     expect(workspaceApi.updateMember).toHaveBeenCalledWith(workspace.id, member.id, { manager_id: manager.user_id, manager_agent_id: null })
     expect(workspaceApi.updateTeamMember).not.toHaveBeenCalled()
   })

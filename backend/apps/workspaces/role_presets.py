@@ -1,0 +1,21 @@
+"""Default operational roles. No account is automatically assigned a preset."""
+from .models import WORKSPACE_PERMISSION_KEYS, WorkspaceRole
+
+
+def ensure_preset_roles(workspace_id, *, using):
+    roles = WorkspaceRole.objects.using(using).filter(workspace_id=workspace_id)
+    definitions = (
+        ("MANAGEMENT", "Management", "Manage workspace operations, teams, people and projects. Does not grant portal admin access.", WORKSPACE_PERMISSION_KEYS),
+        ("BUSINESS_ANALYST", "Business Analyst", "Work across assigned workspaces. Private project grants and workspace administration stay separate.", ("comment_tasks", "view_analytics")),
+        ("DEVELOPER", "Developer", "Own-team and explicitly shared tasks. Assignment is disabled until all access checks are ready.", ("comment_tasks",)),
+    )
+    for code, base_name, description, abilities in definitions:
+        if roles.filter(preset=code).exists():
+            continue
+        name, counter = base_name, 1
+        while roles.filter(name__iexact=name).exists():
+            count_suffix = f" {counter}" if counter > 1 else ""
+            name = f"{base_name} (preset{count_suffix})"
+            counter += 1
+        roles.create(workspace_id=workspace_id, preset=code, name=name, description=description,
+                     permissions={key: key in abilities for key in WORKSPACE_PERMISSION_KEYS})

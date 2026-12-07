@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, ChevronDown, Circle, Copy, Link2, ListChecks, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, ChevronDown, Circle, Copy, Link2, ListChecks, Maximize2, Minimize2, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { homeApi, type Task, type TaskStatus, type TaskStatusOption, type TaskCheckpoint, type TaskWorkItem, type TaskTimeEntry, type TaskProgressUpdate, type TaskReviewCycle, type TaskCustomField, type TaskDependencyEdge, type TaskDeploymentAttempt, type TaskScheduleRevision, type TaskAssignmentSnapshot } from '../../home/homeService'
 import { TaskStatusPicker } from './TaskStatusPicker'
+import { visibleTaskProgress } from '../../home/taskProgress'
 import { taskStatusColor } from '../../home/taskStatusColors'
 import { workspaceApi, type WorkspaceMember, type WorkspaceTeam } from '../../workspaces/workspaceService'
 import TaskConversationPanel from '../../chat/TaskConversationPanel'
 import './TaskDetailsWorkspace.css'
+import TaskCollaboratingTeams from './TaskCollaboratingTeams'
 
 type Props = {
   task: Task
@@ -17,7 +19,11 @@ type Props = {
   members: WorkspaceMember[]
   candidates: Task[]
   statuses: TaskStatus[]
+  docked?: boolean
+  popup?: boolean
+  dark?: boolean
   workdayMinutes: number
+  canManageCollaboration?: boolean
   onClose: () => void
   onSaved: (task: Task) => void
   onOpenTask: (task: Task) => void
@@ -150,9 +156,43 @@ function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask
   </div>
 }
 
-export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, onClose, onSaved, onOpenTask, onRefresh }: Props) {
+export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, dark = false, canManageCollaboration = false, onClose, onSaved, onOpenTask, onRefresh }: Props) {
   const [draft, setDraft] = useState(task)
+  const [expanded, setExpanded] = useState(false)
+  const panelRef = useRef<HTMLElement | null>(null)
+  const Panel = popup ? 'dialog' : 'div'
+  useLayoutEffect(() => {
+    if (!docked && !popup) return
+    const trigger = document.activeElement
+    const panel = panelRef.current
+    const dialog = popup && panel instanceof HTMLDialogElement ? panel : null
+    const overflow = document.body.style.overflow
+    if (dialog) {
+      dialog.showModal()
+      document.body.style.overflow = 'hidden'
+    }
+    panel?.querySelector<HTMLButtonElement>('button[aria-label="Close task details"]')?.focus({preventScroll:true})
+    return () => {
+      if (dialog) {
+        dialog.close()
+        document.body.style.overflow = overflow
+      }
+      if(trigger instanceof HTMLElement && trigger.isConnected)trigger.focus({preventScroll:true})
+    }
+  }, [docked, popup])
+  const panelClass = 'task-workspace-backdrop'+(popup?' task-workspace-popup':'')+(docked&&!expanded?' task-workspace-docked':'')+(dark?' is-dark':'')
+  const resizeControl = docked&&<button type="button" className="task-icon-button task-panel-expand"
+    aria-label={expanded?'Dock task details':'Expand task details'} onClick={()=>setExpanded(value=>!value)}>
+    {expanded?<Minimize2 size={16} aria-hidden="true"/>:<Maximize2 size={16} aria-hidden="true"/>}
+  </button>
   const [isEditing, setIsEditing] = useState(false)
+  const formerEditing = useRef(isEditing)
+  useLayoutEffect(()=>{
+    if(popup && formerEditing.current!==isEditing){
+      panelRef.current?.querySelector<HTMLElement>(isEditing ? 'input[aria-label="Task title"]' : 'button[aria-label="Close task details"]')?.focus({preventScroll:true})
+    }
+    formerEditing.current=isEditing
+  },[isEditing,popup])
   const [checklistText, setChecklistText] = useState('')
   const [subtaskTitle, setSubtaskTitle] = useState('')
   const [checkpointTitle, setCheckpointTitle] = useState('')
@@ -190,6 +230,13 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   const [progressNote, setProgressNote] = useState('')
   const [reviewNote, setReviewNote] = useState('')
   const queryClient = useQueryClient()
+  const taskWorkspaceId = task.workspace_id || workspaceId
+  const activityKey = ['home-task-activity', taskWorkspaceId, task.id] as const
+  const activity = useQuery({
+    queryKey: activityKey,
+    queryFn: () => homeApi.taskActivity(task.id, taskWorkspaceId),
+    enabled: Boolean(taskWorkspaceId),
+  })
 
   useEffect(() => { setIsEditing(false) }, [task.id])
   useEffect(() => {
@@ -210,10 +257,11 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       : current)
   }, [draft.assignee_ids])
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    if(popup)return
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) onClose() }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [onClose])
+  }, [onClose,popup])
   const checkpoints = useQuery({ queryKey: ['home-task-checkpoints', task.id], queryFn: () => homeApi.checkpoints(task.id) })
   const workItems = useQuery({ queryKey: ['home-task-work-items', task.id], queryFn: () => homeApi.workItems(task.id) })
   const timeEntries = useQuery({ queryKey: ['home-task-time-entries', task.id], queryFn: () => homeApi.timeEntries(task.id) })
@@ -372,14 +420,18 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     onError: () => toast.error('Could not add the subtask.'),
   })
   const changeTaskStatus = useMutation({
-    mutationFn: ({target,status}:{target:Task;status:string}) => homeApi.updateTaskStatus(target.id,status),
+    mutationFn: ({target,status}:{target:Task;status:string}) => homeApi.updateTaskStatus(target.id,status,target.workspace_id||workspaceId),
     onSuccess: async (updated,{target}) => {
       setDraft(current=>target.id===current.id
-        ? {...current,status:updated.status,completed_at:updated.completed_at,is_blocked:updated.is_blocked,readiness_state:updated.readiness_state,ready_at:updated.ready_at,forecast_start_at:updated.forecast_start_at,forecast_end_at:updated.forecast_end_at}
+        ? {...current,status:updated.status,completed_at:updated.completed_at,progress_percent:updated.progress_percent??current.progress_percent,available_statuses:updated.available_statuses??current.available_statuses,is_blocked:updated.is_blocked,readiness_state:updated.readiness_state,ready_at:updated.ready_at,forecast_start_at:updated.forecast_start_at,forecast_end_at:updated.forecast_end_at}
         : {...current,subtasks:replaceTaskTree(current.subtasks||[],updated)})
-      await queryClient.invalidateQueries({queryKey:['home-tasks']})
-      await queryClient.invalidateQueries({queryKey:['home-task-schedule-revisions',target.id]})
-      onRefresh()
+      if(target.id===task.id)onSaved(updated)
+      else onRefresh()
+      await Promise.all([
+        queryClient.invalidateQueries({queryKey:['home-tasks']}),
+        queryClient.invalidateQueries({queryKey:['home-task-schedule-revisions',target.id]}),
+        queryClient.invalidateQueries({queryKey:['home-task-activity',target.workspace_id||taskWorkspaceId,target.id]})
+      ])
       toast.success(`${target.title} status updated`)
     },
     onError: (error,{target}) => {
@@ -480,11 +532,31 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
 
   const addNestedSubtask = (parentId: string, title: string) => addSubtask.mutateAsync({ parentId, title })
 
-  if (!isEditing) return <div className="task-workspace-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  const displayProgress = visibleTaskProgress(draft)
+  const panelAttrs = {
+    className:panelClass,
+    'aria-label':popup ? (isEditing ? 'Edit task: ' : 'Task preview: ') + task.title : undefined,
+    onCancel:(event: React.SyntheticEvent<HTMLElement>)=>{
+      if(!popup)return
+      event.preventDefault()
+      if(blockedStatusNotice)setBlockedStatusNotice(null)
+      else onClose()
+    },
+    onKeyDown:(event: React.KeyboardEvent<HTMLElement>)=>{
+      if(popup&&event.key==='Escape'&&(event.target as HTMLElement).closest('.task-status-picker')?.querySelector('[aria-expanded="true"]'))event.preventDefault()
+    },
+    onMouseDown:(event: React.MouseEvent<HTMLElement>)=>{
+      if(event.target!==event.currentTarget)return
+      if(!popup){onClose();return}
+      const bounds=event.currentTarget.getBoundingClientRect()
+      if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)onClose()
+    },
+  }
+  if (!isEditing) return <Panel ref={(element:HTMLElement|null)=>{panelRef.current=element}} {...panelAttrs}>
     <section className="task-workspace task-workspace-read" aria-label={`Task details: ${task.title}`}>
       <header className="task-workspace-header">
         <div className="task-workspace-crumbs"><button className="task-icon-button" aria-label="Back to task list" onClick={onClose}><ArrowLeft size={18}/></button><span>{draft.work_list || selectedTeam?.name || 'Workspace'}</span><span className="task-crumb-separator">/</span><strong>{draft.title}</strong><button className="task-copy-id" onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button></div>
-        <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(true)}>Edit</button><button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
+        <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(true)}>Edit</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
       </header>
       <div className="task-read-body">
         <main className="task-read-main">
@@ -494,6 +566,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           {(draft.checklist || []).length > 0 && <section className="task-read-section"><header><h2>Subtasks checklist</h2><span>{(draft.checklist || []).filter(item => item.done).length} of {(draft.checklist || []).length} complete ({Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%)</span></header><div className="task-read-progress"><i style={{ width: `${Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%` }}/></div><div className="task-read-checklist">{(draft.checklist || []).map((item, index) => <label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} readOnly/><span className={item.done ? 'is-done' : ''}>{item.text}</span></label>)}</div></section>}
           {(draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT') && <div className={`task-dependency-warning ${draft.readiness_state==='WAITING_DEPENDENCY'?'is-blocked':''}`} role="status"><div className="task-dependency-warning-copy"><strong>{draft.readiness_state === 'WAITING_BUFFER' ? `Waiting for dependency buffer${draft.ready_at ? ` until ${formatDate(draft.ready_at)}` : ''}.` : draft.readiness_state === 'CONFLICT' ? 'Schedule conflict: review this task’s dependencies.' : 'Blocked until its dependencies are complete.'}</strong><span>{draft.readiness_state==='WAITING_DEPENDENCY'?'Open a predecessor to review or update its status, or edit the dependency links.':'Review the linked tasks before continuing.'}</span></div>{linkedDependencies.length>0&&<div className="task-dependency-quick-list" aria-label="Linked dependency tasks">{linkedDependencies.map(dependency=><div className="task-dependency-quick-row" key={dependency.id}><span><b>{dependency.title}</b><small>{taskStatusLabel(dependency.status)}{dependency.is_blocked?' · blocked':''}</small></span><button type="button" onClick={()=>onOpenTask(dependency)}>Open / update</button></div>)}</div>}<button type="button" className="task-dependency-manage" onClick={()=>setIsEditing(true)}>Manage dependencies</button></div>}
           <section className="task-read-section"><header><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span></header>{(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}<TaskSubtaskAddForm parentTitle={draft.title} onAdd={title => addNestedSubtask(task.id, title)}/></section>
+          <section className="task-read-section task-activity" aria-label="Task activity"><header><h2>Task activity</h2></header>{activity.isLoading?<p role="status">Loading activity…</p>:activity.isError?<p role="alert">Could not load task activity. <button type="button" onClick={()=>void activity.refetch()}>Retry</button></p>:activity.data?.length?<ol>{activity.data.map(event=><li key={event.id}><div><strong>{event.label}</strong>{event.details&&<span>{event.details}</span>}</div><small>{event.actor_name} · <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time></small></li>)}</ol>:<p>No activity has been recorded yet.</p>}</section>
           <section className="task-read-section task-read-comments"><TaskConversationPanel workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></section>
         </main>
         <aside className="task-read-sidebar">
@@ -505,8 +578,9 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           <ReadProperty label="Target date" value={draft.due_at ? formatTargetDate(draft.due_at) : 'No target date'}/>
           {draft.completed_at&&<ReadProperty label="Completed" value={formatDate(draft.completed_at)}/>}
           <ReadProperty label="Team" value={selectedTeam?.name || 'No team'}/>
+          {canManageCollaboration&&<TaskCollaboratingTeams key={workspaceId+':'+task.id} taskId={task.id} workspaceId={workspaceId} ownTeamId={task.team_id} teams={teams}/>}
           <ReadProperty label="Reviewers" value={selectedReviewers.map(member => member.full_name || member.email).join(', ') || 'None'}/>
-          <div className="task-read-property"><span>Work progress</span><b>{draft.progress_percent ?? 0}%</b><div className="task-read-progress"><i style={{ width: `${draft.progress_percent ?? 0}%` }}/></div></div>
+          <div className="task-read-property"><span>Work progress</span><b>{displayProgress}%</b><div className="task-read-progress" role="progressbar" aria-label="Work progress" aria-valuenow={displayProgress}><i style={{ width: `${displayProgress}%` }}/></div></div>
           <ReadProperty label="Time estimate" value={draft.time_estimate_minutes ? formatDuration(draft.time_estimate_minutes, workdayMinutes) : 'Not estimated'}/>
           {!!draft.tags?.length && <div className="task-read-property"><span>Tags</span><div className="task-read-tags">{draft.tags.map(tag => <span key={tag}>{tag}</span>)}</div></div>}
           <div className="task-read-time"><header><h3>Time tracking</h3><span>{taskTimer.data?.task_id === task.id ? 'Timer running' : 'Ready'}</span></header>{taskTimer.data?.task_id === task.id ? <div className="task-read-time-actions"><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m` })()}</b><button className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop timer</button></div> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><button className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start timer</button></>}
@@ -517,9 +591,9 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       </div>
     </section>
     {blockedStatusNotice&&<BlockedStatusDialog notice={blockedStatusNotice} candidates={candidates} statuses={statuses} onClose={()=>setBlockedStatusNotice(null)} onOpenTask={onOpenTask} onUpdateStatus={(target,status)=>changeTaskStatus.mutateAsync({target,status})} onReturnToTaskList={()=>{onRefresh();setBlockedStatusNotice(null);onClose()}}/>}
-  </div>
+  </Panel>
 
-  return <div className="task-workspace-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  return <Panel ref={(element:HTMLElement|null)=>{panelRef.current=element}} {...panelAttrs}>
     <section className="task-workspace" aria-label={`Task details: ${task.title}`}>
       <header className="task-workspace-header">
         <div className="task-workspace-crumbs">
@@ -527,7 +601,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           <span>{draft.work_list ? 'Workspace task' : 'Personal List'}</span><span className="task-crumb-separator">/</span><strong>{draft.work_list ? 'Task' : 'Personal work'}</strong>
           <button className="task-copy-id" onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button>
         </div>
-        <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(false)}><ArrowLeft size={15}/> Back to details</button><button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
+        <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(false)}><ArrowLeft size={15}/> Back to details</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
       </header>
 
       <div className="task-workspace-body">
@@ -547,7 +621,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
             <label className="task-property"><span><Tag size={16}/> Tags</span><input aria-label="Task tags" value={(draft.tags || []).join(', ')} placeholder="Add tags" onChange={event => update('tags', event.target.value.split(',').map(tag => tag.trim()).filter(Boolean))}/></label>
             <label className="task-property"><span><ListChecks size={16}/> Time estimate</span><TimeAmountInput label="Task estimate" value={draft.time_estimate_minutes??null} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('time_estimate_minutes',value)}/></label>
             <div className="task-property"><span><ListChecks size={16}/> Track time</span><span className="task-timer-control">{taskTimer.data?.task_id === task.id ? <><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m ${total % 60}s` })()}</b><button type="button" className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop</button></> : taskTimer.data ? <small>Timer running on another task</small> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><input aria-label="Timer tags, comma separated" placeholder="Tags" value={timerTags} onChange={event=>setTimerTags(event.target.value)}/><label className="task-time-billable"><input type="checkbox" checked={timerBillable} onChange={event=>setTimerBillable(event.target.checked)}/> Billable</label><button type="button" className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start</button></>}</span></div>
-            <div className="task-property"><span><Circle size={16}/> Work progress</span><span className="task-progress-value"><b>{draft.progress_percent ?? 0}%</b><span className="task-progress-track"><i style={{ width: `${draft.progress_percent ?? 0}%` }}/></span></span></div>
+            <div className="task-property"><span><Circle size={16}/> Work progress</span><span className="task-progress-value"><b>{displayProgress}%</b><span className="task-progress-track"><i style={{ width: `${displayProgress}%` }}/></span></span></div>
           </div>
           {selectedTeam&&(teamMembers.isLoading?<p className="task-team-membership-note">Loading {selectedTeam.name} members…</p>:teamMembers.isError?<p className="task-team-membership-note warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>:outsideTeamIds.length>0?<p className="task-team-membership-note warning">Remove assignees and reviewers outside {selectedTeam.name} before saving. New selections are limited to team members.</p>:<p className="task-team-membership-note">Assignees and reviewers are selected from {selectedTeam.name} members.</p>)}
 
@@ -695,7 +769,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       </div>
     </section>
     {blockedStatusNotice&&<BlockedStatusDialog notice={blockedStatusNotice} candidates={candidates} statuses={statuses} onClose={()=>setBlockedStatusNotice(null)} onOpenTask={onOpenTask} onUpdateStatus={(target,status)=>changeTaskStatus.mutateAsync({target,status})} onReturnToTaskList={()=>{onRefresh();setBlockedStatusNotice(null);onClose()}}/>}
-  </div>
+  </Panel>
 }
 
 function ReadProperty({ label, value }: { label: string; value: string }) {

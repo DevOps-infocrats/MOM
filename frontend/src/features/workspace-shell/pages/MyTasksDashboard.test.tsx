@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import type { Task } from '../../home/homeService'
 import MyTasksDashboard from './MyTasksDashboard'
 
@@ -11,12 +12,12 @@ const task = (overrides: Partial<Task> = {}): Task => ({
 
 function renderDashboard(tasks: Task[] = [task()]) {
   const noop = vi.fn()
-  return render(<MyTasksDashboard
+  return render(<MemoryRouter><MyTasksDashboard
     userId="user-1" userName="Home Member" tasks={tasks} meetings={[]} spaces={[]} lists={[]}
     loading={false} error={false} meetingsLoading={false} meetingsError={false} hierarchyError={false}
     onRetry={noop} onRetryMeetings={noop} onRetryHierarchy={noop} onEdit={noop} onChange={noop}
     onArchive={noop} onShowAllTasks={noop}
-  />)
+  /></MemoryRouter>)
 }
 
 describe('My Tasks dashboard', () => {

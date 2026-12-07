@@ -137,12 +137,23 @@ class WorkspaceMembership(models.Model):
         ]
         indexes = [models.Index(fields=("user", "state"), name="workspace_member_state_idx")]
 
+    @property
+    def work_role(self):
+        """Operational presets apply only to ordinary workspace members."""
+        if self.role == self.Role.MEMBER and self.custom_role_id:
+            return self.custom_role.preset
+        return None
+
     def has_permission(self, permission):
         """Return an effective workspace permission, including role inheritance and user overrides."""
         if permission not in WORKSPACE_PERMISSION_KEYS:
             return False
         if self.role == self.Role.OWNER:
             return True
+        if self.work_role:
+            # A built-in operational role is a complete contract. Preserve any
+            # previous custom overrides for when it is unassigned, not now.
+            return self.custom_role.permissions.get(permission) is True
         value = (self.permission_overrides or {}).get(permission)
         if type(value) is bool:
             return value
@@ -165,6 +176,13 @@ class WorkspaceMembership(models.Model):
 
 class WorkspaceRole(models.Model):
     """Workspace-specific role with an optional parent for permission inheritance."""
+
+    class Preset(models.TextChoices):
+        MANAGEMENT = "MANAGEMENT", "Management"
+        BUSINESS_ANALYST = "BUSINESS_ANALYST", "Business Analyst"
+        DEVELOPER = "DEVELOPER", "Developer"
+
+    preset = models.CharField(max_length=16, choices=Preset.choices, null=True, blank=True)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="roles")
     name = models.CharField(max_length=80)
@@ -176,7 +194,10 @@ class WorkspaceRole(models.Model):
 
     class Meta:
         ordering = ("name",)
-        constraints = [models.UniqueConstraint(fields=("workspace", "name"), name="workspace_role_name_uniq")]
+        constraints = [
+            models.UniqueConstraint(fields=("workspace", "name"), name="workspace_role_name_uniq"),
+            models.UniqueConstraint(fields=("workspace", "preset"), name="workspace_role_preset_uniq"),
+        ]
 
     def __str__(self):
         return self.name
@@ -331,6 +352,12 @@ class WorkspaceInvitation(models.Model):
     expires_at = models.DateTimeField()
     accepted_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
+
+    onboarding = models.BooleanField(default=False)
+    team = models.ForeignKey("Team", null=True, blank=True, on_delete=models.SET_NULL, related_name="invitations")
+    team_name = models.CharField(max_length=100, blank=True)
+    delivery_state = models.CharField(max_length=12, blank=True)
+    last_delivery_attempt_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_at",)

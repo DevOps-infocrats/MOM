@@ -4,6 +4,13 @@ from django.dispatch import receiver
 from django.utils.text import slugify
 
 from .models import Workspace, WorkspaceMembership
+from .role_presets import ensure_preset_roles
+
+
+@receiver(post_save, sender=Workspace)
+def create_workspace_operational_roles(sender, instance, created, raw=False, using="default", **kwargs):
+    if created and not raw:
+        ensure_preset_roles(instance.pk, using=using)
 
 
 @receiver(post_save, sender=get_user_model())

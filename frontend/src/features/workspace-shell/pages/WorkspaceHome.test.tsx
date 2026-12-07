@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider } from '../../auth/context/AuthContext'
-import { restoreUser } from '../../auth/services/authService'
+import { restoreUser, updateDisplayName } from '../../auth/services/authService'
 import type { UserProfile } from '../../auth/types/auth'
 import { homeApi } from '../../home/homeService'
 import { hierarchyApi } from '../../hierarchy/hierarchyService'
@@ -14,13 +14,13 @@ import WorkspaceHome from './WorkspaceHome'
 
 vi.mock('../../auth/services/authService', () => ({
   confirmPasswordReset: vi.fn(), requestPasswordReset: vi.fn(), restoreUser: vi.fn(),
-  signIn: vi.fn(), signOut: vi.fn(), signUp: vi.fn(),
+  signIn: vi.fn(), signOut: vi.fn(), signUp: vi.fn(), updateDisplayName: vi.fn(),
 }))
 vi.mock('../../chat/chatService', () => ({ chatApi: { taskMessages: vi.fn(), taskMentionCandidates: vi.fn(), sendTaskMessage: vi.fn(), markTaskRead: vi.fn() } }))
 vi.mock('../../chat/useChatSocket', () => ({ useChatSocket: () => ({ connected: false, send: () => {} }) }))
 vi.mock('../../home/homeService', () => ({
   homeApi: {
-    overview: vi.fn(), overviewAllTasks: vi.fn(), overviewTaskViewPreference: vi.fn(), saveOverviewTaskViewPreference: vi.fn(), overviewPreferences: vi.fn(), saveOverviewPreferences: vi.fn(), tasks: vi.fn(), statuses: vi.fn(), addStatus: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(),
+    overview: vi.fn(), overviewAllTasks: vi.fn(), overviewTaskViewPreference: vi.fn(), saveOverviewTaskViewPreference: vi.fn(), overviewPreferences: vi.fn(), saveOverviewPreferences: vi.fn(), tasks: vi.fn(), statuses: vi.fn(), tasksForWorkspace: vi.fn(), statusesForWorkspace: vi.fn(), addStatus: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(), updateTaskStatus: vi.fn(), taskActivity: vi.fn(),
     deleteTask: vi.fn(), addSubtask: vi.fn(), checkpoints: vi.fn(), addCheckpoint: vi.fn(), updateCheckpoint: vi.fn(), workItems: vi.fn(), generateWorkPlan: vi.fn(), timeEntries: vi.fn(), addTimeEntry: vi.fn(), taskTimer: vi.fn(), startTaskTimer: vi.fn(), stopTaskTimer: vi.fn(), dependencyEdges: vi.fn(), saveDependencyEdge: vi.fn(), removeDependencyEdge: vi.fn(), deployments: vi.fn(), recordDeployment: vi.fn(), customFields: vi.fn(), setCustomField: vi.fn(), taskFieldDefinitions: vi.fn(), createTaskField: vi.fn(), progressUpdates: vi.fn(), addProgressUpdate: vi.fn(), reviews: vi.fn(), requestReview: vi.fn(), reviewDecision: vi.fn(), inbox: vi.fn(), moveInbox: vi.fn(), setInboxRead: vi.fn(), clearInbox: vi.fn(), posts: vi.fn(),
     savePost: vi.fn(), updatePost: vi.fn(), deletePost: vi.fn(), meetings: vi.fn(), saveMeeting: vi.fn(), updateMeeting: vi.fn(),
     deleteMeeting: vi.fn(), comments: vi.fn(), taskComments: vi.fn(), saveComment: vi.fn(), setCommentRead: vi.fn(), resolveComment: vi.fn(),
@@ -34,16 +34,116 @@ const profile: UserProfile = { id: 'local-user', email: 'home@example.test', ful
 const task = { id: 'task-1', owner_id: profile.id, title: 'Plan launch', description: '', status: 'TODO', priority: 'NORMAL' as const, due_at: null, parent: null, assignee_ids: [], subtasks: [] }
 const workspace = { id: 'workspace-1', name: 'Home workspace', slug: 'home', role: 'OWNER' as const, created_at: '2026-11-26T00:00:00Z', updated_at: '2026-11-26T00:00:00Z' }
 
-function renderHome(path = '/workspace/my-tasks?view=all') {
+function renderHome(path = '/workspace/my-tasks?view=all&layout=list') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><AuthProvider><WorkspaceHome /></AuthProvider></MemoryRouter></QueryClientProvider>)
   return { ...rendered, client }
 }
 
 describe('Workboard Home interactions', () => {
+  it('opens the avatar menu, saves a display name and reflects it in the menu', async () => {
+    const user = userEvent.setup()
+    vi.mocked(updateDisplayName).mockResolvedValue({ ...profile, full_name: 'Updated Member' })
+    renderHome()
+    const avatar = await screen.findByRole('button', { name: 'Account menu' })
+    await user.click(avatar)
+    const account = screen.getByRole('region', { name: 'Account options' })
+    expect(within(account).getByText(profile.email)).toBeInTheDocument()
+    await user.tab()
+    expect(within(account).getByRole('link', { name: 'My profile' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(avatar).toHaveFocus()
+    expect(account).not.toBeInTheDocument()
+    await user.click(avatar)
+    await user.click(screen.getByRole('link', { name: 'My profile' }))
+    expect(await screen.findByRole('heading', {name: 'My Profile', level: 1})).toBeInTheDocument()
+    expect(screen.getByRole('heading', {name: 'Sign-in details'})).toBeInTheDocument()
+    const form = await screen.findByRole('form', {name: 'My profile'})
+    const field = within(form).getByRole('textbox', { name: 'Display name' })
+    await user.clear(field)
+    await user.type(field, 'Updated Member')
+    await user.click(within(form).getByRole('button', { name: 'Save profile' }))
+    await waitFor(() => expect(updateDisplayName).toHaveBeenCalledWith('Updated Member'))
+    await user.click(avatar)
+    expect(within(screen.getByRole('region', { name: 'Account options' })).getByText('Updated Member')).toBeInTheDocument()
+  })
+
+  it('creates from the top bar without leaving Overview and searches workspace tasks with Ctrl+K', async () => {
+    renderHome('/workspace/')
+    const quickCreate = await screen.findByRole('button', { name: 'Create task from top bar' })
+    await waitFor(() => expect(quickCreate).toBeEnabled())
+    fireEvent.click(quickCreate)
+    const dialog = await screen.findByRole('dialog', {name:'Create a task'})
+    expect(within(dialog).getByPlaceholderText('Task name')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'My Tasks' })).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(window, {key:'k', ctrlKey:true})
+    const input = screen.getByRole('searchbox', { name: 'Search workspace tasks' })
+    expect(input).toHaveFocus()
+    fireEvent.change(input,{target:{value:'Plan launch'}})
+    fireEvent.submit(input.closest('form')!)
+    expect(await screen.findByRole('heading', { name: 'My Tasks' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Search your tasks' })).toHaveValue('Plan launch')
+  }, 15000)
+
+  it('keeps a Business Analyst out of workspace administration settings', async () => {
+    vi.mocked(workspaceApi.list).mockResolvedValue([{...workspace, role:'MEMBER', work_role:'BUSINESS_ANALYST', effective_permissions:{view_analytics:true}}])
+    renderHome('/workspace/settings?section=access')
+    expect(await screen.findByRole('heading', {name:'Personal preferences'})).toBeInTheDocument()
+    expect(screen.queryByRole('button', {name:'People & access'})).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', {name:'Workspace & calendar'})).not.toBeInTheDocument()
+  })
+
+  it('does not render cross-workspace reports when opened by a team-only Developer', async () => {
+    vi.mocked(workspaceApi.list).mockResolvedValue([{...workspace, role:'MEMBER', work_role:'DEVELOPER'}])
+    renderHome('/workspace/dashboard')
+    expect(await screen.findByText('Not available for your workspace role')).toBeInTheDocument()
+    expect(screen.queryByRole('button', {name:'Connectors'})).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', {name:'Create task from top bar'})).not.toBeInTheDocument()
+    expect(screen.getByRole('link', {name:'Open My Tasks'})).toBeInTheDocument()
+  })
+
+  it('renders shared Developer tasks with read-only details and no editing controls', async () => {
+    const user=userEvent.setup()
+    vi.mocked(workspaceApi.list).mockResolvedValue([{...workspace, role:'MEMBER', work_role:'DEVELOPER'}])
+    vi.mocked(homeApi.tasksForWorkspace).mockResolvedValue([{...task,visible_collaboration_team_ids:['team-1']}])
+    renderHome('/workspace/my-tasks')
+    const taskButton=await screen.findByRole('button',{name:/Plan launch/})
+    await user.click(taskButton)
+    const detail=await screen.findByRole('dialog',{name:'Plan launch'})
+    expect(within(detail).getByText('READ-ONLY TASK')).toBeInTheDocument()
+    expect(within(detail).queryByRole('button',{name:/save|edit|add subtask/i})).not.toBeInTheDocument()
+    expect(screen.queryByRole('button',{name:'Create task from top bar'})).not.toBeInTheDocument()
+    expect(homeApi.tasksForWorkspace).toHaveBeenCalledWith(workspace.id)
+  },15000)
+
+  it('opens Workspace workflows in a dialog and closes without saving', async () => {
+    const user=userEvent.setup()
+    renderHome('/workspace/settings?section=workflows')
+    const manage=await screen.findByRole('button',{name:/Manage columns/i})
+    await user.click(manage)
+    const modal=screen.getByRole('dialog',{name:'Manage board columns'})
+    expect(within(modal).getByRole('button',{name:'Add Done status'})).toBeInTheDocument()
+    expect(within(modal).getByRole('textbox',{name:'New task status'})).toBeInTheDocument()
+    await user.click(within(modal).getByRole('button',{name:'Done'}))
+    expect(manage).toHaveFocus()
+    expect(homeApi.addStatus).not.toHaveBeenCalled()
+  },15000)
+
+  it('opens the workspace Inbox from the notifications bell', async () => {
+    const user = userEvent.setup()
+    renderHome('/workspace/')
+    await user.click(await screen.findByRole('link', { name: /^Notifications/ }))
+    expect(await screen.findByRole('heading', { name: 'Inbox' })).toBeInTheDocument()
+  })
+
+
   beforeEach(() => {
+    if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+    if (!HTMLDialogElement.prototype.close) HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
     vi.clearAllMocks()
     localStorage.clear()
+    vi.mocked(homeApi.inbox).mockResolvedValue([])
     vi.mocked(restoreUser).mockResolvedValue(profile)
     vi.mocked(homeApi.tasks).mockResolvedValue([task])
     vi.mocked(homeApi.overview).mockResolvedValue({ counts: { open_tasks: 1, overdue_tasks: 0, completed_tasks: 0, unread_inbox: 0 }, recent_tasks: [task], upcoming_meetings: [], task_statuses: [] })
@@ -55,9 +155,13 @@ describe('Workboard Home interactions', () => {
     vi.mocked(homeApi.overviewPreferences).mockResolvedValue({widgets:[],configured:false})
     vi.mocked(homeApi.saveOverviewPreferences).mockImplementation(async widgets=>({widgets,configured:true}))
     vi.mocked(homeApi.statuses).mockResolvedValue([])
+    vi.mocked(homeApi.tasksForWorkspace).mockResolvedValue([])
+    vi.mocked(homeApi.statusesForWorkspace).mockResolvedValue([])
     vi.mocked(homeApi.meetings).mockResolvedValue([])
     vi.mocked(homeApi.saveTask).mockResolvedValue(task)
     vi.mocked(homeApi.updateTask).mockResolvedValue(task)
+    vi.mocked(homeApi.updateTaskStatus).mockResolvedValue({ ...task, status: 'IN_PROGRESS' })
+    vi.mocked(homeApi.taskActivity).mockResolvedValue([])
     vi.mocked(homeApi.taskComments).mockResolvedValue([])
     vi.mocked(chatApi.taskMessages).mockResolvedValue({ results: [], has_more: false })
     vi.mocked(chatApi.taskMentionCandidates).mockResolvedValue([])
@@ -136,7 +240,7 @@ describe('Workboard Home interactions', () => {
     renderHome()
     expect(await screen.findByRole('button', { name: 'Plan launch' })).toBeInTheDocument()
     const search = screen.getByRole('textbox', { name: 'Search your tasks' })
-    await user.type(search, 'escalation')
+    fireEvent.change(search, { target: { value: 'escalation' } })
     expect(await screen.findByRole('button', { name: 'Prepare handover' })).toBeVisible()
     expect(screen.getAllByRole('button', { name: 'Prepare handover' })).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: 'Table' }))
@@ -157,13 +261,81 @@ describe('Workboard Home interactions', () => {
     expect(await screen.findByRole('button', { name: 'Plan launch' })).toBeVisible()
   })
 
+  it('opens a modal without replacing the task list and returns focus when canceled', async () => {
+    const user = userEvent.setup()
+    renderHome()
+    const trigger = await screen.findByRole('button', { name: 'New Task' })
+    expect(screen.queryByRole('dialog', { name: 'Create a task' })).not.toBeInTheDocument()
+    await user.click(trigger)
+    const modal = screen.getByRole('dialog', { name: 'Create a task' })
+    expect(modal).toHaveAttribute('open')
+    expect(within(modal).getByRole('textbox', { name: 'Task name' })).toHaveFocus()
+    expect(within(modal).queryByLabelText('Review policy', { selector: 'select' })?.closest('details')).not.toHaveAttribute('open')
+    await user.type(within(modal).getByRole('textbox', { name: 'Task name' }), 'Draft only')
+    await user.click(within(modal).getByRole('button', { name: 'Cancel' }))
+    expect(modal).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+    expect(homeApi.saveTask).not.toHaveBeenCalled()
+    await user.click(trigger)
+    expect(screen.getByRole('textbox', { name: 'Task name' })).toHaveValue('')
+    fireEvent(screen.getByRole('dialog', { name: 'Create a task' }), new Event('cancel', { cancelable: true }))
+    expect(trigger).toHaveFocus()
+  })
+
+  it('preserves the selected Board view and prefills the status of its lane', async () => {
+    const user = userEvent.setup()
+    renderHome()
+    const board = await screen.findByRole('button', { name: /^Kanban$/ })
+    await user.click(board)
+    const lane = screen.getByRole('button', { name: 'Add task to Blocked' })
+    await user.click(lane)
+    const modal = screen.getByRole('dialog', { name: 'Create a task' })
+    expect(within(modal).getByLabelText('Status')).toHaveValue('BLOCKED')
+    await user.click(within(modal).getByRole('button', { name: 'Cancel' }))
+    expect(board).toHaveAttribute('aria-pressed', 'true')
+    expect(lane).toHaveFocus()
+  })
+
+  it('keeps the draft available when saving fails', async () => {
+    const user = userEvent.setup()
+    vi.mocked(homeApi.saveTask).mockRejectedValueOnce(new Error('Unavailable'))
+    renderHome()
+    await user.click(await screen.findByRole('button', { name: 'New Task' }))
+    const modal = screen.getByRole('dialog', { name: 'Create a task' })
+    const title = within(modal).getByRole('textbox', { name: 'Task name' })
+    await user.type(title, 'Retry the release')
+    await user.click(within(modal).getByRole('button', { name: 'Create task' }))
+    expect(await within(modal).findByRole('alert')).toBeVisible()
+    expect(title).toHaveValue('Retry the release')
+    await user.click(within(modal).getByRole('button', { name: 'Create task' }))
+    await waitFor(() => expect(modal).not.toBeInTheDocument())
+  })
+
+  it('offers a manual accountable person when the assignee has no reporting manager', async () => {
+    const user = userEvent.setup()
+    renderHome()
+    await user.click(await screen.findByRole('button', { name: 'New Task' }))
+    const modal = screen.getByRole('dialog', { name: 'Create a task' })
+    await user.type(within(modal).getByRole('textbox', { name: 'Task name' }), 'Personal task')
+    await user.click(within(modal).getByLabelText('Assign to me'))
+    const submit = within(modal).getByRole('button', { name: 'Create task' })
+    expect(submit).toBeDisabled()
+    await user.selectOptions(within(modal).getByLabelText('Accountable person'), 'user-2')
+    await user.click(submit)
+    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({
+      assignee_ids: [profile.id], accountable_person_id: 'user-2', accountability_source: 'MANUAL',
+    })))
+  })
+
+
   it('requires a reviewer before creating a task with review enabled', async () => {
     const user = userEvent.setup()
     renderHome()
     await user.click(await screen.findByRole('button', { name: 'New Task' }))
-    await user.type(await screen.findByLabelText('New task title'), 'Review release notes')
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Task name' }), { target: { value: 'Review release notes' } })
+    await user.click(screen.getByText('More options'))
     await user.selectOptions(screen.getByRole('combobox', { name: 'Review policy' }), 'ANY')
-    const submit = screen.getByRole('button', { name: /^Add task$/ })
+    const submit = screen.getByRole('button', { name: /^Create task$/ })
     expect(submit).toBeDisabled()
     expect(screen.getByText('Select at least one reviewer or choose No review.')).toBeVisible()
     expect(homeApi.saveTask).not.toHaveBeenCalled()
@@ -175,9 +347,11 @@ describe('Workboard Home interactions', () => {
   it('creates a task from My Tasks', async () => {
     const user = userEvent.setup()
     renderHome()
-    await user.type(await screen.findByLabelText('New task title'), 'Release checklist')
-    await user.click(screen.getByRole('button', { name: /^add task$/i }))
-    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Release checklist', status: 'TODO' })))
+    await user.click(await screen.findByRole('button', { name: 'New Task' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Task name' }), { target: { value: 'Release checklist' } })
+    fireEvent.input(screen.getByLabelText('Due date'), { target: { value: '2026-12-08' } })
+    await user.click(screen.getByRole('button', { name: /^Create task$/i }))
+    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Release checklist', status: 'TODO', due_at: '2026-12-08T00:00:00.000Z' })))
   })
 
   it('shows workspace tasks in the Overview table, collapses subtasks, and displays them in Calendar and Gantt', async () => {
@@ -196,9 +370,125 @@ describe('Workboard Home interactions', () => {
     await user.click(within(panel).getByRole('button', { name: 'Calendar' }))
     expect(await within(panel).findByRole('button', { name: /^Plan launch/ })).toBeVisible()
     await user.click(within(panel).getByRole('button', { name: 'Gantt' }))
+    await user.click(within(panel).getByRole('button', { name: 'Fit schedule' }))
     expect(await within(panel).findByRole('button', { name: /^Plan launch/ })).toBeVisible()
     expect(homeApi.overviewAllTasks).toHaveBeenCalledWith(expect.objectContaining({ date_from: expect.any(String), date_to: expect.any(String), limit: 200 }))
   })
+
+  it('keeps dependency warnings separate from Kanban status and moves cards by keyboard-accessible controls', async () => {
+    const user = userEvent.setup()
+    const statuses = [
+      {code:'TODO',name:'Assigned',category:'NOT_STARTED' as const,color:'#777777',position:0},
+      {code:'IN_PROGRESS',name:'In progress',category:'ACTIVE' as const,color:'#6655dd',position:1},
+      {code:'BLOCKED',name:'Blocked',category:'ACTIVE' as const,color:'#b12848',position:2},
+    ]
+    const waiting = {...task,id:'waiting',title:'Waiting card',is_blocked:true,due_at:'2010-01-01',workspace_id:workspace.id,workspace_name:workspace.name,available_statuses:statuses}
+    const clear = {...task,id:'ready',title:'Ready card',workspace_id:workspace.id,workspace_name:workspace.name,available_statuses:statuses}
+    vi.mocked(homeApi.overviewAllTasks).mockResolvedValue({counts:{open_tasks:2,overdue_tasks:1,completed_tasks:0,unread_inbox:0},recent_tasks:[waiting,clear],upcoming_meetings:[],task_statuses:[],workspaces:[{id:workspace.id,name:workspace.name,role:'OWNER',time_zone:'Asia/Kolkata'}],count:2,task_count:2,limit:200,offset:0,next_offset:null,results:[waiting,clear]})
+    renderHome('/workspace/')
+    await screen.findByRole('navigation',{name:'Task views'})
+    const panel = screen.getByRole('region',{name:'All workspace tasks'})
+    await user.click(within(panel).getByRole('button',{name:'Kanban'}))
+    const board = await within(panel).findByRole('region',{name:'Kanban board'})
+    const assigned = within(board).getByRole('region',{name:'Assigned column'})
+    expect(within(assigned).getByText('Waiting on dependency')).toBeVisible()
+    expect(within(assigned).getByText(/^Overdue/)).toBeVisible()
+    expect(within(assigned).queryByText('Normal')).not.toBeInTheDocument()
+    const waitingMenu = within(assigned).getByRole('combobox',{name:'Move Waiting card'})
+    expect(within(waitingMenu).queryByRole('option',{name:'In progress'})).not.toBeInTheDocument()
+    expect(within(board).getByRole('region',{name:'Blocked column'})).toHaveTextContent('Drop tasks here')
+    await user.click(within(panel).getByRole('checkbox',{name:'Hide empty columns'}))
+    expect(within(board).queryByRole('region',{name:'Blocked column'})).not.toBeInTheDocument()
+    await user.selectOptions(within(assigned).getByRole('combobox',{name:'Move Ready card'}),'IN_PROGRESS')
+    await waitFor(()=>expect(homeApi.updateTask).toHaveBeenCalledWith(expect.objectContaining({id:'ready',status:'IN_PROGRESS'}),workspace.id))
+    expect(screen.getAllByRole('combobox',{name:'Workspace selector'})).toHaveLength(1)
+    expect(screen.queryByRole('combobox',{name:'Active workspace'})).not.toBeInTheDocument()
+  })
+
+  it('groups Kanban cards, clears due filter chips, and preselects a column status for a new task', async () => {
+    const user=userEvent.setup()
+    const statuses=[
+      {code:'TODO',name:'Assigned',category:'NOT_STARTED' as const,color:'#6b7280',position:0},
+      {code:'IN_PROGRESS',name:'In progress',category:'ACTIVE' as const,color:'#2563eb',position:1},
+    ]
+    const urgent={...task,title:'Urgent follow-up',priority:'URGENT' as const,due_at:'2010-01-01',workspace_id:workspace.id,workspace_name:workspace.name,workspace_time_zone:'Asia/Kolkata',available_statuses:statuses}
+    const routine={...urgent,id:'routine',title:'Routine follow-up',priority:'NORMAL' as const,due_at:null}
+    vi.mocked(homeApi.overviewAllTasks).mockResolvedValue({counts:{open_tasks:2,overdue_tasks:1,completed_tasks:0,unread_inbox:0},recent_tasks:[urgent,routine],upcoming_meetings:[],task_statuses:[],workspaces:[{id:workspace.id,name:workspace.name,role:'OWNER',time_zone:'Asia/Kolkata'}],count:2,task_count:2,limit:200,offset:0,next_offset:null,results:[urgent,routine]})
+    renderHome('/workspace/')
+    const views=await screen.findByRole('navigation',{name:'Task views'})
+    await user.click(within(views).getByRole('button',{name:'Kanban'}))
+    const board=await screen.findByRole('region',{name:'Kanban board'})
+    await user.selectOptions(screen.getByRole('combobox',{name:'Group by'}),'PRIORITY')
+    expect(within(board).getByRole('heading',{name:/Urgent 1 task/i})).toBeVisible()
+    await user.selectOptions(screen.getByRole('combobox',{name:/^Due$/}),'OVERDUE')
+    expect(within(board).queryByRole('button',{name:'Routine follow-up'})).not.toBeInTheDocument()
+    expect(within(board).getByRole('button',{name:'Urgent follow-up'})).toBeVisible()
+    await user.click(screen.getByRole('button',{name:'Remove due date filter'}))
+    expect(within(board).getByRole('button',{name:'Routine follow-up'})).toBeVisible()
+    await user.selectOptions(screen.getByRole('combobox',{name:'Group by'}),'NONE')
+    await user.click(within(board).getByRole('button',{name:'New task in In progress'}))
+    expect(within(screen.getByRole('dialog',{name:'Create a task'})).getByLabelText('Status')).toHaveValue('IN_PROGRESS')
+  },15000)
+
+  it('opens an Overview task preview as a popup and restores focus to its board card', async () => {
+    const user=userEvent.setup()
+    renderHome('/workspace/')
+    await user.click(within(await screen.findByRole('navigation',{name:'Task views'})).getByRole('button',{name:'Kanban'}))
+    const board=await screen.findByRole('region',{name:'Kanban board'})
+    const card=within(board).getByRole('button',{name:'Plan launch'})
+    await user.click(card)
+    const preview=screen.getByRole('dialog',{name:'Task preview: Plan launch'})
+    expect(within(preview).getByRole('heading',{name:'Task properties'})).toBeVisible()
+    await user.click(within(preview).getByRole('button',{name:/^Edit$/}))
+    expect(screen.getByRole('dialog',{name:'Edit task: Plan launch'})).toBe(preview)
+    expect(within(preview).getByRole('textbox',{name:'Task title'})).toHaveValue('Plan launch')
+    await user.click(within(preview).getByRole('button',{name:'Close task details'}))
+    expect(screen.queryByRole('dialog',{name:'Edit task: Plan launch'})).not.toBeInTheDocument()
+    expect(card).toHaveFocus()
+  },15000)
+
+  it('opens and closes Overview’s New Task popup without changing screens', async () => {
+    const user = userEvent.setup()
+    renderHome('/workspace/')
+    await screen.findByRole('button', { name: 'New task' })
+    const panel = await screen.findByRole('region', { name: 'All workspace tasks' })
+    const trigger = within(panel).getByRole('button', { name: 'New task' })
+    await user.click(trigger)
+    const popup = screen.getByRole('dialog', { name: 'Create a task' })
+    expect(within(popup).getByText('Home workspace')).toBeVisible()
+    expect(within(popup).getByRole('textbox', { name: 'Task name' })).toHaveFocus()
+    await user.click(within(popup).getByRole('button', { name: 'Cancel' }))
+    expect(trigger).toHaveFocus()
+    expect(panel).toBeInTheDocument()
+    expect(homeApi.saveTask).not.toHaveBeenCalled()
+  })
+
+  it('creates from Overview in the selected workspace without switching the active workspace', async () => {
+    const user = userEvent.setup()
+    const other = { ...workspace, id:'workspace-2', name:'Second workspace', slug:'second' }
+    vi.mocked(workspaceApi.list).mockResolvedValue([workspace,other])
+    vi.mocked(homeApi.overviewAllTasks).mockImplementation(async ()=>({ counts:{open_tasks:0,overdue_tasks:0,completed_tasks:0,unread_inbox:0},recent_tasks:[],upcoming_meetings:[],task_statuses:[],workspaces:[workspace,other].map(({id,name,role})=>({id,name,role,time_zone:'UTC'})),count:0,task_count:0,limit:200,offset:0,next_offset:null,results:[] }))
+    renderHome('/workspace/')
+    await screen.findByRole('combobox', { name: 'Filter by workspace' })
+    const panel = await screen.findByRole('region', { name: 'All workspace tasks' })
+    const scope = within(panel).getByRole('combobox', { name: 'Filter by workspace' })
+    await user.selectOptions(scope, other.id)
+    const trigger = within(panel).getByRole('button', { name: 'New task' })
+    await user.click(trigger)
+    const popup = screen.getByRole('dialog', { name: 'Create a task' })
+    expect(within(popup).getByText(other.name)).toBeVisible()
+    await user.type(within(popup).getByRole('textbox', { name: 'Task name' }), 'Prepare second workspace launch')
+    await user.click(within(popup).getByRole('button', { name: 'Create task' }))
+    await waitFor(()=>expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({title:'Prepare second workspace launch'}),other.id))
+    expect(homeApi.statusesForWorkspace).toHaveBeenCalledWith(other.id)
+    expect(homeApi.tasksForWorkspace).toHaveBeenCalledWith(other.id)
+    expect(workspaceApi.members).toHaveBeenCalledWith(other.id)
+    expect(localStorage.getItem('active-workspace-id')).toBe(workspace.id)
+    await waitFor(()=>expect(popup).not.toBeInTheDocument())
+    expect(scope).toHaveValue(other.id)
+    expect(trigger).toHaveFocus()
+  })
+
 
   it('opens the task board first and keeps Overview cards in a separate Insights tab', async () => {
     const user = userEvent.setup()
@@ -242,12 +532,14 @@ describe('Workboard Home interactions', () => {
   it('creates a team task with human-only assignments and allocations', async () => {
     const user = userEvent.setup()
     renderHome()
-    await user.type(await screen.findByLabelText('New task title'), 'Prepare sprint plan')
-    await user.selectOptions(screen.getByLabelText('Task team'), 'team-1')
+    await user.click(await screen.findByRole('button', { name: 'New Task' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Task name' }), 'Prepare sprint plan')
+    await user.selectOptions(screen.getByLabelText('Team'), 'team-1')
     expect(screen.queryByText(/AI agents/i)).not.toBeInTheDocument()
     await user.click(await screen.findByText(/Assignees · None/))
     await user.click(await within(screen.getByRole('group', { name: 'Task assignees' })).findByRole('checkbox', { name: 'Home Member' }))
-    await user.click(screen.getByRole('button', { name: /^add task$/i }))
+    await user.selectOptions(screen.getByLabelText('Accountable person'), 'user-2')
+    await user.click(screen.getByRole('button', { name: /^Create task$/i }))
     await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({
       title:'Prepare sprint plan', team_id:'team-1', assignee_ids:[profile.id],
       assignee_allocations:[{user_id:profile.id,allocation_percent:100}],
@@ -261,10 +553,10 @@ describe('Workboard Home interactions', () => {
     await user.click(teamCard)
     await user.click(await screen.findByRole('button', { name: /Create task/ }))
     expect(await screen.findByRole('heading', { name: 'My Tasks' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Task team')).toHaveValue('team-1')
+    expect(screen.getByLabelText('Team')).toHaveValue('team-1')
     expect(screen.getByLabelText('Assign to me')).not.toBeChecked()
-    await user.type(screen.getByLabelText('New task title'), 'Team handoff verification')
-    await user.click(screen.getByRole('button', { name: /Add task/i }))
+    await user.type(screen.getByRole('textbox', { name: 'Task name' }), 'Team handoff verification')
+    await user.click(within(screen.getByRole('dialog', { name: 'Create a task' })).getByRole('button', { name: 'Create task' }))
     await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({
       title: 'Team handoff verification', team_id: 'team-1', assignee_ids: [], reviewer_ids: [],
     })))
@@ -286,18 +578,71 @@ describe('Workboard Home interactions', () => {
   it('saves task type, estimate, tags, checklist, and dependency selections', async () => {
     const user = userEvent.setup()
     renderHome()
-    await user.type(await screen.findByLabelText('New task title'), 'Release checkpoint')
+    await user.click(await screen.findByRole('button', { name: 'New Task' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Task name' }), { target: { value: 'Release checkpoint' } })
+    await user.click(screen.getByText('More options'))
     await user.selectOptions(screen.getAllByRole('combobox', { name: 'Task type' }).at(-1)!, 'MILESTONE')
-    await user.type(screen.getByRole('spinbutton', { name: 'New task estimate in minutes' }), '90')
-    await user.type(screen.getByRole('textbox', { name: 'New task tags' }), 'launch, review')
-    await user.type(screen.getByRole('textbox', { name: 'Checklist items' }), 'Review build{Enter}Notify team')
-    await user.selectOptions(screen.getByRole('listbox', { name: 'Tasks this depends on' }), 'task-1')
-    await user.click(screen.getByRole('button', { name: /^add task$/i }))
+    await user.type(screen.getByRole('spinbutton', { name: 'Estimate (minutes)' }), '90')
+    await user.type(screen.getByRole('textbox', { name: 'Tags' }), 'launch, review')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Checklist items' }), { target: { value: 'Review build\nNotify team' } })
+    await user.click(screen.getByText('Dependencies · None'))
+    await user.click(within(screen.getByRole('group', { name: 'Tasks this depends on' })).getByRole('checkbox', { name: 'Plan launch' }))
+    await user.click(screen.getByRole('button', { name: /^Create task$/i }))
     await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({
       task_type: 'MILESTONE', time_estimate_minutes: 90, tags: ['launch', 'review'],
       checklist: [{ text: 'Review build', done: false }, { text: 'Notify team', done: false }], dependency_ids: ['task-1'],
     })))
   })
+
+  it('defaults to an Overview-style grouped table and reuses the Gantt without loading Overview data', async () => {
+    const user = userEvent.setup()
+    vi.mocked(homeApi.tasks).mockResolvedValue([{ ...task, due_at:'2026-12-18T00:00:00.000Z', assignee_ids:['user-2'] }])
+    renderHome('/workspace/my-tasks?view=all')
+    const table = await screen.findByRole('region', { name: 'Scrollable task table' })
+    expect(within(table).getByRole('columnheader', { name: 'Schedule' })).toBeVisible()
+    expect(within(table).getByText('Teammate')).toBeVisible()
+    const collapse = within(table).getByRole('button', { name: 'Collapse Assigned tasks' })
+    await user.click(collapse)
+    expect(within(table).queryByRole('button', { name: 'Plan launch' })).not.toBeInTheDocument()
+    await user.click(within(table).getByRole('button', { name: 'Expand Assigned tasks' }))
+    expect(within(table).getByRole('button', { name: 'Plan launch' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /^Gantt$/ }))
+    expect(screen.getByRole('region', { name: 'Scrollable Gantt timeline' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Fit schedule' }))
+    expect(screen.getByRole('button', { name: /^Plan launch/ })).toBeVisible()
+    expect(homeApi.overviewAllTasks).not.toHaveBeenCalled()
+    expect(homeApi.saveOverviewTaskViewPreference).not.toHaveBeenCalled()
+  })
+
+
+  it('groups secondary task controls and offers a docked or expanded detail panel', async () => {
+    const user = userEvent.setup()
+    renderHome()
+    const taskButton = await screen.findByRole('button', { name: 'Plan launch' })
+    const saved = screen.getByText('Saved views', { selector: 'summary' })
+    expect(saved.closest('details')).not.toHaveAttribute('open')
+    await user.click(saved)
+    expect(screen.getByLabelText('Save current view')).toBeVisible()
+    const options = screen.getByText('Filters', { selector: 'summary' })
+    await user.click(options)
+    expect(saved.closest('details')).not.toHaveAttribute('open')
+    expect(screen.getByLabelText('Sort tasks')).toBeVisible()
+    await user.selectOptions(screen.getByLabelText('Sort tasks'), 'TITLE')
+    await user.keyboard('{Escape}')
+    expect(options).toHaveFocus()
+    await user.click(taskButton)
+    const detail = await screen.findByRole('region', { name: 'Task details: Plan launch' })
+    const close = within(detail).getByRole('button', { name: 'Close task details' })
+    expect(close).toHaveFocus()
+    expect(detail.parentElement).toHaveClass('task-workspace-docked')
+    await user.click(within(detail).getByRole('button', { name: 'Expand task details' }))
+    expect(detail.parentElement).not.toHaveClass('task-workspace-docked')
+    await user.click(within(detail).getByRole('button', { name: 'Dock task details' }))
+    expect(detail.parentElement).toHaveClass('task-workspace-docked')
+    await user.click(close)
+    expect(taskButton).toHaveFocus()
+  })
+
 
   it('opens the task workspace and saves its fields', async () => {
     const user = userEvent.setup()
@@ -321,6 +666,26 @@ describe('Workboard Home interactions', () => {
     fireEvent.change(screen.getByLabelText('Dependency buffer in minutes'), { target: { value: '120' } })
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(homeApi.updateTask).toHaveBeenCalledWith(expect.objectContaining({ id: task.id, title: 'Launch plan', task_type: 'MILESTONE', priority: 'HIGH', tags: ['launch', 'review'], assignee_ids: ['user-2'], accountable_person_id: 'user-2', reviewer_ids: ['user-2'], review_policy: 'ALL', dependency_buffer_minutes: 120 })))
+  }, 15000)
+
+  it('updates status in task details and shows the activity timeline', async () => {
+    const user = userEvent.setup()
+    const assignment = { id: 'audit-1', label: 'Assignment updated', details: '', actor_name: 'Teammate', created_at: '2026-12-05T10:00:00Z' }
+    const change = { id: 'audit-2', label: 'Status changed', details: 'To do to In progress', actor_name: profile.full_name, created_at: '2026-12-05T11:00:00Z' }
+    vi.mocked(homeApi.taskActivity).mockResolvedValueOnce([assignment]).mockResolvedValue([change, assignment])
+    renderHome()
+    await user.click(await screen.findByRole('button', { name: /^Plan launch$/ }))
+    const detail = screen.getByRole('region', { name: 'Task details: Plan launch' })
+    expect(await within(detail).findByText('Assignment updated')).toBeVisible()
+    expect(within(detail).queryByText('Status changed')).not.toBeInTheDocument()
+    const status = within(detail).getByRole('button', { name: 'Status for Plan launch' })
+    await user.click(status)
+    await user.click(within(detail).getByRole('button', { name: /^In Progress$/i }))
+    await waitFor(() => expect(status).toHaveTextContent(/In Progress/i))
+    expect(homeApi.updateTaskStatus).toHaveBeenCalledWith(task.id, 'IN_PROGRESS', workspace.id)
+    expect(homeApi.taskActivity).toHaveBeenCalledWith(task.id, workspace.id)
+    expect(await within(detail).findByText('Status changed')).toBeVisible()
+    expect(await within(detail).findByText('Assignment updated')).toBeVisible()
   }, 15000)
 
   it('starts the per-task stopwatch from task details', async () => {
@@ -408,10 +773,14 @@ describe('Workboard Home interactions', () => {
 
   it('switches task views and groups board tasks by status', async () => {
     const user = userEvent.setup()
+    vi.mocked(homeApi.tasks).mockResolvedValue([task, { ...task, id: 'task-blocked', title: 'Waiting on handoff', status: 'BLOCKED' }])
     renderHome()
-    await user.click(await screen.findByRole('button', { name: 'Board' }))
+    await user.click(await screen.findByRole('button', { name: 'Kanban' }))
     const lane = (await screen.findByRole('heading', { name: /^assigned\s+1$/i })).closest('section')!
     expect(within(lane).getByRole('button', { name: 'Open task Plan launch' })).toBeVisible()
+    const blockedLane = screen.getByRole('heading', { name: /^blocked\s+1$/i }).closest('section')!
+    expect(within(blockedLane).getByRole('button', { name: 'Open task Waiting on handoff' })).toBeVisible()
+    expect(within(lane).queryByRole('button', { name: 'Open task Waiting on handoff' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Calendar' }))
     expect(await screen.findByText(/^Unscheduled$/i)).toBeInTheDocument()
   })
@@ -424,7 +793,7 @@ describe('Workboard Home interactions', () => {
     ])
     const rendered = renderHome()
     await waitFor(() => expect(rendered.client.getQueryState(['home-tasks', workspace.id])?.status).toBe('success'))
-    await user.click(screen.getByRole('button', { name: 'Board' }))
+    await user.click(screen.getByRole('button', { name: 'Kanban' }))
     const card = screen.getAllByText('Plan launch').find(element => element.tagName === 'H3')?.closest('.board-task-card')
     const target = screen.getAllByRole('heading', { name: /in progress/i }).find(element => element.tagName === 'H2')?.closest('section')
     expect(card).toHaveAttribute('draggable', 'true')
@@ -444,7 +813,7 @@ describe('Workboard Home interactions', () => {
     const user = userEvent.setup()
     vi.mocked(homeApi.tasks).mockResolvedValue([task])
     renderHome()
-    await user.click(await screen.findByRole('button', { name: 'Board' }))
+    await user.click(await screen.findByRole('button', { name: 'Kanban' }))
     const card = (await screen.findAllByText('Plan launch')).find(element => element.tagName === 'H3')?.closest('.board-task-card')
     const target = screen.getAllByRole('heading', { name: /in progress/i }).find(element => element.tagName === 'H2')?.closest('section')
     fireEvent.dragStart(card!, { dataTransfer: { setData: vi.fn(), effectAllowed: '' } })
@@ -461,7 +830,7 @@ describe('Workboard Home interactions', () => {
     vi.mocked(homeApi.tasks).mockResolvedValue([task])
     const rendered = renderHome()
     await waitFor(() => expect(rendered.client.getQueryState(['home-tasks', workspace.id])?.status).toBe('success'))
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Board' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Kanban' }))
     const column = screen.getByRole('heading', { name: /in progress/i }).closest('section')
     expect(column).toBeInTheDocument()
     expect(column?.textContent).toContain('0')
@@ -538,6 +907,7 @@ describe('Workboard Home interactions', () => {
     const rendered = renderHome()
     await waitFor(() => expect(rendered.client.getQueryState(['home-tasks', workspace.id])?.status).toBe('success'))
     expect(screen.getAllByRole('option', { name: 'Custom ready' }).length).toBeGreaterThan(0)
+    await userEvent.setup().click(screen.getByText('Filters', { selector: 'summary' }))
     fireEvent.change(screen.getByRole('combobox', { name: 'Filter tasks by priority' }), { target: { value: 'URGENT' } })
     expect(screen.getAllByText('Urgent fix').some(element => element.classList.contains('task-list-open'))).toBe(true)
     expect(screen.queryAllByText('Plan launch').some(element => element.classList.contains('task-list-open'))).toBe(false)
@@ -566,15 +936,21 @@ describe('Workboard Home interactions', () => {
     await waitFor(() => expect(homeApi.saveComment).toHaveBeenCalledWith({ task: task.id, parent: null, body: 'Follow up', assignee: profile.id }))
   })
 
-  it('saves Home sidebar and theme preferences', async () => {
+  it('saves appearance and the Teams layout for the signed-in account and can reset them', async () => {
     const user = userEvent.setup()
-    renderHome()
-    await user.click(await screen.findByRole('button', { name: 'Settings' }))
-    await user.click(screen.getByRole('checkbox', { name: /keep home sidebar collapsed/i }))
-    await user.click(screen.getByRole('checkbox', { name: /dark theme/i }))
-    expect(localStorage.getItem('home-sidebar-collapsed')).toBe('true')
-    expect(localStorage.getItem('home-theme')).toBe('dark')
-  })
+    renderHome('/workspace/settings?section=personal')
+    await user.click(await screen.findByRole('radio', { name: /^Dark/ }))
+    await user.click(screen.getByRole('radio', { name: 'Teal' }))
+    const teamSettings = screen.getByRole('group', { name:'Default Teams layout' })
+    await user.click(within(teamSettings).getByRole('radio', {name:'List'}))
+    await user.click(screen.getByRole('checkbox', { name: /keep the navigation collapsed/i }))
+    expect(JSON.parse(localStorage.getItem('workboard.personal.'+profile.id)!)).toMatchObject({theme:'dark',accent:'teal',teamLayout:'list',sidebarCollapsed:true})
+    expect(document.querySelector('.workboard-app')).toHaveClass('dark','rail-collapsed')
+    expect(document.querySelector('.workboard-app')).toHaveAttribute('data-personal-accent','teal')
+    await user.click(screen.getByRole('button', {name:'Reset preferences'}))
+    expect(screen.getByRole('radio', {name:/^System/})).toBeChecked()
+    expect(within(teamSettings).getByRole('radio', {name:'Hierarchy'})).toBeChecked()
+  }, 15000)
 
   it('creates a workspace and switches the active workspace', async () => {
     const user = userEvent.setup()
@@ -675,6 +1051,3 @@ describe('Workboard Home interactions', () => {
     expect(screen.getAllByRole('button', { name: 'AI service not configured' }).every(button => (button as HTMLButtonElement).disabled)).toBe(true)
   })
 })
-
-
-

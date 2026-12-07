@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
-import { Activity, CalendarDays, Check, ChevronRight, CircleHelp, Cloud, ExternalLink, KeyRound, Link2, Mail, Palette, RotateCcw, Save, Settings2, ShieldCheck, Users, Workflow } from 'lucide-react'
+import { Activity, CalendarDays, ChevronRight, CircleHelp, Cloud, ExternalLink, KeyRound, Link2, Mail, Palette, RotateCcw, Save, Settings2, ShieldCheck, Users, Workflow } from 'lucide-react'
 import { useAuth } from '../auth/context/AuthContext'
 import { homeApi } from '../home/homeService'
 import { hierarchyApi, type WorkList } from '../hierarchy/hierarchyService'
@@ -13,14 +13,14 @@ import { TaskStatusManager } from './pages/TaskStatusManager'
 import StatusEditor from '../hierarchy/StatusEditor'
 import { portalSettingsApi, type EmailConfigurationInput, type OAuthConfigurationInput, type OAuthProvider, type PortalEmailConfiguration, type PortalOAuthConfiguration } from './settingsService'
 import './SettingsPage.css'
+import PersonalPreferencesPage from './PersonalPreferencesPage'
+import type { PersonalPreferences } from './personalPreferences'
 
 type Section = 'personal'|'workspace'|'workflows'|'priorities'|'access'|'email'|'apps'
 type Props = {
   workspace: Workspace|null
-  darkMode: boolean
-  onDarkModeChange: (value:boolean)=>void
-  sidebarCollapsed: boolean
-  onSidebarCollapsedChange: (value:boolean)=>void
+  preferences: PersonalPreferences
+  onPreferencesChange: (patch:Partial<PersonalPreferences>)=>void
 }
 const sectionItems: {key:Section;label:string;group:string;icon:typeof Settings2;adminOnly?:boolean}[] = [
   {key:'personal',label:'Personal preferences',group:'PERSONAL',icon:Settings2},
@@ -39,17 +39,25 @@ function messageFrom(error:unknown,fallback:string){
   return data?.detail||fallback
 }
 
-export default function SettingsPage({workspace,darkMode,onDarkModeChange,sidebarCollapsed,onSidebarCollapsedChange}:Props){
+export default function SettingsPage({workspace,preferences,onPreferencesChange}:Props){
   const {user}=useAuth()
   const isPortalAdmin=Boolean(user?.permissions.includes('admin:access'))
   const [searchParams,setSearchParams]=useSearchParams()
-  const section=(sectionItems.some(item=>item.key===searchParams.get('section'))?searchParams.get('section'):'personal') as Section
+  const limited=workspace?.work_role==='BUSINESS_ANALYST'||workspace?.work_role==='DEVELOPER'
+  const allowedSections=sectionItems.filter(item=>{
+    if(item.adminOnly)return isPortalAdmin
+    if(!limited||item.key==='personal')return true
+    if(item.key==='workspace')return workspace.effective_permissions?.manage_workspace===true
+    if(item.key==='workflows'||item.key==='priorities')return workspace.effective_permissions?.manage_tasks===true
+    return workspace.effective_permissions?.manage_members===true||workspace.effective_permissions?.manage_roles===true
+  })
+  const section=(allowedSections.some(item=>item.key===searchParams.get('section'))?searchParams.get('section'):'personal') as Section
   const [filter,setFilter]=useState('')
-  const visibleSections=sectionItems.filter(item=>!item.adminOnly||isPortalAdmin).filter(item=>`${item.label} ${item.group}`.toLowerCase().includes(filter.toLowerCase()))
+  const visibleSections=allowedSections.filter(item=>[item.label,item.group].join(' ').toLowerCase().includes(filter.toLowerCase()))
   const selectSection=(key:Section)=>setSearchParams({section:key},{replace:true})
   const active=sectionItems.find(item=>item.key===section)||sectionItems[0]
   const ActiveIcon=active.icon
-  return <div className="settings-page">
+  return <div className={"settings-page"+(section==='personal'?' settings-page-personal':'')}>
     <header className="settings-page-heading"><div><span className="settings-eyebrow">MORE · CONFIGURATION</span><h1>Settings</h1><p>Manage your preferences, workspace rules, and portal connections in one place.</p></div><div className="settings-scope"><span className={isPortalAdmin?'scope-dot portal':'scope-dot'}/><span>{isPortalAdmin?'Portal Admin':'Workspace'} settings</span>{workspace&&<><i>·</i><b>{workspace.name}</b></>}</div></header>
     <div className="settings-layout">
       <aside className="settings-nav"><label className="settings-search"><Activity size={15}/><input aria-label="Search settings" placeholder="Find a setting" value={filter} onChange={event=>setFilter(event.target.value)}/></label>
@@ -57,7 +65,7 @@ export default function SettingsPage({workspace,darkMode,onDarkModeChange,sideba
         <div className="settings-nav-help"><CircleHelp size={15}/><span>Need a hand?<small>Changes are saved by section.</small></span></div>
       </aside>
       <main className="settings-panel"><header className="settings-panel-heading"><span className="settings-panel-icon"><ActiveIcon size={18}/></span><div><span>{active.group}</span><h2>{active.label}</h2></div></header>
-        {section==='personal'&&<PersonalPreferences darkMode={darkMode} onDarkModeChange={onDarkModeChange} sidebarCollapsed={sidebarCollapsed} onSidebarCollapsedChange={onSidebarCollapsedChange}/>}
+        {section==='personal'&&<PersonalPreferencesPage value={preferences} onChange={onPreferencesChange} teamOnly={workspace?.work_role==='DEVELOPER'} canManagePeople={Boolean(workspace?.effective_permissions?.manage_members||workspace?.role==='OWNER'||workspace?.role==='ADMIN')}/>}
         {section==='workspace'&&<WorkspaceSettings workspace={workspace}/>}
         {section==='workflows'&&<WorkflowsSettings workspace={workspace}/>}
         {section==='priorities'&&<PrioritySettings workspace={workspace}/>}
@@ -69,18 +77,14 @@ export default function SettingsPage({workspace,darkMode,onDarkModeChange,sideba
   </div>
 }
 
-function PersonalPreferences({darkMode,onDarkModeChange,sidebarCollapsed,onSidebarCollapsedChange}:{darkMode:boolean;onDarkModeChange:(value:boolean)=>void;sidebarCollapsed:boolean;onSidebarCollapsedChange:(value:boolean)=>void}){
-  return <div className="settings-section-body"><p className="settings-lead">These preferences apply only to your account.</p><section className="settings-option-card"><span className="settings-option-symbol"><Palette size={17}/></span><div><b>Dark theme</b><small>Use a darker background for your workspace.</small></div><label className="settings-switch"><input type="checkbox" checked={darkMode} onChange={event=>onDarkModeChange(event.target.checked)}/><span/></label></section><section className="settings-option-card"><span className="settings-option-symbol"><Settings2 size={17}/></span><div><b>Keep the navigation collapsed</b><small>Give the current page more room.</small></div><label className="settings-switch"><input type="checkbox" checked={sidebarCollapsed} onChange={event=>onSidebarCollapsedChange(event.target.checked)}/><span/></label></section><div className="settings-callout"><Check size={16}/> Personal appearance settings save immediately on this device.</div></div>
-}
-
 function WorkspaceSettings({workspace}:{workspace:Workspace|null}){
   if(!workspace)return <WorkspaceNeeded/>
-  return <div className="settings-section-body"><div className="settings-context-card"><span className="settings-context-icon">W</span><div><small>ACTIVE WORKSPACE</small><b>{workspace.name}</b><span>{workspace.role==='MEMBER'?'Member access':'Workspace administrator'}</span></div></div><WorkspaceCalendarSettings workspace={workspace}/><div className="settings-link-card"><div><b>Manage workspace directory</b><small>Update the workspace name, invitations, and account membership.</small></div><a href="/workspace/members">Open People <ExternalLink size={14}/></a></div></div>
+  return <div className="settings-section-body"><div className="settings-context-card"><span className="settings-context-icon">W</span><div><small>ACTIVE WORKSPACE</small><b>{workspace.name}</b><span>{workspace.work_role==='MANAGEMENT'?'Management access':workspace.role==='MEMBER'?'Member access':'Workspace administrator'}</span></div></div><WorkspaceCalendarSettings workspace={workspace}/><div className="settings-link-card"><div><b>Manage workspace directory</b><small>Update the workspace name, invitations, and account membership.</small></div><a href="/workspace/members">Open People <ExternalLink size={14}/></a></div></div>
 }
 
 function WorkflowsSettings({workspace}:{workspace:Workspace|null}){
   const client=useQueryClient()
-  const canManage=workspace?.role==='OWNER'||workspace?.role==='ADMIN'
+  const canManage=workspace?.effective_permissions?.manage_tasks??(workspace?.role==='OWNER'||workspace?.role==='ADMIN')
   const statusQuery=useQuery({queryKey:['home-task-statuses',workspace?.id],queryFn:homeApi.statuses,enabled:Boolean(workspace)})
   const spacesQuery=useQuery({queryKey:['hierarchy-spaces',workspace?.id],queryFn:()=>hierarchyApi.spaces(),enabled:Boolean(workspace)})
   const listsQuery=useQuery({queryKey:['hierarchy-lists',workspace?.id],queryFn:()=>hierarchyApi.lists(),enabled:Boolean(workspace)})
@@ -101,7 +105,7 @@ function PrioritySettings({workspace}:{workspace:Workspace|null}){
   useEffect(()=>{const next={...defaultPalette,...(workspace?.priority_colors||{})};setPalette(next);setSaved(next)},[workspace?.id,workspace?.priority_colors])
   const save=useMutation({mutationFn:()=>workspace?workspaceApi.updatePriorityColors(workspace.id,palette):Promise.reject(new Error('Select a workspace.')),onSuccess:async result=>{const next={...defaultPalette,...result.priority_colors};setPalette(next);setSaved(next);client.setQueryData<Workspace[]>(['workspaces'],rows=>rows?.map(row=>row.id===workspace?.id?{...row,priority_colors:next}:row));await client.invalidateQueries({queryKey:['workspaces']});toast.success('Priority colors saved for the workspace.')},onError:error=>toast.error(messageFrom(error,'Could not save priority colors. Check your workspace permissions.'))})
   if(!workspace)return <WorkspaceNeeded/>
-  const canManage=workspace.role==='OWNER'||workspace.role==='ADMIN'
+  const canManage=workspace.effective_permissions?.manage_tasks??(workspace.role==='OWNER'||workspace.role==='ADMIN')
   const changed=Object.keys(palette).some(key=>palette[key as keyof typeof palette]!==saved[key as keyof typeof saved])
   return <div className="settings-section-body"><p className="settings-lead">This palette is shared across tasks, dashboards, and reports in <b>{workspace.name}</b>.</p><section className="settings-settings-card priority-settings-card"><header><span className="settings-option-symbol"><Palette size={17}/></span><div><b>Priority palette</b><small>Choose accessible colors for each task priority.</small></div></header>{(['URGENT','HIGH','NORMAL','LOW'] as const).map(priority=><label className="settings-color-row" key={priority}><span className="settings-color-dot" style={{background:palette[priority]}}/><b>{priority[0]+priority.slice(1).toLowerCase()}</b><code>{palette[priority].toUpperCase()}</code><input type="color" aria-label={`${priority[0]+priority.slice(1).toLowerCase()} priority color`} value={palette[priority]} disabled={!canManage||save.isPending} onChange={event=>setPalette(current=>({...current,[priority]:event.target.value}))}/></label>)}{!canManage&&<p className="settings-permission-note">Only workspace owners and admins can change the shared palette.</p>}<footer><button className="settings-secondary-button" type="button" disabled={!canManage||save.isPending} onClick={()=>setPalette(defaultPalette)}><RotateCcw size={14}/> Reset defaults</button><span/><button className="settings-primary-button" type="button" disabled={!canManage||!changed||save.isPending} onClick={()=>save.mutate()}><Save size={14}/>{save.isPending?'Saving…':'Save colors'}</button></footer></section></div>
 }
@@ -111,7 +115,7 @@ function AccessSettings({workspace}:{workspace:Workspace|null}){
   const members=useQuery({queryKey:['workspace-members',workspace?.id],queryFn:()=>workspaceApi.members(workspace!.id),enabled:Boolean(workspace)})
   const teams=useQuery({queryKey:['workspace-teams',workspace?.id],queryFn:()=>workspaceApi.teams(workspace!.id),enabled:Boolean(workspace)})
   if(!workspace)return <WorkspaceNeeded/>
-  const canManage=workspace.role==='OWNER'||workspace.role==='ADMIN'
+  const canManage=workspace.effective_permissions?.manage_roles??(workspace.role==='OWNER'||workspace.role==='ADMIN')
   return <div className="settings-section-body"><p className="settings-lead">Set a workspace role hierarchy, permissions, and individual access overrides.</p><div className="settings-access-links"><button type="button" onClick={()=>navigate('/workspace/members')}><Users size={15}/> Manage people and invitations <ExternalLink size={13}/></button><button type="button" onClick={()=>navigate('/workspace/teams')}><Activity size={15}/> Manage teams and reporting lines <ExternalLink size={13}/></button></div>{members.isLoading||teams.isLoading?<p className="settings-inline-state">Loading workspace roles…</p>:members.isError||teams.isError?<p className="settings-inline-error">Workspace access details could not be loaded.</p>:<WorkspaceStructureAccess workspace={workspace} members={(members.data||[]) as WorkspaceMember[]} teams={(teams.data||[]) as WorkspaceTeam[]} canManage={canManage}/>}</div>
 }
 

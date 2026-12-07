@@ -4,7 +4,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 
 from apps.home.access import visible_task_filter
 from apps.home.models import HomeTask
-from apps.workspaces.models import TeamMembership, WorkspaceMembership
+from apps.workspaces.models import TeamMembership, WorkspaceMembership, WorkspaceRole
 
 from .models import ChatParticipant, ChatRoom
 
@@ -20,7 +20,7 @@ def can_manage_chat(user, workspace):
 
 def can_access_room(user, room):
     membership = membership_for(user, room.workspace)
-    if not membership:
+    if not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
         return False
     if room.kind == ChatRoom.Kind.CHANNEL:
         return True
@@ -61,6 +61,9 @@ def require_room_access(user, room):
 def task_visible(user, task):
     if task.workspace_id is None:
         return False
+    membership = membership_for(user, task.workspace)
+    if not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
+        return False
     request = SimpleNamespace(user=user, headers={"X-Workspace-ID": str(task.workspace_id)})
     return HomeTask.objects.filter(visible_task_filter(request, task.workspace), pk=task.pk, archived_at__isnull=True).exists()
 
@@ -73,6 +76,10 @@ def require_task_access(user, task):
 def require_task_comment(user, task):
     require_task_access(user, task)
     membership = membership_for(user, task.workspace)
+    from apps.project_planning.policy import canonical_project, role_for
+    project = canonical_project(task)
+    if project and role_for(project, membership) == "VIEWER":
+        raise PermissionDenied("Project viewers cannot post in task conversations.")
     if not membership or not membership.has_permission("comment_tasks"):
         raise PermissionDenied("Your workspace role cannot post in task conversations.")
 

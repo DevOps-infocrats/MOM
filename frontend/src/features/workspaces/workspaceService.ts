@@ -1,9 +1,10 @@
 import { http } from '../../core/api/http'
 
-export type Workspace = { id: string; name: string; slug: string; role: 'OWNER'|'ADMIN'|'MEMBER'; time_zone?: string; work_days?: number[]; workday_start?: string; workday_end?: string; holidays?: string[]; priority_colors?:Partial<Record<'URGENT'|'HIGH'|'NORMAL'|'LOW',string>>; created_at: string; updated_at: string }
+export type WorkRole = 'MANAGEMENT'|'BUSINESS_ANALYST'|'DEVELOPER'
+export type Workspace = { work_role?: WorkRole|null; effective_permissions?: Partial<Record<WorkspacePermissionKey,boolean>>; id: string; name: string; slug: string; role: 'OWNER'|'ADMIN'|'MEMBER'; time_zone?: string; work_days?: number[]; workday_start?: string; workday_end?: string; holidays?: string[]; priority_colors?:Partial<Record<'URGENT'|'HIGH'|'NORMAL'|'LOW',string>>; created_at: string; updated_at: string }
 export type WorkspaceMember = { id: string; workspace_id: string; user_id: string; email: string; full_name: string; role: 'OWNER'|'ADMIN'|'MEMBER'; custom_role_id?:string|null; custom_role_name?:string|null; permission_overrides?:Partial<Record<WorkspacePermissionKey,boolean>>; state: 'ACTIVE'|'SUSPENDED'; manager_id?:string|null; manager_name?:string|null; manager_agent_id?:string|null; manager_agent_name?:string|null; employee_id?:string; phone_number?:string; job_title?:string; department?:string; location?:string; employment_type?:'FULL_TIME'|'PART_TIME'|'CONTRACT'|'INTERN'|'TEMPORARY'|''; start_date?:string|null; last_seen_at?:string|null; joined_at: string }
 export type WorkspacePermissionKey='manage_teams'|'manage_members'|'manage_roles'|'manage_tasks'|'manage_projects'|'manage_project_access'|'approve_reviews'|'view_analytics'|'manage_workspace'|'manage_chat'|'comment_tasks'
-export type WorkspaceRole={id:string;workspace:string;name:string;description:string;parent:string|null;parent_name:string|null;permissions:Partial<Record<WorkspacePermissionKey,boolean>>;created_at:string;updated_at:string}
+export type WorkspaceRole={preset?:WorkRole|null;assignable?:boolean;id:string;workspace:string;name:string;description:string;parent:string|null;parent_name:string|null;permissions:Partial<Record<WorkspacePermissionKey,boolean>>;created_at:string;updated_at:string}
 export type WorkspaceReportingHistory={id:string;employee_name:string;manager_name:string|null;effective_from:string;effective_until:string|null;changed_by_id:string|null}
 export type WorkspaceTeam = { id: string; workspace: string; parent_id: string|null; parent_name: string|null; child_team_count: number; name: string; description: string; member_count: number; is_member: boolean; created_by: string|null; created_at: string; updated_at: string }
 export type WorkspaceAgent = { id:string; workspace_id:string; name:string; description:string; kind:'GENERAL'|'PROJECT_MANAGER'|'RESEARCHER'|'AUTOMATION'|'OTHER'; state:'ACTIVE'|'PAUSED'|'RETIRED'; capabilities:string[]; manager_agent_id?:string|null; manager_agent_name?:string|null; manager_member_id?:string|null; manager_member_name?:string|null; created_by_id:string|null; created_at:string; updated_at:string }
@@ -16,10 +17,10 @@ export type MemberActivityEvent = { id:string; actor:string|null; actor_name:str
 export type TeamStandup = { id:string; team:string; user_id:string; user_name:string; date:string; yesterday:string; today:string; blockers:string; created_at:string; updated_at:string }
 export type TeamBookmark = { id:string; team:string; created_by:string|null; created_by_name:string|null; task_id:string|null; task_title:string|null; label:string; url:string; created_at:string }
 export type WorkspaceTimeOff = { id:string; workspace:string; membership_id:string; user_id:string; user_name:string; start_date:string; end_date:string; kind:'VACATION'|'SICK'|'PERSONAL'|'OTHER'; note:string; created_by:string|null; created_at:string; updated_at:string }
-export type WorkspaceSavedTaskView = { id:string; workspace:string; owner:string; name:string; configuration:{view?:'LIST'|'BOARD'|'CALENDAR'|'TABLE';search?:string;status?:string;priority?:string;sort?:'UPDATED'|'DUE'|'PRIORITY'|'TITLE';show_closed?:boolean;filter?:'all'|'assigned'|'today'|'personal'}; created_at:string; updated_at:string }
+export type WorkspaceSavedTaskView = { id:string; workspace:string; owner:string; name:string; configuration:{view?:'LIST'|'BOARD'|'CALENDAR'|'TABLE'|'GANTT';search?:string;status?:string;priority?:string;sort?:'UPDATED'|'DUE'|'PRIORITY'|'TITLE';show_closed?:boolean;filter?:'all'|'assigned'|'today'|'personal'}; created_at:string; updated_at:string }
 export type WorkspaceAvailability = { user_id:string; start_date:string; end_date:string }
 export type TeamTimesheetEntry = { id:string; task_id:string; task_title:string; task_status:string; user_id:string; user_name:string; duration_minutes:number; note:string; is_billable:boolean; tags:string[]; started_at:string; created_at:string }
-export type WorkspaceInvitation = { id: string; email: string; role: 'ADMIN'|'MEMBER'; created_at: string; expires_at: string; accepted_at: string|null; revoked_at: string|null; token?: string; email_sent?:boolean; account_setup_required?:boolean }
+export type WorkspaceInvitation = { id: string; email: string; role: 'ADMIN'|'MEMBER'; created_at: string; expires_at: string; accepted_at: string|null; revoked_at: string|null; onboarding?: boolean; team_name?: string; delivery_state?: 'PENDING'|'SENT'|'FAILED'|'PREVIEW'|'URL_REQUIRED'|''; last_delivery_attempt_at?: string|null; token?: string; email_sent?:boolean; account_setup_required?:boolean }
 export type WorkspacePresence = { members:WorkspaceMember[]; online_window_seconds:number; observed_at:string }
 export type WorkspacePresenceAnalytics = { date:string; time_zone:string; team_id:string|null; retention_days:number; members_seen:number; hourly:{hour:number;online_count:number}[] }
 type Page<T> = { results: T[] }
@@ -48,8 +49,15 @@ export const workspaceApi = {
   presence: async (id:string) => (await http.get(`/workspaces/${id}/presence/`)).data as WorkspacePresence,
   heartbeat: async (id:string) => (await http.post(`/workspaces/${id}/presence/`)).data as {last_seen_at:string},
   presenceAnalytics: async (id:string,date:string,teamId?:string) => (await http.get(`/workspaces/${id}/presence/analytics/`,{params:{date,...(teamId?{team_id:teamId}:{})}})).data as WorkspacePresenceAnalytics,
-  invitations: async (id: string) => rows<WorkspaceInvitation>((await http.get(`/workspaces/${id}/invitations/`)).data),
+  invitations: async (id: string, teamId?: string) => rows<WorkspaceInvitation>((await http.get(`/workspaces/${id}/invitations/`, {params:{history:1,team_id:teamId}})).data),
   invite: async (id: string, email: string, role: 'ADMIN'|'MEMBER') => (await http.post(`/workspaces/${id}/invitations/`, { email, role })).data as WorkspaceInvitation,
+  emailInvitation: async (id:string, email:string, role:'ADMIN'|'MEMBER', teamId?:string|null) =>
+    (await http.post(`/workspaces/${id}/member-invitations/`,{email,role,team_id:teamId||null})).data as WorkspaceInvitation,
+  resendInvitation: async (id:string, inviteId:string) =>
+    (await http.post(`/workspaces/${id}/invitations/${inviteId}/resend/`)).data as WorkspaceInvitation,
+  previewJoin: async (token:string) => (await http.post('/workspaces/join/', {token,preview:true})).data as {email:string;workspace:string;team:string;sign_in_required:boolean},
+  finishJoin: async (token:string, details:{first_name:string;last_name:string;phone_number:string;password:string;password_confirm:string}) =>
+    (await http.post('/workspaces/join/', {token,...details})).data as {workspace_id:string},
   acceptInvitation: async (token: string) => (await http.post('/workspaces/accept-invitation/', { token })).data as WorkspaceMember,
   revokeInvitation: async (workspaceId: string, invitationId: string) => (await http.post(`/workspaces/${workspaceId}/invitations/${invitationId}/revoke/`)).data as WorkspaceInvitation,
   updateMember: async (workspaceId: string, memberId: string, changes: { role?: 'ADMIN'|'MEMBER'; state?: 'ACTIVE'|'SUSPENDED'; manager_id?:string|null; manager_agent_id?:string|null }) => (await http.patch(`/workspaces/${workspaceId}/members/${memberId}/`, changes)).data as WorkspaceMember,

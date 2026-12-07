@@ -27,6 +27,7 @@ from .serializers import MeetingSerializer
 
 GRAPH = "https://graph.microsoft.com/v1.0"
 SCOPES = "openid profile email offline_access User.Read Calendars.ReadWrite"
+TRANSCRIPT_SCOPES = ("OnlineMeetings.Read", "OnlineMeetingTranscript.Read.All")
 
 
 class TeamsProviderError(APIException):
@@ -152,7 +153,8 @@ def teams_status(request):
         "account": {"name": connection.display_name, "email": connection.external_account_email} if connection else None,
         "connected_at": connection.connected_at if connection else None,
         "last_synced_at": last_sync,
-        "scopes": [scope for scope in (connection.scopes if connection else []) if scope in ("User.Read", "Calendars.ReadWrite")],
+        "scopes": [scope for scope in (connection.scopes if connection else []) if scope in ("User.Read", "Calendars.ReadWrite", *TRANSCRIPT_SCOPES)],
+        "transcripts_enabled": bool(connection and set(TRANSCRIPT_SCOPES) <= {scope.rsplit("/", 1)[-1] for scope in connection.scopes}),
     })
 
 
@@ -163,7 +165,9 @@ def teams_connect(request):
     workspace = active_workspace_for(request)
     active_membership_for(request, workspace)
     try:
-        authorization_url, _ = start_oauth("microsoft", workspace, request.user)
+        provider = providers.get("microsoft")
+        scopes = (*provider.default_scopes, *TRANSCRIPT_SCOPES) if request.data.get("transcripts") is True else None
+        authorization_url, _ = start_oauth("microsoft", workspace, request.user, scopes=scopes)
     except ValidationError:
         raise ValidationError({"teams": "Set Microsoft app credentials, a valid redirect URI, and connector token encryption on the server first."}) from None
     response = Response({"authorization_url": authorization_url})
@@ -275,7 +279,13 @@ def teams_schedule_meeting(request):
     serializer = ScheduleMeetingInput(data=request.data)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
-    attendees = [{"emailAddress": {"address": email}, "type": "required"} for email in data["participants"]]
+    local_data = {key: request.data[key] for key in ("attendees", "time_zone", "location_or_link", "project_id", "template", "sharing", "capture_teams_notes") if key in request.data}
+    local_data.update({key: data[key] for key in ("title", "starts_at", "ends_at", "participants")})
+    local = MeetingSerializer(data=local_data, context={"request": request})
+    local.is_valid(raise_exception=True)
+    structured = local.validated_data.get("attendees")
+    attendees = ([{"emailAddress": {"address": row["email"]}, "type": row["role"].lower()} for row in structured]
+                 if structured is not None else [{"emailAddress": {"address": email}, "type": "required"} for email in data["participants"]])
     payload = {
         "subject": data["title"],
         "start": {"dateTime": data["starts_at"].astimezone(datetime_timezone.utc).isoformat(), "timeZone": "UTC"},
@@ -286,18 +296,16 @@ def teams_schedule_meeting(request):
         "transactionId": str(data["idempotency_key"]),
     }
     event = _graph_request(connection, GRAPH + "/me/events", method="POST", payload=payload)
-    meeting = HomeMeeting.objects.create(
-        workspace=connection.workspace,
-        owner=connection.user,
-        title=data["title"],
-        starts_at=data["starts_at"],
-        ends_at=data["ends_at"],
-        participants=data["participants"],
-        teams_event_id=event["id"],
-        teams_join_url=(event.get("onlineMeeting") or {}).get("joinUrl") or event.get("onlineMeetingUrl", ""),
-        teams_web_url=event.get("webLink", ""),
-        teams_last_synced_at=timezone.now(),
-    )
+    with transaction.atomic():
+        # Graph's transaction ID gets the same event on a retry. Avoid duplicate local records too.
+        IntegrationConnection.objects.select_for_update().get(pk=connection.pk)
+        meeting = HomeMeeting.objects.filter(workspace=connection.workspace, owner=connection.user, teams_event_id=event["id"]).first()
+        if meeting is None:
+            meeting = local.save(
+                workspace=connection.workspace, owner=connection.user, teams_event_id=event["id"],
+                teams_join_url=(event.get("onlineMeeting") or {}).get("joinUrl") or event.get("onlineMeetingUrl", ""),
+                teams_web_url=event.get("webLink", ""), teams_last_synced_at=timezone.now(),
+            )
     return Response(MeetingSerializer(meeting, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
 

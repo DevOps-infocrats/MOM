@@ -8,3 +8,5 @@ psycopg[binary]>=3.2,<4
 channels[daphne]>=4.3,<5
 channels_redis>=4.2,<5
 django-storages[s3]>=1.14,<2
+nh3>=0.3,<0.4
+tzdata>=2025.2

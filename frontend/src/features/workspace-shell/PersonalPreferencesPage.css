@@ -1,0 +1,65 @@
+.preferences-page { --pref-text:#252a45; --pref-muted:#536079; --pref-border:#dfe5f0; --pref-bg:#fff; }
+.workboard-app.dark .preferences-page { --pref-text:#edf0fc; --pref-muted:#b9c3df; --pref-border:#444c66; --pref-bg:#232839; }
+.preferences-card { min-width:0; padding:16px 18px; display:grid; gap:13px; border:1px solid var(--pref-border); border-radius:13px; background:var(--pref-bg); color:var(--pref-text); }
+.preferences-card > header { display:flex; gap:9px; align-items:flex-start; }
+.preferences-card > header > svg { margin-top:2px; color:var(--personal-accent); flex:none; }
+.workboard-app.dark .preferences-card > header > svg { color:var(--personal-accent-soft); }
+.preferences-card h3 { margin:0 0 3px; font-size:15px; }
+.preferences-card header p { margin:0; font-size:12px; color:var(--pref-muted); line-height:1.5; }
+.preferences-card fieldset { border:0; padding:0; margin:0; min-inline-size:0; }
+.preferences-card legend { margin:0 0 7px; padding:0; font-size:12px; font-weight:700; }
+.preferences-theme-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.preferences-theme-choice { position:relative; min-width:0; cursor:pointer; display:grid; gap:5px; border:1px solid var(--pref-border); border-radius:9px; padding:8px; }
+.preferences-theme-choice input { position:absolute; top:11px; right:11px; opacity:0; }
+.preferences-theme-choice:has(input:checked),.preferences-accent-choice:has(input:checked) { border-color:var(--personal-accent); box-shadow:0 0 0 1px var(--personal-accent); }
+.preferences-card :is(label:has(input:focus-visible),a:focus-visible),.preferences-footer button:focus-visible { outline:2px solid #8268ef; outline-offset:3px; }
+.preferences-theme-choice strong { display:flex; align-items:center; gap:5px; font-size:13px; }
+.preferences-theme-choice small { color:var(--pref-muted); font-size:11px; line-height:1.35; }
+.preferences-theme-sample { height:39px; border-radius:6px; border:1px solid #77849a44; background:#f0f2f9; display:grid; grid-template-columns:18px 1fr 1fr; gap:4px; align-items:stretch; padding:6px; }
+.preferences-theme-sample span { border-radius:3px; background:#847bd0; }
+.preferences-theme-sample i { height:16px; border-radius:3px; background:#fff; align-self:center; }
+.preferences-theme-sample.dark { background:#30364b; }
+.preferences-theme-sample.dark i,.preferences-theme-sample.system i:last-child { background:#525c79; }
+.preferences-theme-sample.system { background:linear-gradient(110deg,#eaedf8 50%,#30364b 50%); }
+.preferences-accents,.preferences-team-choices,.preferences-links { display:flex; flex-wrap:wrap; gap:7px; align-items:center; }
+.preferences-accent-choice,.preferences-team-choices label { display:inline-flex; align-items:center; gap:6px; position:relative; padding:6px 9px; cursor:pointer; border:1px solid var(--pref-border); border-radius:7px; min-height:34px; font-size:12px; }
+.preferences-accent-choice input { position:absolute; opacity:0; }
+.preferences-accent-choice span { display:grid; place-items:center; width:18px; height:18px; border-radius:50%; color:white; background:var(--sample-color); }
+.preferences-team-choices input,.preferences-check input { accent-color:var(--personal-accent); margin:0; flex:none; }
+.preferences-links a { color:var(--personal-accent-ink); font-size:12px; font-weight:700; text-decoration:underline; text-underline-offset:2px; margin-right:6px; }
+.workboard-app.dark .preferences-links a { color:var(--personal-accent-soft); }
+.preferences-check { display:flex; align-items:flex-start; gap:9px; font-size:13px; cursor:pointer; }
+.preferences-check input { margin-top:3px; }
+.preferences-check span { display:grid; gap:3px; }
+.preferences-check strong { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.preferences-check small { color:var(--pref-muted); line-height:1.4; }
+.preferences-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.preferences-footer small,.preferences-footer button { display:inline-flex; align-items:center; gap:6px; color:var(--pref-muted); }
+.preferences-footer button { min-height:34px; background:var(--pref-bg); border:1px solid var(--pref-border); border-radius:7px; padding:5px 9px; }
+.workboard-app[data-personal-accent]:not([data-personal-accent="violet"]) :is(.home-primary,.workspace-new-task,.overview-new-task,.task-create-submit,.rail-logo) { background:var(--personal-accent); color:#fff; }
+.workboard-app[data-personal-accent]:not([data-personal-accent="violet"]) :is(.home-primary,.workspace-new-task,.overview-new-task,.task-create-submit):hover { background:var(--personal-accent-strong); }
+.workboard-app[data-personal-accent]:not([data-personal-accent="violet"]) .home-nav .home-nav-groups .home-nav-link.selected,
+.workboard-app[data-personal-accent]:not([data-personal-accent="violet"]) .settings-nav-group button.selected { background:var(--personal-accent-soft); color:var(--personal-accent-ink); }
+.workboard-app[data-personal-accent]:not([data-personal-accent="violet"]) .workspace-unread-dot { background:var(--personal-accent); }
+@media(max-width:540px) {
+  .preferences-card { padding:12px; }
+  .preferences-theme-grid { grid-template-columns:1fr; }
+  .preferences-theme-choice { grid-template-columns:44px 1fr; align-items:center; }
+  .preferences-theme-choice small { grid-column:2; }
+  .preferences-theme-sample { grid-row:span 2; grid-template-columns:8px 1fr; padding:4px; height:32px; }
+  .preferences-theme-sample i:last-child { display:none; }
+}
+
+/* Make the secondary settings sit alongside one another when space allows. */
+.preferences-page { container: preferences / inline-size; gap:12px; }
+.preferences-card { padding-block:13px; gap:11px; }
+.workboard-app.dark .preferences-page { --pref-bg:#252b3b; --pref-border:#3a4359; }
+.workboard-app.dark .preferences-card > header > svg { color:#cdc2ff; }
+.preferences-secondary { display:grid; gap:12px; }
+@container preferences (min-width:640px) {
+  .preferences-secondary { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:stretch; }
+}
+@media (max-width:640px) {
+  .preferences-page > .settings-lead { font-size:12px; }
+  .preferences-card { padding-inline:12px; }
+}

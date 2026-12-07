@@ -12,10 +12,7 @@ coverage.xml
 
 # Local configuration, credentials, and runtime data
 .env.*
-!.env.example
-!.env.docker.example
 *.env
-!*.env.example
 *.pem
 *.key
 *.p12
@@ -40,3 +37,16 @@ Thumbs.db
 deployment/
 docker-compose.yml
 .env
+
+# Keep configuration and internal documentation local.
+.env
+.env.*
+*.env
+*.env.*
+compose*.yaml
+compose*.yml
+docker-compose*.yaml
+docker-compose*.yml
+/docs/
+/DEPLOYMENT.md
+*.tsbuildinfo

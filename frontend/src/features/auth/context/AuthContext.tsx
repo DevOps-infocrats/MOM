@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { clearTokens } from '../../../core/api/tokenStore'
-import { restoreUser, signIn, signOut, signUp } from '../services/authService'
+import { restoreUser, signIn, signOut, signUp, updateDisplayName } from '../services/authService'
 import type { UserProfile } from '../types/auth'
 
 type AuthContextValue = {
@@ -9,6 +9,7 @@ type AuthContextValue = {
   login: (email: string, password: string, remember: boolean) => Promise<void>
   register: (email: string, name: string, password: string, confirmation: string) => Promise<void>
   logout: () => Promise<void>
+  saveDisplayName: (name: string) => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -37,7 +38,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try { await signOut() } finally { setUser(null) }
   }, [])
 
-  const value = useMemo(() => ({ user, loading, login, register, logout }), [user, loading, login, register, logout])
+  const saveDisplayName = useCallback(async (name: string) => {
+    const updated = await updateDisplayName(name)
+    setUser(current => current?.id === updated.id ? updated : current)
+  }, [])
+
+  const value = useMemo(() => ({ user, loading, login, register, logout, saveDisplayName }), [user, loading, login, register, logout, saveDisplayName])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

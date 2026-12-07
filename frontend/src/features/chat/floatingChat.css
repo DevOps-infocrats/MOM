@@ -1,0 +1,165 @@
+.floating-chat {
+  --chat-right: max(14px, env(safe-area-inset-right));
+  --chat-bottom: max(14px, env(safe-area-inset-bottom));
+  --chat-button-size: 56px;
+  position: fixed;
+  right: var(--chat-right);
+  bottom: var(--chat-bottom);
+  z-index: 38;
+}
+.floating-chat-launcher {
+  display: grid;
+  place-items: center;
+  width: var(--chat-button-size);
+  height: var(--chat-button-size);
+  border: 1px solid #4939ca;
+  border-radius: 50%;
+  background: #5844e7;
+  color: #fff;
+  box-shadow: 0 6px 18px #3327a454;
+  cursor: pointer;
+}
+.floating-chat-launcher:hover { background: #4836ce; }
+.floating-chat :is(button, a, select):focus-visible { outline: 2px solid #7968fd; outline-offset: 2px; }
+.floating-chat-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--chat-button-size) + 10px);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(var(--chat-width, 390px), calc(100vw - var(--chat-right) - max(14px, env(safe-area-inset-left))));
+  height: min(var(--chat-height, 510px), calc(100dvh - var(--chat-bottom) - var(--chat-button-size) - 24px));
+  overflow: hidden;
+  border: 1px solid #e2e5ee;
+  border-radius: 16px;
+  background: #fff;
+  color: #293043;
+  box-shadow: 0 16px 48px #1c254133;
+}
+.floating-chat-panel[hidden] { display: none; }
+.floating-chat-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  color: #5141cf;
+  border-bottom: 1px solid #e9eaf3;
+}
+.floating-chat-header h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 700; color: #293043; }
+.floating-chat-action {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.floating-chat-action:hover { background: #f0eeff; }
+.floating-chat-room-picker { padding: 8px 12px; }
+.floating-chat-room-picker select {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 1px solid #dfe3ed;
+  border-radius: 8px;
+  background: #fff;
+  color: #293043;
+  font: inherit;
+  font-size: 13px;
+}
+.floating-chat-content { flex: 1; min-height: 0; min-width: 0; }
+.floating-chat-content .chat-conversation { height: 100%; min-height: 0; }
+.floating-chat-content .chat-conversation-header { min-height: 48px; padding: 6px 12px; }
+.floating-chat-content .chat-conversation-heading h2 { font-size: 14px; }
+.floating-chat-content .chat-conversation-heading p,
+.floating-chat-content .chat-composer-tools > small { display: none; }
+.floating-chat-content .chat-message-list { padding: 12px; }
+.floating-chat-content .chat-composer { margin: 8px; }
+.floating-chat-content .chat-mention-menu { width: min(260px, 63vw); }
+.floating-chat-content .chat-composer > textarea { min-height: 44px; max-height: 96px; }
+.floating-chat-content :is(.chat-empty, .chat-state) { min-height: min(110px, 100%); }
+.floating-chat-state { display: grid; height: 100%; place-content: center; padding: 12px; text-align: center; font-size: 13px; }
+.floating-chat-state a { color: #5141cf; text-decoration: underline; }
+.floating-chat-state button { color: #5141cf; background: #f0eeff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.workboard-app.dark .floating-chat-panel,
+.workboard-app.dark .floating-chat-room-picker select { color: #e5e7ee; background: #171b27; border-color: #394054; }
+.workboard-app.dark .floating-chat-header { color: #c7beff; border-color: #394054; }
+.workboard-app.dark .floating-chat-header h2 { color: #f1f0fc; }
+.workboard-app.dark .floating-chat-action:hover { background: #302a52; }
+.workboard-app.dark .floating-chat-state a { color: #c7beff; }
+
+/* Resize from the corner opposite the anchored launcher. */
+.floating-chat-resize {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: start;
+  width: 26px;
+  height: 26px;
+  padding: 3px;
+  border: 0;
+  border-radius: 0 0 8px 0;
+  background: transparent;
+  color: #6655b8;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.floating-chat-resize:hover { background: #ece8ff; }
+.floating-chat-resize:focus-visible { outline-offset: -3px !important; }
+.floating-chat-header { flex-shrink: 0; padding-left: 26px; background: #faf9ff; }
+.floating-chat-room-picker { flex-shrink: 0; }
+.workboard-app.dark .floating-chat-header { background: #211e33; }
+.workboard-app.dark .floating-chat-resize { color: #c7beff; }
+.workboard-app.dark .floating-chat-resize:hover { background: #302a52; }
+@media (max-width: 480px), (max-height: 480px) {
+  .floating-chat-resize, .floating-chat-expand { display: none; }
+  .floating-chat-panel { width: calc(100vw - var(--chat-right) - max(14px, env(safe-area-inset-left))); }
+  .floating-chat-header { padding-left: 12px; }
+}
+.floating-chat-content[hidden] { display: none; }
+.floating-chat-inbox { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.floating-inbox-toolbar { display: flex; align-items: center; gap: 8px; padding: 12px 12px 6px; }
+.floating-inbox-search {
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px;
+  padding: 0 12px; border: 1px solid #dfe4ef; border-radius: 10px; background: #f7f7fb; color: #626c81;
+}
+.floating-inbox-search input { width: 100%; min-width: 0; min-height: 36px; border: 0; outline: none; background: transparent; color: inherit; font: inherit; font-size: 13px; }
+.floating-inbox-search:focus-within { border-color: #7968fd; box-shadow: 0 0 0 2px #7968fd30; }
+.floating-chat-new {
+  display: grid; width: 38px; height: 38px; place-items: center; border: 0; border-radius: 10px;
+  background: #ede9ff; color: #4e3fc1; cursor: pointer;
+}
+.floating-chat-filters { display: flex; gap: 6px; padding: 3px 12px 8px; }
+.floating-chat-filters button {
+  padding: 5px 11px; border: 1px solid #e1e4ed; border-radius: 16px; background: transparent; color: inherit; font-size: 12px; cursor: pointer;
+}
+.floating-chat-filters button[aria-pressed="true"] { border-color: #dcd3ff; background: #ede9ff; color: #403191; font-weight: 700; }
+.floating-inbox-list { overflow: auto; margin: 0; padding: 0 7px; list-style: none; overscroll-behavior: contain; }
+.floating-inbox-row {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; width: 100%; min-height: 62px;
+  align-items: center; gap: 9px; padding: 8px; border: 0; border-bottom: 1px solid #eceef4; border-radius: 7px;
+  background: transparent; color: inherit; text-align: left; cursor: pointer;
+}
+.floating-inbox-row:hover, .floating-inbox-row:focus-visible { background: #f7f5ff; }
+.floating-inbox-avatar { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: #ece8ff; color: #5747c8; font-size: 13px; font-weight: 700; }
+.floating-inbox-summary, .floating-inbox-meta { display: flex; flex-direction: column; gap: 3px; }
+.floating-inbox-summary b, .floating-inbox-summary small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.floating-inbox-summary b { font-size: 13px; }
+.floating-inbox-summary small, .floating-inbox-meta time { color: #626c81; font-size: 11px; }
+.floating-inbox-meta { align-items: flex-end; }
+.floating-inbox-unread { min-width: 19px; padding: 2px 5px; border-radius: 11px; background: #5844e7; color: #fff; text-align: center; font-weight: 700; font-size: 10px; }
+.floating-inbox-notice { margin: 16px 12px; color: #626c81; text-align: center; font-size: 13px; }
+.floating-inbox-notice button { border: 0; background: transparent; color: inherit; cursor: pointer; text-decoration: underline; }
+.floating-chat-content .chat-composer { margin: 7px 8px; }
+.floating-chat-content .chat-composer > textarea { min-height: 32px; }
+.workboard-app.dark .floating-inbox-search { background: #222838; color: #e5e7ee; border-color: #394054; }
+.workboard-app.dark .floating-inbox-row { border-color: #303647; }
+.workboard-app.dark .floating-inbox-row:hover, .workboard-app.dark .floating-inbox-row:focus-visible { background: #282338; }
+.workboard-app.dark .floating-inbox-summary small, .workboard-app.dark .floating-inbox-meta time,
+.workboard-app.dark .floating-inbox-notice { color: #aeb7ca; }

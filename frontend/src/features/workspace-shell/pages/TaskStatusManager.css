@@ -1,0 +1,46 @@
+.task-status-manager .task-status-manager-trigger {
+  display:inline-flex; align-items:center; gap:7px; padding:6px 10px; min-height:36px;
+  border:1px solid #dce3ef; border-radius:8px; color:#394660; background:#fff;
+  font:inherit; font-weight:650; cursor:pointer;
+}
+.task-status-manager .task-status-manager-trigger span { font-size:10px; color:#596781; white-space:nowrap; }
+.workboard-app.dark .task-status-manager .task-status-manager-trigger { background:#252b3a; color:#edf1fb; border-color:#465069; }
+.workboard-app.dark .task-status-manager .task-status-manager-trigger span { color:#c3cce3; }
+.task-status-manager-trigger:focus-visible,.task-status-manager-dialog :is(button, input, select):focus-visible {
+  outline:2px solid #8a73f2; outline-offset:2px;
+}
+.task-status-manager-dialog {
+  width:min(700px,calc(100vw - 24px)); max-width:none; max-height:calc(100dvh - 24px); box-sizing:border-box;
+  overflow:hidden; padding:0; margin:auto; border:1px solid #dce3ef; border-radius:15px;
+  background:#fff; color:#25344f; box-shadow:0 22px 66px #10142550; font-family:inherit;
+}
+.task-status-manager-dialog[open] { display:flex; flex-direction:column; }
+.task-status-manager-dialog::backdrop { background:#0b112588; }
+.task-status-manager-dialog .task-status-manager-head { align-items:center; padding:14px 17px; margin:0; border-bottom:1px solid #e2e7f0; flex:none; }
+.task-status-manager-dialog .task-status-manager-head h2 { font-size:19px; line-height:1.2; }
+.task-status-manager-dialog .task-status-manager-head span { font-size:11px; font-weight:650; color:#566783; }
+.task-status-manager-dialog .task-status-manager-head > button { width:37px; height:37px; flex:none; }
+.task-status-manager-body { min-height:0; overflow:auto; padding:12px 17px; overscroll-behavior:contain; }
+.task-status-manager-body > p { margin:0 0 10px; font-size:12px; color:#53627b; line-height:1.45; }
+.task-status-manager-dialog .task-status-groups { min-width:0; }
+.task-status-manager-dialog .task-status-group { min-width:0; }
+.task-status-manager-dialog .task-status-group > header button { min-width:34px; min-height:34px; }
+.task-status-manager-dialog .task-status-group h3 { font-size:13px; }
+.task-status-manager-dialog .task-status-built-in small { color:#586985; }
+.task-status-manager-dialog .task-status-setting { min-width:0; }
+.task-status-manager-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 17px; border-top:1px solid #e2e7f0; flex:none; }
+.task-status-manager-footer span { font-size:12px; color:#53647f; }
+.task-status-manager-footer button { min-height:36px; }
+.workboard-app.dark .task-status-manager-dialog { background:#242a39; color:#f0f3fd; border-color:#475169; color-scheme:dark; }
+.workboard-app.dark .task-status-manager-dialog :is(.task-status-manager-head,.task-status-manager-footer) { border-color:#424b61; }
+.workboard-app.dark .task-status-manager-dialog :is(.task-status-manager-head span,.task-status-manager-body > p,.task-status-manager-footer span,.task-status-built-in small) { color:#bdc9e3; }
+.workboard-app.dark .task-status-manager-dialog .task-status-group { background:#222735; border-color:#45516a; }
+.workboard-app.dark .task-status-manager-dialog .task-status-group h3 { color:#edf2ff; }
+.workboard-app.dark .task-status-manager-dialog .task-status-group > header button { background:#343c53; color:#e8ddff; }
+@media(max-width:560px) {
+  .task-status-manager-dialog .task-status-groups { grid-template-columns:1fr; }
+  .task-status-manager-dialog .task-status-setting { display:flex; flex-wrap:wrap; }
+  .task-status-manager-dialog .task-status-setting > input:not([type=color]),.task-status-manager-dialog .task-status-setting > select { flex:1 1 100%; }
+  .task-status-manager-dialog .task-status-create { grid-template-columns:minmax(0,1fr) max-content; }
+  .task-status-manager-dialog .task-status-create button { grid-column:1 / -1; justify-content:center; }
+}

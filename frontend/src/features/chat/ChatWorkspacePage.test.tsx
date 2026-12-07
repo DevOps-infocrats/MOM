@@ -77,4 +77,30 @@ describe('Workspace chat', () => {
     expect(chatApi.roomMessages).toHaveBeenCalledWith('room-general')
     expect(chatApi.roomMessages).toHaveBeenCalledWith('room-planning')
   })
+
+  it('uses the shared bubble layout, unread filter, and chat search on the full page', async () => {
+    const user = userEvent.setup()
+    vi.mocked(chatApi.rooms).mockResolvedValue([room, { ...secondRoom, unread_count: 2 }])
+    const sent = {
+      id: 'msg-owner', author: 'user-1', author_name: 'Portal Member', body: 'Sent text', parent: null,
+      reply_count: 0, edited_at: null, deleted_at: null, mentioned_user_ids: [], attachments: [], reactions: [],
+      created_at: '2026-12-04T09:00:00Z',
+    }
+    vi.mocked(chatApi.roomMessages).mockResolvedValue({
+      results: [sent, { ...sent, id: 'msg-other', author: 'user-2', author_name: 'Asha Nair', body: 'Received text' }],
+      has_more: false,
+    })
+    renderChat()
+    const sentRow = (await screen.findByText('Sent text')).closest('article')
+    const receivedRow = screen.getByText('Received text').closest('article')
+    expect(sentRow).toHaveClass('mine')
+    expect(receivedRow).not.toHaveClass('mine')
+    expect(sentRow?.closest('.chat-messaging-layout')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add emoji' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Unread' }))
+    expect(screen.getByRole('button', { name: /Planning/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /General/ })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: 'Search chats' }), 'Unknown')
+    expect(screen.getByText('No matching chats.')).toBeInTheDocument()
+  })
 })

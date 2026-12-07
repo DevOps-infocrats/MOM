@@ -590,3 +590,86 @@
 .workboard-app.dark .task-read-property,.workboard-app.dark .task-read-description,.workboard-app.dark .task-read-time h3,.workboard-app.dark .task-read-time-actions{color:#c6cedb}
 .workboard-app.dark .task-edit-button,.workboard-app.dark .task-subtask-add input,.workboard-app.dark .task-subtask-add button{border-color:#414857;background:#242934;color:#e1e6ef}
 @media(max-width:900px){.task-read-body{display:flex;flex-direction:column;overflow:auto}.task-read-main{flex:0 0 auto;overflow:visible;padding:26px 18px}.task-read-sidebar{flex:0 0 auto;overflow:visible;border-top:1px solid #e5e8ee;border-left:0}.task-read-time{max-width:520px}}
+
+/* The property sidebar scrolls independently. Align the menu inward so its buttons do not clip. */
+.task-read-status-property .task-status-popover { left:auto; right:0; width:clamp(158px,20vw,230px); }
+.task-activity ol { margin:0; padding:0; list-style:none; display:grid; }
+.task-activity li { padding:10px 0; border-bottom:1px solid #8883; }
+.task-activity li>div { display:flex; gap:10px; flex-wrap:wrap; align-items:baseline; }
+.task-activity li>small { display:block; opacity:.8; margin-top:3px; }
+
+
+/* My Tasks detail drawer: the working view stays visible on wide screens. */
+.task-workspace-backdrop.task-workspace-docked {
+  position: fixed; z-index: 65; inset: 66px 12px 12px auto;
+  width: min(830px, calc(100dvw - 300px)); border: 1px solid #d9dfea; border-radius: 14px;
+  box-shadow: -12px 14px 46px #171a352e;
+}
+.task-workspace-docked > .task-workspace { overflow: hidden; border-radius: inherit; }
+.task-workspace-docked .task-workspace-header { padding: 0 14px; gap: 8px; }
+.task-workspace-docked .task-workspace-crumbs { gap: 6px; }
+.task-workspace-docked .task-workspace-crumbs > strong { overflow: hidden; text-overflow: ellipsis; }
+.task-workspace-docked .task-workspace-crumbs > span { max-width: 105px; overflow: hidden; text-overflow: ellipsis; }
+.task-workspace-docked .task-workspace-actions { flex: none; gap: 5px; }
+.task-workspace-docked .task-read-body { grid-template-columns: minmax(0, 1fr) minmax(218px, 34%); }
+.task-workspace-docked .task-read-main { padding: 23px 20px 30px; }
+.task-workspace-docked .task-read-main > h1 { margin-bottom: 18px; font-size: clamp(22px, 2vw, 28px); }
+.task-workspace-docked .task-read-sidebar { padding: 21px 14px; }
+.task-workspace-docked .task-workspace-read .task-read-property { min-width: 0; }
+.task-workspace-docked .task-workspace:not(.task-workspace-read) .task-workspace-body { grid-template-columns: minmax(0, 1fr) 235px; }
+.task-workspace-docked .task-detail-main { padding: 18px; }
+.task-workspace-docked .task-detail-properties { grid-template-columns: minmax(0, 1fr); }
+.task-workspace-docked :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid #8b78fa; outline-offset: 2px; }
+.task-workspace-docked.is-dark { border-color: #454d63; }
+.task-workspace-backdrop.is-dark :is(.task-workspace,.task-workspace-header,.task-comments-panel,.task-detail-savebar) { background: #1e2230; color: #eef1f7; border-color: #414a62; }
+.task-workspace-backdrop.is-dark :is(.task-workspace-crumbs > span,.task-workspace-crumbs > strong,.task-read-main > h1,.task-read-property > b,.task-detail-title,.task-detail-section h2,.task-icon-button) { color: #eef1f7; }
+.task-workspace-backdrop.is-dark :is(.task-read-sidebar,.task-read-time,.task-read-description,.task-copy-id) { background: #272d3c; color: #e1e6f2; border-color: #454d63; }
+.task-workspace-backdrop.is-dark :is(.task-read-section,.task-read-property,.task-detail-properties) { border-color: #454d63; }
+.task-workspace-backdrop.is-dark :is(.task-read-sidebar > h2,.task-read-property > span,.task-read-section small) { color: #c2cade; }
+@media (max-width: 1050px) {
+  .task-workspace-backdrop.task-workspace-docked { width: min(680px, calc(100dvw - 160px)); }
+  .task-workspace-docked :is(.task-read-body,.task-workspace:not(.task-workspace-read) .task-workspace-body) { display: flex; flex-direction: column; overflow: auto; }
+  .task-workspace-docked :is(.task-read-main,.task-read-sidebar,.task-detail-main,.task-comments-panel) { flex: 0 0 auto; overflow: visible; }
+}
+@media (max-width: 720px) {
+  .task-workspace-backdrop.task-workspace-docked { inset: 56px 0 0; width: 100dvw; border-radius: 0; }
+  .task-workspace-docked :is(.task-copy-id,.task-panel-expand,.task-workspace-crumbs > span) { display: none; }
+}
+.task-workspace-backdrop.is-dark :is(.task-panel-expand,.task-edit-button,.task-secondary-button,.task-read-time input,.task-read-property select) {
+  background: #2a3143; border-color: #56627b; color: #eef1f7;
+}
+.task-workspace-backdrop.is-dark .task-icon-button:hover { background: #39435c; color: #fff; }
+.task-workspace-backdrop.is-dark :is(.task-read-time h3,.task-read-time input::placeholder,.task-read-section h2) { color: #bec8df; opacity: 1; }
+.task-workspace-backdrop.is-dark :is(.chat-conversation,.chat-conversation-header,.chat-composer) {
+  background: #171b27; color: #e7e9f0; border-color: #343d50;
+}
+.task-workspace-backdrop.is-dark :is(.chat-conversation-heading h2,.chat-message-content > header b,.chat-message-content > p,.chat-attachment b) { color: #e1e4ec; }
+
+/* Overview opens a real dialog instead of replacing the board viewport. */
+dialog.task-workspace-backdrop.task-workspace-popup {
+  position:fixed;inset:0;margin:auto;
+  box-sizing:border-box;width:min(1080px,calc(100dvw - 48px));max-width:none;
+  height:min(790px,calc(100dvh - 48px));max-height:none;
+  padding:0;overflow:hidden;border:1px solid #e1e5f0;border-radius:18px;
+  box-shadow:0 30px 88px #111b4966;background:#fff;
+}
+dialog.task-workspace-popup::backdrop{background:#18244480}
+dialog.task-workspace-backdrop.task-workspace-popup.is-dark{background:#1e2230;border-color:#414a62}
+dialog.task-workspace-popup .task-workspace-header{flex:0 0 58px;gap:8px;padding:0 clamp(10px,2vw,24px)}
+dialog.task-workspace-popup .task-workspace-crumbs{flex:1;overflow:hidden;gap:8px}
+dialog.task-workspace-popup .task-workspace-crumbs > strong{overflow:hidden;text-overflow:ellipsis}
+dialog.task-workspace-popup .task-workspace-actions{flex:none;gap:6px}
+dialog.task-workspace-popup .task-read-body{grid-template-columns:minmax(0,1fr) minmax(230px,30%);overscroll-behavior:contain}
+dialog.task-workspace-popup .task-workspace-body{grid-template-columns:minmax(0,1fr) minmax(240px,30%);overscroll-behavior:contain}
+dialog.task-workspace-popup :is(.task-read-main,.task-read-sidebar,.task-detail-main,.task-comments-panel){overscroll-behavior:contain}
+dialog.task-workspace-popup .task-read-main,dialog.task-workspace-popup .task-detail-main{padding:24px clamp(14px,2.8vw,34px)}
+dialog.task-workspace-popup :focus-visible{outline:2px solid #7560ea;outline-offset:2px}
+@media(max-width:680px){
+  dialog.task-workspace-backdrop.task-workspace-popup{width:calc(100dvw - 14px);height:calc(100dvh - 18px);border-radius:13px}
+  dialog.task-workspace-popup .task-workspace-crumbs > span,
+  dialog.task-workspace-popup .task-copy-id{display:none}
+  dialog.task-workspace-popup .task-workspace-header .task-icon-button{flex:0 0 34px;width:34px}
+  dialog.task-workspace-popup :is(.task-read-body,.task-workspace-body){display:flex;flex-direction:column;overflow:auto}
+  dialog.task-workspace-popup :is(.task-read-main,.task-read-sidebar,.task-detail-main,.task-comments-panel){flex:0 0 auto;overflow:visible}
+  dialog.task-workspace-popup .task-read-sidebar{padding:18px 14px}
+}

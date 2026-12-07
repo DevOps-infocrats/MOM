@@ -79,12 +79,24 @@ def _scope_chain(obj):
 
 
 def can_access_scope(request, obj, *, write=False):
+    from apps.project_planning.policy import MANAGE, project_on_chain, role_for
     space = obj.space
+    membership = active_membership_for(request, space.workspace)
+    chain = _scope_chain(obj)
+    project = project_on_chain(request, chain, space.workspace_id)
+    if project:
+        role = role_for(project, membership)
+        if not role or project.archived_at or space.archived_at or project.root_folder.archived_at:
+            return False
+        if write and (role not in MANAGE or getattr(request, "_project_planning_write", None) != project.id):
+            return False
     if _workspace_admin(request, space.workspace):
         return True
     if not (accessible_spaces(request, write=write, workspace=space.workspace).filter(pk=space.pk).exists()):
         return False
-    for scope in _scope_chain(obj):
+    for scope in chain:
+        if project and scope.pk == project.root_folder_id:
+            continue  # Project grants, not generic folder permissions, authorize this root.
         if scope.visibility != "PRIVATE":
             continue
         grants = ScopeAccessGrant.objects.filter(user=request.user)

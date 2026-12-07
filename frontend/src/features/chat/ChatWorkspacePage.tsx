@@ -23,6 +23,8 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
   const [newName, setNewName] = useState('')
   const [selectedPeople, setSelectedPeople] = useState<string[]>([])
   const [addingPeople, setAddingPeople] = useState(false)
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const [searchMode, setSearchMode] = useState<'chats' | 'messages'>('chats')
   const [searchText, setSearchText] = useState('')
   const workspaceMembers = useQuery({ queryKey: ['workspace-members', workspaceId], queryFn: () => workspaceApi.members(workspaceId), enabled: !!workspaceId })
   const workspaceRoles = useQuery({ queryKey: ['workspace-roles', workspaceId], queryFn: () => workspaceApi.roles(workspaceId), enabled: !!workspaceId })
@@ -38,7 +40,7 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
     realtimeHandler.current = handler
     return () => { if (realtimeHandler.current === handler) realtimeHandler.current = () => undefined }
   }, [])
-  const search = useQuery({ queryKey: ['chat-search', workspaceId, searchText], queryFn: () => chatApi.search(searchText.trim()), enabled: searchText.trim().length >= 2, staleTime: 10000 })
+  const search = useQuery({ queryKey: ['chat-search', workspaceId, searchText], queryFn: () => chatApi.search(searchText.trim()), enabled: searchMode === 'messages' && searchText.trim().length >= 2, staleTime: 10000 })
   const currentMembership = members.find(member => member.user_id === currentUserId)
   const channelPermission = (membership?: WorkspaceMember, roles: WorkspaceRole[] = []) => {
     if (!membership) return false
@@ -97,11 +99,18 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
 
   const createOpen = (kind: NewChatKind) => { setAddingPeople(false); setNewKind(kind); setSelectedPeople([]); setNewName('') }
   const addToCurrentGroup = () => { setAddingPeople(true); setNewKind('GROUP'); setSelectedPeople([]); setNewName('') }
-  const roomGroups = useMemo(() => ({
-    channels: rooms.data?.filter(room => room.kind === 'CHANNEL') || [],
-    teams: rooms.data?.filter(room => room.kind === 'TEAM') || [],
-    direct: rooms.data?.filter(room => room.kind === 'DIRECT' || room.kind === 'GROUP') || [],
-  }), [rooms.data])
+  const filteredRooms = useMemo(() => {
+    const term = searchMode === 'chats' ? searchText.trim().toLocaleLowerCase() : ''
+    return (rooms.data || []).filter(room => (!unreadOnly || room.unread_count > 0) && room.name.toLocaleLowerCase().includes(term))
+      .sort((a, b) => (b.last_message?.created_at || b.created_at).localeCompare(a.last_message?.created_at || a.created_at))
+  }, [rooms.data, unreadOnly, searchMode, searchText])
+  const roomGroups = {
+    channels: filteredRooms.filter(room => room.kind === 'CHANNEL'),
+    teams: filteredRooms.filter(room => room.kind === 'TEAM'),
+    direct: filteredRooms.filter(room => room.kind === 'DIRECT' || room.kind === 'GROUP'),
+  }
+  const isFiltering = unreadOnly || (searchMode === 'chats' && !!searchText.trim())
+  const switchSearch = () => { setSearchText(''); setSearchMode(mode => mode === 'chats' ? 'messages' : 'chats') }
 
   const openSearchResult = (result: NonNullable<typeof search.data>[number]) => {
     setSearchText('')
@@ -111,8 +120,9 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
 
   const roomList = (title: string, kind: 'CHANNEL'|'TEAM'|'DIRECT', list: ChatRoom[], icon: typeof Hash) => {
     const Icon = icon
+    if (isFiltering && !list.length) return null
     return <section className="chat-room-group"><header><span>{title}</span>{(kind !== 'TEAM' && (kind !== 'CHANNEL' || canCreateChannel)) && <button aria-label={kind === 'CHANNEL' ? 'Create channel' : 'Start direct message'} title={kind === 'CHANNEL' ? 'Create channel' : 'Start direct message'} onClick={() => createOpen(kind === 'CHANNEL' ? 'CHANNEL' : 'DIRECT')}><Plus size={14}/></button>}</header>
-      {list.map(room => <button key={room.id} className={`chat-room-link ${selectedRoomId === room.id ? 'selected' : ''}`} onClick={() => selectRoom(room.id)}><Icon size={15}/><span>{room.name}</span>{room.unread_count > 0 && <b>{room.unread_count > 99 ? '99+' : room.unread_count}</b>}</button>)}
+      {list.map(room => <button key={room.id} className={`chat-room-link ${selectedRoomId === room.id ? 'selected' : ''}`} onClick={() => selectRoom(room.id)}><span className="chat-room-row-icon" aria-hidden="true"><Icon size={15}/></span><span className="chat-room-preview"><strong>{room.name}</strong><small>{room.last_message?.deleted_at ? 'Message deleted' : room.last_message?.body || (room.last_message?.attachments.length ? 'Attachment' : 'No messages yet')}</small></span>{room.unread_count > 0 && <b aria-label={room.unread_count + ' unread messages'}>{room.unread_count > 99 ? '99+' : room.unread_count}</b>}</button>)}
       {!list.length && <small className="chat-room-empty">{kind === 'TEAM' ? 'No team rooms yet' : kind === 'CHANNEL' ? 'No channels yet' : 'No conversations yet'}</small>}
     </section>
   }
@@ -120,11 +130,17 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
   return <div className="chat-workspace-page">
     <aside className="chat-room-sidebar">
       <header className="chat-sidebar-heading"><div><span className="chat-sidebar-icon"><MessageSquare size={17}/></span><div><h1>Chat</h1><small>{rooms.data?.length || 0} conversations</small></div></div><button aria-label="New conversation" title="New conversation" onClick={() => createOpen('DIRECT')}><Plus size={16}/></button></header>
-      <label className="chat-search-field"><Search size={15}/><input aria-label="Search messages" placeholder="Search messages…" value={searchText} onChange={event => setSearchText(event.target.value)}/><kbd>Enter</kbd></label>
-      {searchText.trim().length >= 2 && <div className="chat-search-results">{search.isLoading && <small>Searching…</small>}{search.data?.map((result, index) => <button key={`${result.kind}-${result.message.id}-${index}`} onClick={() => openSearchResult(result)}><Search size={14}/><span><b>{result.message.author_name}</b><small>{result.kind === 'task' ? `Task · ${result.task_title}` : result.room?.name}</small><p>{result.message.body}</p></span></button>)}{!search.isLoading && !search.data?.length && <small>No matching messages</small>}</div>}
+      <label className="chat-search-field"><Search size={15}/><input aria-label={searchMode === 'chats' ? 'Search chats' : 'Search messages'} placeholder={searchMode === 'chats' ? 'Search chats' : 'Search messages'} value={searchText} onChange={event => setSearchText(event.target.value)}/></label>
+      <div className="chat-inbox-controls" aria-label="Conversation filters">
+        <button type="button" aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>All</button>
+        <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>Unread</button>
+        <button type="button" aria-pressed={searchMode === 'messages'} onClick={switchSearch}>Search messages</button>
+      </div>
+      {searchMode === 'messages' && searchText.trim().length >= 2 && <div className="chat-search-results">{search.isLoading && <small>Searching…</small>}{search.data?.map((result, index) => <button key={`${result.kind}-${result.message.id}-${index}`} onClick={() => openSearchResult(result)}><Search size={14}/><span><b>{result.message.author_name}</b><small>{result.kind === 'task' ? `Task · ${result.task_title}` : result.room?.name}</small><p>{result.message.body}</p></span></button>)}{!search.isLoading && !search.data?.length && <small>No matching messages</small>}</div>}
       <div className="chat-room-list" aria-label="Conversations">
         {rooms.isLoading && <div className="chat-sidebar-state">Loading conversations…</div>}
         {rooms.isError && <div className="chat-sidebar-state" role="alert">Conversations could not be loaded. <button onClick={() => void rooms.refetch()}>Retry</button></div>}
+        {isFiltering && !filteredRooms.length && !rooms.isLoading && !rooms.isError && <p className="chat-sidebar-state">{searchMode === 'chats' && searchText.trim() ? 'No matching chats.' : 'No unread chats.'}</p>}
         {roomList('CHANNELS', 'CHANNEL', roomGroups.channels, Hash)}
         {roomList('TEAM ROOMS', 'TEAM', roomGroups.teams, Users)}
         {roomList('DIRECT MESSAGES', 'DIRECT', roomGroups.direct, AtSign)}
@@ -133,7 +149,7 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
       <footer className="chat-sidebar-footer"><span className="chat-online-dot"/> Workspace chat · {members.length} members</footer>
     </aside>
     <main className="chat-workspace-main">
-      {selectedRoom ? <ChatConversation key={selectedRoom.id} workspaceId={workspaceId} target={{ kind: 'room', id: selectedRoom.id, roomKind: selectedRoom.kind }} title={selectedRoom.name} currentUserId={currentUserId} members={members} socket={socket} onRegisterRealtime={registerRealtimeHandler} onAddPeople={selectedRoom.kind === 'GROUP' ? addToCurrentGroup : undefined}/> : <div className="chat-welcome"><span><MessageSquare size={25}/></span><h2>Welcome to workspace chat</h2><p>Start with a channel, a team room, or a private conversation.</p><button onClick={() => createOpen('DIRECT')}><Plus size={15}/> Start a conversation</button>{rooms.isError && <button onClick={() => void rooms.refetch()}>Retry loading rooms</button>}</div>}
+      {selectedRoom ? <ChatConversation key={selectedRoom.id} messagingLayout workspaceId={workspaceId} target={{ kind: 'room', id: selectedRoom.id, roomKind: selectedRoom.kind }} title={selectedRoom.name} currentUserId={currentUserId} members={members} socket={socket} onRegisterRealtime={registerRealtimeHandler} onAddPeople={selectedRoom.kind === 'GROUP' ? addToCurrentGroup : undefined}/> : <div className="chat-welcome"><span><MessageSquare size={25}/></span><h2>Welcome to workspace chat</h2><p>Start with a channel, a team room, or a private conversation.</p><button onClick={() => createOpen('DIRECT')}><Plus size={15}/> Start a conversation</button>{rooms.isError && <button onClick={() => void rooms.refetch()}>Retry loading rooms</button>}</div>}
     </main>
 
     {newKind && <div className="chat-modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) { setNewKind(null); setAddingPeople(false) } }}><section className="chat-create-dialog" role="dialog" aria-modal="true" aria-labelledby="chat-create-title"><header><div><h2 id="chat-create-title">{addingPeople ? 'Add people to conversation' : newKind === 'CHANNEL' ? 'Create a channel' : newKind === 'GROUP' ? 'Start a group message' : 'Start a direct message'}</h2><p>{newKind === 'CHANNEL' ? 'Everyone in this workspace can discover and read channels.' : 'Choose active workspace members to include.'}</p></div><button aria-label="Close dialog" onClick={() => { setNewKind(null); setAddingPeople(false) }}><X size={18}/></button></header>

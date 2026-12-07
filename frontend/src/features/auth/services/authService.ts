@@ -20,6 +20,11 @@ export async function restoreUser(): Promise<UserProfile> {
   return data
 }
 
+export async function updateDisplayName(full_name: string) {
+  const { data } = await http.patch<UserProfile>('/auth/me/', { full_name })
+  return data
+}
+
 export async function signOut() {
   const refresh = getRefreshToken()
   try {

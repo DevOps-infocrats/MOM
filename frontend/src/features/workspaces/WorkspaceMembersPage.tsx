@@ -1,15 +1,18 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { workspaceApi, type Workspace } from './workspaceService'
+import { getApiError } from '../../core/api/http'
+import { invitationDeliveryMessage, invitationDeliveryStatus, invitationStatus } from './invitationDelivery'
 import './WorkspaceMembersPage.css'
 
 export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
   const client = useQueryClient()
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<'ADMIN'|'MEMBER'>('MEMBER')
-  const [inviteLink, setInviteLink] = useState('')
+  const [delivery, setDelivery] = useState('')
+  const [listFilter,setListFilter] = useState('all')
   const manager = workspace.role === 'OWNER' || workspace.role === 'ADMIN'
   const members = useQuery({ queryKey: ['workspace-members', workspace.id], queryFn: () => workspaceApi.members(workspace.id) })
   const invitations = useQuery({ queryKey: ['workspace-invitations', workspace.id], queryFn: () => workspaceApi.invitations(workspace.id), enabled: manager })
@@ -18,16 +21,17 @@ export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
     client.invalidateQueries({ queryKey: ['workspace-invitations', workspace.id] }),
   ])
   const createInvite = useMutation({
-    mutationFn: () => workspaceApi.invite(workspace.id, email.trim(), role),
+    mutationFn: () => workspaceApi.emailInvitation(workspace.id, email.trim(), role),
     onSuccess: invitation => {
       setEmail('')
-      setInviteLink(`${window.location.origin}/workspace/accept-invitation?token=${encodeURIComponent(invitation.token || '')}`)
+      setDelivery(invitationDeliveryMessage(invitation))
       void refresh()
-      toast.success('Invitation link created. Share it with the invited person.')
     },
-    onError: () => toast.error('Could not create the invitation. Check the email and your workspace role.'),
+    onError: error => toast.error(getApiError(error, 'Could not send this invitation.')),
   })
   const revokeInvite = useMutation({ mutationFn: (id: string) => workspaceApi.revokeInvitation(workspace.id, id), onSuccess: () => { void refresh(); toast.success('Invitation revoked.') }, onError: () => toast.error('Could not revoke this invitation.') })
+  const resendInvite = useMutation({ mutationFn:(id:string)=>workspaceApi.resendInvitation(workspace.id,id),onSuccess:invitation=>{setDelivery(invitationDeliveryMessage(invitation));void refresh()},onError:error=>toast.error(getApiError(error, 'Could not resend this invitation.')) })
+  const visibleInvites=(invitations.data||[]).filter(value=>listFilter==='all'||invitationStatus(value)===listFilter)
   const updateMember = useMutation({ mutationFn: ({ id, state }: { id: string; state: 'ACTIVE'|'SUSPENDED' }) => workspaceApi.updateMember(workspace.id, id, { state }), onSuccess: () => { void refresh(); toast.success('Member access updated.') }, onError: () => toast.error('Could not update member access.') })
   const updateRole = useMutation({ mutationFn: ({ id, role: nextRole }: { id: string; role: 'ADMIN'|'MEMBER' }) => workspaceApi.updateMember(workspace.id, id, { role: nextRole }), onSuccess: () => { void refresh(); toast.success('Member role updated.') }, onError: () => toast.error('Could not update this member role.') })
   const removeMember = useMutation({ mutationFn: (id: string) => workspaceApi.removeMember(workspace.id, id), onSuccess: () => { void refresh(); toast.success('Member removed from workspace.') }, onError: () => toast.error('Could not remove this member.') })
@@ -43,9 +47,9 @@ export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
           {workspace.role === 'OWNER' && <option value="ADMIN">Admin</option>}
           <option value="MEMBER">Member</option>
         </select>
-        <button className="home-primary" disabled={!email.trim() || createInvite.isPending}>Create invitation link</button>
+        <button className="home-primary" disabled={!email.trim() || createInvite.isPending}>Send invitation</button>
       </form>
-      {inviteLink && <div className="home-row invite-link-row"><label>Share this one-time link<input aria-label="Invitation link" readOnly value={inviteLink} onFocus={event => event.currentTarget.select()} /></label><button onClick={() => navigator.clipboard.writeText(inviteLink).then(() => toast.success('Invitation link copied.')).catch(() => toast.error('Clipboard access is unavailable.'))}>Copy link</button></div>}
+      {delivery && <p role="status" className="home-muted">{delivery}</p>}
     </section>}
     <section className="home-panel">
       <h2>Workspace members</h2>
@@ -63,12 +67,22 @@ export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
       {!members.isLoading && !members.data?.length && <p className="home-muted">No members found.</p>}
     </section>
     {manager && <section className="home-panel">
-      <h2>Pending invitations</h2>
-      {invitations.data?.map(invitation => <article className="home-row" key={invitation.id}>
-        <div><b>{invitation.email}</b><p>{invitation.role} · expires {new Date(invitation.expires_at).toLocaleString()}</p></div>
-        <button disabled={revokeInvite.isPending} onClick={() => revokeInvite.mutate(invitation.id)}>Revoke</button>
-      </article>)}
-      {!invitations.isLoading && !invitations.data?.length && <p className="home-muted">No pending invitations.</p>}
+      <h2>Invitation history</h2>
+      <label>Filter invitations <select value={listFilter} onChange={event=>setListFilter(event.target.value)}>{['all','Pending acceptance','Accepted','Expired','Revoked'].map(item=><option key={item} value={item}>{item==='all'?'All invitations':item}</option>)}</select></label>
+      {invitations.isError && <p role="alert">Could not load invitations. <button onClick={()=>void invitations.refetch()}>Retry</button></p>}
+      {invitations.isLoading && <p role="status">Loading invitations…</p>}
+      {visibleInvites.map(invitation => {
+        const state=invitationStatus(invitation)
+        const canManage=invitation.role!=='ADMIN'||workspace.role==='OWNER'
+        return <article className="home-row" key={invitation.id}>
+          <div><b>{invitation.email}</b><p>{invitation.role}{invitation.team_name?` · ${invitation.team_name}`:''} · {state}</p>
+            {invitation.onboarding && <small>Email: {invitationDeliveryStatus(invitation)}</small>}
+            {state==='Pending acceptance' && <small>Expires {new Date(invitation.expires_at).toLocaleDateString()}. {invitation.onboarding&&invitationDeliveryMessage(invitation)}</small>}</div>
+          {canManage&&invitation.onboarding&&(state==='Pending acceptance'||state==='Expired')&&<button disabled={resendInvite.isPending||revokeInvite.isPending} onClick={()=>resendInvite.mutate(invitation.id)}>Resend</button>}
+          {canManage&&(state==='Pending acceptance'||state==='Expired')&&<button disabled={revokeInvite.isPending||resendInvite.isPending} onClick={()=>revokeInvite.mutate(invitation.id)}>Revoke</button>}
+        </article>
+      })}
+      {!invitations.isError&&!invitations.isLoading&&!visibleInvites.length&&<p className="home-muted">No invitations in this view.</p>}
     </section>}
   </div>
 }
@@ -77,7 +91,8 @@ export function AcceptWorkspaceInvitationPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const client = useQueryClient()
-  const token = params.get('token') || ''
+  const { hash } = useLocation()
+  const token = params.get('token') || new URLSearchParams(hash.slice(1)).get('invite') || ''
   const accept = useMutation({
     mutationFn: () => workspaceApi.acceptInvitation(token),
     onSuccess: async membership => {
@@ -92,7 +107,7 @@ export function AcceptWorkspaceInvitationPage() {
       toast.success('You joined the workspace.')
       navigate('/workspace/', { replace: true })
     },
-    onError: () => toast.error('This invitation is invalid, expired, already used, or belongs to another email address.'),
+    onError: error => toast.error(getApiError(error, 'This invitation is invalid, expired, already used, or belongs to another email address.')),
   })
   return <section className="home-panel workspace-accept-invite">
     <h1>Join workspace</h1>

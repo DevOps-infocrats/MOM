@@ -1,0 +1,16 @@
+.developer-teams { max-width: 1050px; margin: 0 auto; width: 100%; padding: 16px; }
+.developer-teams > header small { font-weight: 650; }
+.developer-teams h1 { margin: 5px 0 8px; }
+.developer-teams p { margin: 0; line-height: 1.5; }
+.developer-teams nav { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 18px; }
+.developer-teams nav button { color: inherit; border: 1px solid #8795b45e; border-radius: 8px; padding: 8px 12px; background: transparent; }
+.developer-teams nav button[aria-pressed=true] { background: #8258e528; border-color: #7752d6; font-weight: 650; }
+.developer-teams section { padding: 18px; color: #263044; }
+.workboard-app.dark .developer-teams section { background: #242637; border-color: #515671; color: #eeeafa; }
+.developer-teams h2, .developer-teams h3 { margin: 0 0 8px; }
+.developer-team-columns { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(0, 2fr); gap: 20px; margin-top: 18px; }
+.developer-teams ul { list-style: none; padding: 0; margin: 0; }
+.developer-teams li { border-top: 1px solid #8795b433; padding: 9px 0; overflow-wrap: anywhere; }
+.developer-teams li small { display: block; opacity: .85; margin-top: 3px; }
+.developer-team-task { background: none; border: 0; color: inherit; font: inherit; padding: 0; text-align: start; font-weight: 650; text-decoration: underline; }
+@media (max-width: 650px) { .developer-team-columns { grid-template-columns: 1fr; } }

@@ -159,3 +159,34 @@
  .overview-dashboard .overview-gantt-grid{--gantt-name:135px;--gantt-cell:58px}
  .overview-calendar-modes{margin-inline-start:0}
 }
+
+/* Overview owns one compact header row; tabs and metadata share its baseline. */
+.home-content:has(> .overview-dashboard) { padding-top: 12px; }
+.overview-dashboard > .overview-page-heading.overview-toolbar {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:4px 12px; margin:0; padding:0 0 4px; min-height:0; border-bottom:1px solid var(--ov-line);
+}
+.overview-dashboard > .overview-toolbar > .overview-section-tabs { margin:0; min-height:36px; gap:2px; border:0; }
+.overview-dashboard > .overview-toolbar > .overview-section-tabs button { min-height:36px; padding:0 10px; white-space:nowrap; }
+.overview-dashboard > .overview-toolbar > .overview-header-actions { display:flex; margin:0; width:auto; flex:0 1 auto; gap:6px; }
+.overview-toolbar .overview-header-meta {
+  display:inline-flex; align-items:center; height:34px; gap:0;
+  border:1px solid var(--ov-line); border-radius:8px; background:var(--ov-surface); color:var(--ov-muted);
+}
+.overview-dashboard .overview-toolbar .overview-header-meta .overview-refresh {
+  display:inline-flex; align-items:center; gap:5px; border:0; border-radius:7px 0 0 7px;
+  min-height:32px; padding:0 8px; color:var(--ov-text); background:transparent; font-size:12px; white-space:nowrap;
+}
+.overview-dashboard .overview-toolbar .overview-header-meta .overview-refresh:hover:not(:disabled) { background:var(--ov-hover); color:var(--ov-accent); }
+.overview-header-date { display:inline-flex; gap:6px; align-items:center; min-height:23px; padding:0 9px; border-inline-start:1px solid var(--ov-line); font-size:12px; white-space:nowrap; }
+.overview-toolbar .overview-date-short { display:none; }
+.overview-dashboard > .overview-toolbar + .overview-task-view-panel { margin-top:0; }
+@media(max-width:760px){
+  .home-content:has(> .overview-dashboard) { padding-top:8px; }
+  .overview-dashboard > .overview-toolbar > .overview-section-tabs button { min-height:34px; padding:0 6px; gap:4px; font-size:12px; }
+  .overview-dashboard > .overview-toolbar > .overview-header-actions { margin-inline-start:auto; }
+  .overview-toolbar .overview-date-full { display:none; }
+  .overview-toolbar .overview-date-short { display:inline; }
+  .overview-dashboard .overview-toolbar .overview-refresh span { display:none; }
+  .overview-header-date { gap:4px; padding:0 6px; }
+}

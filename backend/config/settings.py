@@ -12,8 +12,12 @@ if env_file.exists():
 
 SECRET_KEY = env("SECRET_KEY", default="local-only-insecure-key-change-before-deploy")
 DEBUG = env.bool("DEBUG", default=False)
+ENABLE_DEVELOPER_WORKSPACE_ROLE = env.bool("ENABLE_DEVELOPER_WORKSPACE_ROLE", default=False)
+PLANNER_ENABLED = env.bool("PLANNER_ENABLED", default=True)
+PROJECT_PLANNING_ENABLED = env.bool("PROJECT_PLANNING_ENABLED", default=True)
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:5173").rstrip("/")
+ALLOW_LOCAL_INVITATION_EMAIL = env.bool("ALLOW_LOCAL_INVITATION_EMAIL", default=False)
 MICROSOFT_TENANT_ID = env("MICROSOFT_TENANT_ID", default="organizations")
 MICROSOFT_CLIENT_ID = env("MICROSOFT_CLIENT_ID", default="")
 MICROSOFT_CLIENT_SECRET = env("MICROSOFT_CLIENT_SECRET", default="")
@@ -44,6 +48,8 @@ INSTALLED_APPS = [
     "channels",
     "apps.authentication.apps.AuthenticationConfig",
     "apps.workspaces.apps.WorkspacesConfig",
+    "apps.planner.apps.PlannerConfig",
+    "apps.project_planning.apps.ProjectPlanningConfig",
     "apps.hierarchy.apps.HierarchyConfig",
     "apps.home.apps.HomeConfig",
     "apps.portal_settings.apps.PortalSettingsConfig",
@@ -139,12 +145,14 @@ CORS_ALLOWED_ORIGINS = env.list(
 )
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=CORS_ALLOWED_ORIGINS)
-CORS_ALLOW_HEADERS = (*default_headers, "x-workspace-id")
+CORS_ALLOW_HEADERS = (*default_headers, "x-workspace-id", "if-match", "idempotency-key")
+CORS_EXPOSE_HEADERS = ["ETag", "Location", "Retry-After"]
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework_simplejwt.authentication.JWTAuthentication"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["apps.workspaces.authentication.WorkspaceJWTAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
     "DEFAULT_THROTTLE_RATES": {
+        "teams_agenda_import": "12/hour",
         "login": "10/minute",
         "register": "5/hour",
         "token_refresh": "60/minute",
@@ -176,6 +184,7 @@ EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
 EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
+EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=15)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Workboard <no-reply@localhost>")
 PORTAL_SETTINGS_ENCRYPTION_KEYS = env("PORTAL_SETTINGS_ENCRYPTION_KEYS", default="")
 SECURE_CONTENT_TYPE_NOSNIFF = True

@@ -1,0 +1,79 @@
+.chat-messaging-layout .chat-message-list { background: #f6f7fb; }
+.chat-messaging-layout .chat-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  max-width: none;
+  margin: 0 0 10px;
+}
+.chat-messaging-layout .chat-message.mine { justify-content: flex-end; }
+.chat-messaging-layout .chat-message-avatar { flex: 0 0 26px; width: 26px; height: 26px; margin-top: 3px; }
+.chat-messaging-layout .chat-message.mine .chat-message-avatar { display: none; }
+.chat-messaging-layout .chat-message-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: min(88%, 510px);
+}
+.chat-messaging-layout .mine .chat-message-content { align-items: flex-end; }
+.chat-messaging-layout .chat-message-content > header { flex-wrap: wrap; column-gap: 6px; }
+.chat-messaging-layout .mine .chat-message-content > header { justify-content: flex-end; }
+.chat-messaging-layout .chat-message-content time { color: #626c81; }
+.chat-messaging-layout .chat-message-content > p {
+  max-width: 100%;
+  padding: 8px 11px;
+  margin: 1px 0 0;
+  border: 1px solid #e2e6ef;
+  border-radius: 4px 13px 13px 13px;
+  background: #fff;
+  color: #30394b;
+}
+.chat-messaging-layout .mine .chat-message-content > p {
+  border-color: #ded5ff;
+  border-radius: 13px 4px 13px 13px;
+  background: #eee9ff;
+  color: #312463;
+}
+.chat-messaging-layout .chat-message-tools,
+.chat-messaging-layout .chat-reactions { flex-wrap: wrap; }
+.chat-messaging-layout .mine .chat-message-tools { justify-content: flex-end; }
+.chat-messaging-layout .chat-message:not(.mine) .chat-action-menu > div { right: auto; left: -28px; }
+.chat-messaging-layout .chat-message.mine .chat-action-menu > div { right: -73px; }
+.chat-messaging-layout .chat-reply-context { max-width: 100%; text-align: start; }
+.chat-messaging-layout .chat-attachments,
+.chat-messaging-layout .chat-attachment { max-width: 100%; }
+.chat-messaging-layout .chat-attachment > svg { flex-shrink: 0; }
+.chat-messaging-layout .chat-edit-form { width: 100%; min-width: min(185px, 48vw); }
+.chat-messaging-layout .chat-composer > textarea { resize: none; }
+.workboard-app.dark .chat-messaging-layout .chat-message-list { background: #121622; }
+.workboard-app.dark .chat-messaging-layout .chat-message-content time { color: #a7afc2; }
+.workboard-app.dark .chat-messaging-layout .chat-message-content > p { background: #222838; border-color: #343f55; color: #edf0f8; }
+.workboard-app.dark .chat-messaging-layout .mine .chat-message-content > p { background: #3b2e69; border-color: #59498a; color: #f2edff; }
+
+@media (hover: none) {
+  .chat-messaging-layout .chat-message-actions { opacity: 1; }
+}
+
+.chat-messaging-layout .chat-message-list {
+  background-image: radial-gradient(#7666c318 1px, transparent 1px);
+  background-size: 15px 15px;
+  overscroll-behavior: contain;
+}
+.chat-day-divider { display: flex; justify-content: center; padding: 5px 0 12px; }
+.chat-day-divider time { padding: 4px 10px; background: #e9e7f5; color: #4c4b60; border-radius: 8px; font-size: 11px; font-weight: 650; }
+.chat-emoji-wrap { position: relative; }
+.chat-emoji-trigger {
+  display: grid; width: 30px; height: 29px; place-items: center; border: 0; border-radius: 7px; background: transparent; color: #626c81; cursor: pointer;
+}
+.chat-emoji-trigger:hover, .chat-emoji-trigger[aria-expanded="true"] { background: #eeeaff; color: #5844d8; }
+.chat-emoji-popover {
+  position: absolute; bottom: 38px; left: -7px; z-index: 11; display: flex; padding: 5px;
+  border: 1px solid #e1e4ed; border-radius: 10px; background: #fff; box-shadow: 0 4px 18px #23204433;
+}
+.chat-emoji-popover button { width: 28px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; font-size: 16px; cursor: pointer; }
+.chat-emoji-popover button:hover { background: #ede9ff; }
+
+.workboard-app.dark .chat-emoji-popover { background: #222838; color: #e5e7ee; border-color: #394054; }
+.workboard-app.dark .chat-emoji-trigger { color: #aeb7ca; }
+.workboard-app.dark .chat-day-divider time { background: #302a48; color: #dfd8ff; }
+.workboard-app.dark .chat-messaging-layout .chat-message-list { background-image: radial-gradient(#d4c8ff16 1px, transparent 1px); }

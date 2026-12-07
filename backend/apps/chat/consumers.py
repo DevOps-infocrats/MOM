@@ -9,7 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.home.models import HomeTask
-from apps.workspaces.models import WorkspaceMembership
+from apps.workspaces.models import WorkspaceMembership, WorkspaceRole
 
 from .access import can_access_room, task_visible
 from .models import ChatRoom, ChatSocketTicket
@@ -25,14 +25,22 @@ def consume_ticket(raw):
         ticket = ChatSocketTicket.objects.select_for_update().select_related("user", "workspace").filter(token_hash=token_hash).first()
         if not ticket or ticket.used_at or ticket.expires_at <= timezone.now():
             return None
-        active = WorkspaceMembership.objects.filter(user=ticket.user, workspace=ticket.workspace, state=WorkspaceMembership.State.ACTIVE).exists()
-        if not active:
+        membership = WorkspaceMembership.objects.select_related("custom_role").filter(
+            user=ticket.user, workspace=ticket.workspace, state=WorkspaceMembership.State.ACTIVE).first()
+        if not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
             ticket.used_at = timezone.now()
             ticket.save(update_fields=("used_at",))
             return None
         ticket.used_at = timezone.now()
         ticket.save(update_fields=("used_at",))
         return {"user_id": ticket.user_id, "workspace_id": ticket.workspace_id, "name": ticket.user.full_name or ticket.user.email}
+
+
+@database_sync_to_async
+def chat_enabled(user_id, workspace_id):
+    membership = WorkspaceMembership.objects.select_related("custom_role").filter(
+        user_id=user_id, workspace_id=workspace_id, state=WorkspaceMembership.State.ACTIVE).first()
+    return bool(membership and membership.work_role != WorkspaceRole.Preset.DEVELOPER)
 
 
 @database_sync_to_async
@@ -131,6 +139,9 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({"type": "error", "detail": "Unsupported chat event."})
 
     async def chat_event(self, event):
+        if not self.user_id or not await chat_enabled(self.user_id, self.workspace_id):
+            await self.close(code=4403)
+            return
         payload = event.get("payload", {})
         if payload.get("user_id") == str(self.user_id) and payload.get("type") in ("typing", "presence"):
             return

@@ -8,7 +8,7 @@ import { workspaceApi } from './workspaceService'
 import { AcceptWorkspaceInvitationPage, WorkspaceMembersPage } from './WorkspaceMembersPage'
 
 vi.mock('./workspaceService', () => ({ workspaceApi: {
-  list: vi.fn(), members: vi.fn(), invitations: vi.fn(), invite: vi.fn(), acceptInvitation: vi.fn(), revokeInvitation: vi.fn(),
+  list: vi.fn(), members: vi.fn(), invitations: vi.fn(), invite: vi.fn(), emailInvitation: vi.fn(), resendInvitation: vi.fn(), acceptInvitation: vi.fn(), revokeInvitation: vi.fn(),
   updateMember: vi.fn(), removeMember: vi.fn(),
 } }))
 
@@ -25,7 +25,7 @@ describe('workspace membership UI', () => {
   beforeEach(() => {
     vi.mocked(workspaceApi.members).mockResolvedValue([member])
     vi.mocked(workspaceApi.invitations).mockResolvedValue([invite])
-    vi.mocked(workspaceApi.invite).mockResolvedValue({ ...invite, token: 'one-time-token' })
+    vi.mocked(workspaceApi.emailInvitation).mockResolvedValue({ ...invite, onboarding: true, delivery_state: 'SENT' })
     vi.mocked(workspaceApi.acceptInvitation).mockResolvedValue(member)
     vi.mocked(workspaceApi.list).mockResolvedValue([workspace])
     vi.mocked(workspaceApi.updateMember).mockResolvedValue(member)
@@ -33,13 +33,14 @@ describe('workspace membership UI', () => {
     vi.mocked(workspaceApi.revokeInvitation).mockResolvedValue(invite)
   })
 
-  it('creates and displays a one-time invitation link and pending invitations', async () => {
+  it('emails an invitation without exposing the setup token and shows invitation history', async () => {
     const user = userEvent.setup()
     renderWithClient(<WorkspaceMembersPage workspace={workspace}/>)
     await user.type(await screen.findByLabelText('Invite email'), 'join@example.test')
-    await user.click(screen.getByRole('button', { name: 'Create invitation link' }))
-    await waitFor(() => expect(workspaceApi.invite).toHaveBeenCalledWith(workspace.id, 'join@example.test', 'MEMBER'))
-    expect(await screen.findByLabelText('Invitation link')).toHaveValue(`${window.location.origin}/workspace/accept-invitation?token=one-time-token`)
+    await user.click(screen.getByRole('button', { name: 'Send invitation' }))
+    await waitFor(() => expect(workspaceApi.emailInvitation).toHaveBeenCalledWith(workspace.id, 'join@example.test', 'MEMBER'))
+    expect(await screen.findByText('Invitation submitted to the mail server.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Invitation link')).not.toBeInTheDocument()
     expect(await screen.findByText('new@example.test')).toBeInTheDocument()
   })
 

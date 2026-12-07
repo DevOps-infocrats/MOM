@@ -1,0 +1,53 @@
+/* Match Overview’s task surface without changing the workspace shell or saved Overview views. */
+.workspace-task-page .my-tasks-surface {
+  margin: 0; overflow: visible; display: flex; flex-direction: column; min-inline-size: 0;
+}
+.my-tasks-surface .my-tasks-controlbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 14px; padding: 11px 14px; border-bottom: 1px solid #dfe5ef;
+  border-radius: 15px 15px 0 0;
+}
+.my-tasks-surface .overview-task-view-tabs {
+  flex: 0 1 auto; margin: 0; padding: 4px; gap: 2px; min-width: 0; flex-wrap: wrap;
+  background: #f3f5f9; border: 1px solid #dce3ee; border-radius: 10px;
+}
+.my-tasks-surface .overview-task-view-tabs button {
+  border: 0; border-radius: 7px; min-height: 36px; padding: 0 9px;
+  color: #43526c; font-size: 13px; white-space: nowrap;
+}
+.my-tasks-surface .overview-task-view-tabs button.selected { background: #fff; color: #4933bf; box-shadow: 0 1px 3px #1528541b; }
+.my-tasks-surface .my-tasks-tools { display: flex; flex: 1 1 520px; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; min-width: 0; }
+.my-tasks-surface .overview-task-search { flex: 1 1 175px; max-inline-size: 315px; min-inline-size: 0; min-height: 42px; }
+.my-tasks-surface .overview-task-search input { font-size: 13px; }
+.my-tasks-surface :is(.overview-workspace-filter,.task-toolbar-action) { min-height: 42px; font-size: 13px; }
+.my-tasks-surface .overview-workspace-filter {
+  padding: 7px 9px; border: 1px solid #d8dce6; border-radius: 8px; background: #fff; color: #38435a; max-width: 100%;
+}
+.my-tasks-surface .my-tasks-view-content { min-width: 0; }
+.my-tasks-surface .overview-task-data-table.single-workspace { min-inline-size: 720px; }
+.my-tasks-surface .overview-task-data-table tbody td { padding-block: 9px; }
+.my-tasks-surface .overview-task-data-table .overview-table-group-row th { background: #f3f5fa; }
+.my-tasks-surface .overview-table-group-row button > b { font-size: 12px; }
+.my-tasks-surface .overview-table-group-row button > small { font-size: 10px; }
+.my-tasks-surface .task-toolbar-popover-body .task-status-manager { width: 100%; }
+.my-tasks-filter-fields, .my-tasks-filter-fields .task-list-options { display: grid; gap: 8px; margin: 0; }
+.my-tasks-filter-fields label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 550; }
+.my-tasks-filter-fields label:has(input) { justify-content: flex-start; }
+.my-tasks-filter-fields select { max-width: 165px; min-height: 36px; padding: 4px 6px; border: 1px solid #d8dce6; border-radius: 7px; color: inherit; background: transparent; }
+.my-tasks-surface .overview-task-view-footer { display: flex; gap: 10px; align-items: center; min-height: 40px; }
+.my-tasks-surface :is(.task-view-grid.board,.task-grouped-list) { margin: 12px; }
+.my-tasks-surface .task-calendar { margin: 10px; }
+.workboard-app.dark .my-tasks-surface :is(.my-tasks-controlbar,.overview-task-view-tabs) { border-color: #3c4353; }
+.workboard-app.dark .my-tasks-surface .overview-task-view-tabs { background: #242936; }
+.workboard-app.dark .my-tasks-surface .overview-task-view-tabs button { color: #c5cfdf; }
+.workboard-app.dark .my-tasks-surface .overview-task-view-tabs button.selected { background: #3a325c; color: #e2d9ff; }
+.workboard-app.dark .my-tasks-surface .overview-workspace-filter { color: #e5e9f2; background: #242936; border-color: #495269; color-scheme: dark; }
+.workboard-app.dark .my-tasks-surface .overview-task-data-table .overview-table-group-row th { background: #242936; }
+.workboard-app.dark .my-tasks-filter-fields select { border-color: #495269; color-scheme: dark; }
+@media (max-width: 720px) {
+  .my-tasks-surface .my-tasks-controlbar { align-items: stretch; padding: 9px; }
+  .my-tasks-surface .my-tasks-tools { flex-basis: 100%; justify-content: flex-start; }
+  .my-tasks-surface .overview-task-search { flex-basis: 100%; max-inline-size: none; }
+  .my-tasks-surface .overview-task-view-tabs button { flex: 1 0 auto; padding-inline: 7px; min-height: 34px; }
+  .my-tasks-surface .overview-task-table-scroll { max-inline-size: 100%; }
+}

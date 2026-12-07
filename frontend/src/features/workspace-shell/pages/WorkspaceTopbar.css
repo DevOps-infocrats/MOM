@@ -1,0 +1,64 @@
+.workboard-app .workspace-topbar {
+  grid-template-columns: minmax(0, 1fr) minmax(160px, 430px) minmax(max-content, 1fr);
+  gap: clamp(8px, 2vw, 22px);
+  overflow: visible;
+}
+.workspace-topbar .topbar-workspace { min-width: 0; max-width: max-content; }
+.workspace-topbar .topbar-workspace > svg, .workspace-topbar .workspace-avatar { flex: none; }
+.workspace-topbar .topbar-workspace select { width: 100%; max-width: 100%; color: inherit; }
+.workspace-topbar .topbar-search { min-width: 0; width: 100%; }
+.workspace-topbar .topbar-search:focus-within { border-color: #8974f1; box-shadow: 0 0 0 2px #6c56d521; }
+.workspace-topbar .topbar-search input { color: #25304a; font-size: 13px; }
+.workboard-app .workspace-topbar > .workspace-topbar-actions { flex: none; gap: 4px; }
+.workboard-app .workspace-topbar .workspace-topbar-icon {
+  position: relative; display: grid; place-items: center; width: 40px; height: 40px; padding: 0;
+  border: 0; border-radius: 10px; background: transparent; color: #515d77; text-decoration: none;
+}
+.workboard-app .workspace-topbar .workspace-topbar-icon:hover,
+.workboard-app .workspace-topbar .workspace-topbar-icon[aria-expanded="true"] { background: #f0ecff; color: #4e36bb; }
+.workboard-app .workspace-topbar .workspace-topbar-icon:disabled { opacity: .45; cursor: default; }
+.workspace-topbar :is(button, a, select):focus-visible { outline: 2px solid #7760e6; outline-offset: 2px; }
+.workspace-unread-dot { position: absolute; width: 8px; height: 8px; border: 1px solid white; border-radius: 50%; background: #6145dd; top: 8px; right: 8px; }
+.workspace-account { position: relative; }
+.workspace-account-panel {
+  position: absolute; right: 0; top: calc(100% + 10px); width: min(268px, calc(100vw - 84px));
+  padding: 6px; border: 1px solid #dfe4ef; border-radius: 14px; background: #fff;
+  color: #27334d; box-shadow: 0 12px 34px #17244826;
+}
+.workspace-account-summary { display: flex; gap: 10px; align-items: center; padding: 11px 9px 13px; border-bottom: 1px solid #e9ecf3; margin-bottom: 4px; }
+.workspace-account-summary .user-avatar { flex: none; }
+.workspace-account-summary div { min-width: 0; display: grid; gap: 3px; }
+.workspace-account-summary strong { font-size: 13px; }
+.workspace-account-summary small { color: #52627b; font-size: 12px; }
+.workspace-account-summary :is(strong,small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workboard-app .workspace-topbar .workspace-account-panel :is(a,button) {
+  box-sizing: border-box; display: flex; align-items: center; gap: 9px; color: inherit; background: none; width: 100%;
+  height: auto; min-height: 38px; border-radius: 8px; padding: 8px 9px; font: inherit; font-size: 13px; text-align: left; text-decoration: none;
+}
+.workboard-app .workspace-topbar .workspace-account-panel :is(a,button):hover { background: #7460d518; }
+.workboard-app .workspace-topbar .workspace-account-panel .workspace-account-signout { color: #a12b4b; }
+.workboard-app.dark .workspace-topbar :is(.workspace-topbar-icon,.topbar-search input) { color: #e9ecfb; }
+.workboard-app.dark .workspace-topbar .topbar-search { background: #282c3c; border-color: #535a72; }
+.workboard-app.dark .workspace-topbar .topbar-search kbd { background: #373d51; color: #eee; }
+.workboard-app.dark .workspace-topbar .workspace-topbar-icon:hover,
+.workboard-app.dark .workspace-topbar .workspace-topbar-icon[aria-expanded="true"] { background: #3a3355; }
+.workboard-app.dark .workspace-account-panel { color: #edf0fc; background: #252938; border-color: #454c64; }
+.workboard-app.dark .workspace-account-summary { border-color: #454c64; }
+.workboard-app.dark .workspace-account-summary small { color: #c2c9df; }
+.workboard-app.dark .workspace-topbar .workspace-account-panel .workspace-account-signout { color: #ffb9cb; }
+@media (max-width: 900px) {
+  .workboard-app .workspace-topbar { grid-template-columns: minmax(0,1fr) minmax(110px,1.3fr) auto; }
+  .workspace-topbar .topbar-search kbd { display: none; }
+}
+@media (max-width: 640px) {
+  .workboard-app .workspace-topbar {
+    height: auto; min-height: 88px; padding: 6px 9px 8px; gap: 5px 8px;
+    grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: auto auto;
+  }
+  .workboard-app .workspace-topbar > .workspace-topbar-actions { grid-area: 1 / 2; gap: 1px; }
+  .workboard-app .workspace-topbar .workspace-topbar-icon { width: 38px; height: 38px; }
+  .workboard-app .workspace-topbar .topbar-search { grid-area: 2 / 1 / 3 / -1; width: 100%; height: 32px; border: 1px solid #e2e6f0; background: #f7f8fc; }
+  .workboard-app .workspace-topbar .topbar-search input { display: block; }
+  .workboard-app.dark .workspace-topbar .topbar-search { background: #282c3c; border-color: #535a72; }
+  .workspace-topbar .topbar-workspace .workspace-avatar { display: none; }
+}

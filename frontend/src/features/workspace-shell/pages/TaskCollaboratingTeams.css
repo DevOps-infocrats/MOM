@@ -1,0 +1,8 @@
+.task-team-share { border-block: 1px solid #8897af33; padding: 12px 0; }
+.task-team-share summary { cursor: pointer; font-weight: 650; }
+.task-team-share-content { display: grid; gap: 8px; padding-top: 7px; }
+.task-team-share-content p { font-size: .8rem; margin: 0; line-height: 1.5; }
+.task-team-share-content fieldset { border: 0; padding: 6px 0; margin: 0 0 6px; display: grid; gap: 8px; }
+.task-team-share-content legend { font-size: .8rem; font-weight: 650; margin: 5px 0; padding: 0; }
+.task-team-share-content label { display: flex; gap: 7px; font-size: .85rem; align-items: center; }
+.task-team-share-content input[type=checkbox] { accent-color: #6046d9; }

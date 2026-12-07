@@ -1,0 +1,17 @@
+
+.workboard-app .home-nav .home-nav-groups{margin:9px 0 0;gap:4px}
+.home-nav-section summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;min-height:34px;border-radius:7px;font-size:12px;font-weight:700;color:#454965;cursor:pointer;list-style:none}
+.home-nav-section summary::-webkit-details-marker{display:none}
+.home-nav-section:not([open]) summary svg{transform:rotate(-90deg)}
+.home-nav-section>div{display:grid;gap:2px}
+.workboard-app .home-nav .home-nav-groups .home-nav-link{padding:7px 9px;margin:0;min-height:36px;font-size:13px;color:#3f455f}
+.workboard-app .home-nav .home-nav-groups .home-nav-link.selected{color:#3925a1;font-weight:700}
+.workboard-app.dark .home-nav-section summary,.workboard-app.dark .home-nav .home-nav-groups .home-nav-link{color:#d6dcf1}
+.workboard-app.dark .home-nav .home-nav-groups .home-nav-link.selected{color:#e8e0ff}
+.home-workspace-actions{padding:3px 0 8px;border-bottom:1px solid #737fa433}
+.home-workspace-actions button{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 9px;border:0;border-radius:6px;background:none;font-size:13px;color:inherit;cursor:pointer}
+.home-workspace-actions button:hover,.home-nav-section summary:hover{background:#8576ec18}
+.home-nav-section :focus-visible,.home-workspace-actions button:focus-visible,.topbar-workspace select:focus-visible{outline:2px solid #6651db;outline-offset:2px}
+.workboard-app .app-rail .rail-item span{font-size:10px;line-height:1.2}
+
+.workboard-app .home-topbar .topbar-workspace select{appearance:none;min-width:0;text-overflow:ellipsis}

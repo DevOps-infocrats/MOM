@@ -1,0 +1,14 @@
+.team-roster .teams-panel-heading { flex-wrap: wrap; gap: .75rem; }
+.team-roster-actions,.team-roster-filters,.reporting-editor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+.team-roster-filters { padding: .75rem 1rem; }
+.team-roster-filters label { display: flex; align-items: center; gap: .5rem; }
+.team-roster-filters .teams-search { flex: 1 1 16rem; min-width: 0; }
+.team-roster table { border-collapse: collapse; width: 100%; min-width: 35rem; }
+.team-roster td,.team-roster th { border-top: 1px solid var(--border, #dce1eb); padding: .7rem 1rem; text-align: left; vertical-align: middle; }
+.team-roster th { font-size: .75rem; }
+.team-roster td small { display: block; margin-top: .25rem; overflow-wrap: anywhere; }
+.team-roster .team-row-person { text-align: left; text-decoration: underline; text-underline-offset: .2em; font-weight: 650; }
+.team-roster-confirm { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.team-roster-confirm span { width: 100%; font-size: .8rem; }
+.reporting-editor p { margin: .25rem 0; font-size: .85rem; }
+.reporting-editor-actions { justify-content: flex-end; }
