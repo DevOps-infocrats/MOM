@@ -35,3 +35,8 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local deployment, compose, and environment files
+deployment/
+docker-compose.yml
+.env
