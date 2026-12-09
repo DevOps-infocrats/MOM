@@ -10,7 +10,7 @@ from .views import (
     RefreshView,
 )
 
-from .otp_views import SmsLoginRequest, SmsLoginVerify, SmsPhoneRequest, SmsPhoneVerify
+from .otp_views import SmsLoginRequest, SmsLoginVerify, SmsPhoneRequest, SmsPhoneStatus, SmsPhoneVerify
 
 app_name = "authentication"
 
@@ -18,6 +18,7 @@ urlpatterns = [
     path("otp/request/", SmsLoginRequest.as_view(), name="otp-request"),
     path("otp/verify/", SmsLoginVerify.as_view(), name="otp-verify"),
     path("phone/request/", SmsPhoneRequest.as_view(), name="phone-request"),
+    path("phone/status/<uuid:challenge_id>/", SmsPhoneStatus.as_view(), name="phone-status"),
     path("phone/verify/", SmsPhoneVerify.as_view(), name="phone-verify"),
     path("login/", LoginView.as_view(), name="login"),
     path("account-setup/", AccountSetupView.as_view(), name="account-setup"),

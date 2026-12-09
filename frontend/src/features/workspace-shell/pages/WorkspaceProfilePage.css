@@ -28,7 +28,6 @@
 .workspace-profile-hero svg { flex:none; }
 .workspace-profile-since { font-size:12px; }
 .workspace-profile-grid { display:grid; grid-template-columns:minmax(0, 1.55fr) minmax(220px, 1fr); align-items:start; gap:16px; }
-.workspace-profile-aside { display:grid; gap:16px; }
 .workspace-profile-card { border:1px solid var(--wp-line); border-radius:14px; background:var(--wp-surface); min-width:0; box-shadow:0 2px 7px #13274909; }
 .workspace-profile-card > header { display:flex; align-items:flex-start; gap:11px; padding:17px 19px; border-bottom:1px solid var(--wp-line); }
 .workspace-profile-card > header > svg { color:var(--wp-accent); flex:none; margin-top:1px; }
@@ -65,3 +64,37 @@
 .workspace-profile-phone .workspace-profile-meta,.workspace-profile-phone .workspace-profile-note { padding:0; }
 .workspace-profile-phone .workspace-profile-card-link { margin:0; align-self:center; min-height:36px; padding:0 10px; border:1px solid var(--wp-line); border-radius:7px; background:transparent; cursor:pointer; }
 .workspace-profile-phone form { padding:14px 0 0; }
+
+.workspace-profile{--wp-pad:clamp(15px,2.3vw,23px);--wp-tint:#f6f8fc;width:min(100%,1080px);max-width:none;padding:clamp(16px,2vw,30px) clamp(10px,1.6vw,24px) 32px}
+.workboard-app.dark .workspace-profile{--wp-tint:#2c3146}
+.workspace-profile-heading{align-items:center;margin-bottom:18px}
+.workspace-profile-heading a{align-self:center;min-height:38px}
+.workspace-profile-hero{padding:var(--wp-pad)}
+.workspace-profile-since{border:1px solid var(--wp-line);border-radius:8px;padding:6px 9px;background:var(--wp-surface)}
+.workspace-profile-grid{grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);align-items:stretch;gap:16px}
+.workspace-profile-card{display:flex;flex-direction:column;min-width:0}
+.workspace-profile-card>header{min-height:73px;padding:16px var(--wp-pad)}
+.workspace-profile-card h2{font-weight:700}
+.workspace-profile-card>form{padding:17px var(--wp-pad);align-content:start}
+.workspace-profile-card form input{max-width:none}
+.workspace-profile-card footer>div{margin-top:4px}
+.workspace-profile-card .home-primary{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;padding-inline:12px}
+.workspace-profile-meta{padding:16px var(--wp-pad)}
+.workspace-profile-card>.workspace-profile-note{padding:0 var(--wp-pad) 16px}
+.workspace-profile-phone{margin-top:auto;padding:0 var(--wp-pad) 15px}
+.workspace-profile-phone-row small{display:block;margin-top:5px;color:var(--wp-muted);font-size:11px}
+.workspace-profile-sms{margin-top:auto;border-top:1px solid var(--wp-line);padding:13px var(--wp-pad) 15px;background:var(--wp-tint);border-radius:0 0 13px 13px}
+.workspace-profile-sms-row,.workspace-profile-workspace-body{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 15px}
+.workspace-profile-sms h3{font-size:14px;font-weight:650;margin:0 0 3px}
+.workspace-profile-sms p{margin:0;color:var(--wp-muted);font-size:12px;overflow-wrap:anywhere}
+.workspace-profile-sms .auth-form{padding:13px 0 0;gap:12px}
+.workspace-profile-sms .auth-form input{background:var(--wp-surface)}
+.workspace-profile-sms .auth-form .primary-button{min-height:38px;height:auto;justify-self:end;padding:9px 12px;font-size:13px}
+.workspace-profile-sms-cancel{display:flex;justify-content:flex-end;margin-top:8px}
+.workspace-profile-sms-cancel button{min-height:34px;padding:0 10px;border:1px solid var(--wp-line);border-radius:7px;background:var(--wp-surface);color:var(--wp-text);font:inherit;font-size:13px}
+.workspace-profile-workspace{grid-column:1/-1}
+.workspace-profile-workspace-body{padding:14px var(--wp-pad)}
+.workspace-profile-workspace-body .workspace-profile-meta{flex:1 1 300px;grid-template-columns:repeat(2,minmax(0,1fr));padding:0}
+.workspace-profile-workspace-body .workspace-profile-note,.workspace-profile-workspace-body .workspace-profile-card-link{margin:0;padding:0;align-self:center}
+@media(max-width:800px){.workspace-profile-grid{grid-template-columns:1fr}}
+@media(max-width:460px){.workspace-profile-since{flex:none}.workspace-profile-workspace-body .workspace-profile-meta{grid-template-columns:1fr}.workspace-profile-sms .home-primary{width:100%}}

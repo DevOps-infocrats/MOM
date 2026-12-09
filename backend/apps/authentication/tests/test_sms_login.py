@@ -45,6 +45,34 @@ class SmsLoginTests(APITestCase):
         self.assertEqual(request.status_code, 202, request.data)
         return request.data["challenge_id"]
 
+    def test_enrollment_status_reports_provider_result_only_to_owner(self):
+        self.client.force_authenticate(self.user)
+        requested = self.post("phone-request", phone=PHONE, password=PASSWORD)
+        status_url = reverse("authentication:phone-status", kwargs={"challenge_id": requested.data["challenge_id"]})
+        pending = self.client.get(status_url)
+        self.assertEqual(pending.data, {"status": "pending"})
+        self.assertEqual(pending.headers["Cache-Control"], "no-store")
+
+        outsider = User.objects.create_user(email="other@example.test", password=PASSWORD)
+        self.client.force_authenticate(outsider)
+        self.assertEqual(self.client.get(status_url).status_code, 404)
+        self.client.force_authenticate(None)
+        self.assertIn(self.client.get(status_url).status_code, (401, 403))
+
+        self.client.force_authenticate(self.user)
+        self.send.side_effect = DeliveryError("gateway rejected code=003")
+        self.assertTrue(deliver_next())
+        self.assertEqual(self.client.get(status_url).data, {"status": "failed"})
+        self.assertFalse(VerifiedLoginPhone.objects.filter(user=self.user).exists())
+
+    def test_enrollment_status_distinguishes_provider_acceptance_from_verification(self):
+        self.client.force_authenticate(self.user)
+        requested = self.post("phone-request", phone=PHONE, password=PASSWORD)
+        status_url = reverse("authentication:phone-status", kwargs={"challenge_id": requested.data["challenge_id"]})
+        self.assertTrue(deliver_next())
+        self.assertEqual(self.client.get(status_url).data, {"status": "accepted"})
+        self.assertFalse(VerifiedLoginPhone.objects.filter(user=self.user).exists())
+
     def test_enrollment_then_login_and_password_still_works(self):
         self.enroll()
         challenge = self.start_login()
@@ -155,14 +183,29 @@ class SmsGatewayContractTests(SimpleTestCase):
         self.assertEqual(fields["DLT_TE_ID"], ["123"])
         self.assertEqual(fields["mobiles"], [PHONE[1:]])
         self.assertEqual(fields["authkey"], ["fake-key"])
-        self.assertIn("012345", fields["message"][0])
-        self.assertIn("valid for 10 minutes", fields["message"][0])
+        self.assertEqual(fields["route"], [CONFIG["route"]])
+        self.assertEqual(fields["message"], [
+            "Inforcrats | Secure Verification Code: 012345 to authenticate and login. "
+            "This OTP is valid for 10 minutes. For your security, please do not share this code with anyone.",
+        ])
 
     @patch("apps.authentication.services.login_sms.build_opener")
     def test_missing_positive_acknowledgment_is_not_treated_as_delivery(self, opener):
         opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{"status":"error"}'
         with self.assertRaises(DeliveryError):
             send_code(PHONE, "012345")
+
+    @override_settings(LOGIN_SMS={**CONFIG, "success_field": "Code", "success_value": "001,000"})
+    @patch("apps.authentication.services.login_sms.build_opener")
+    def test_accepts_only_the_configured_gateway_codes(self, opener):
+        gateway = opener.return_value.open.return_value.__enter__.return_value
+        for code in ("001", "000"):
+            gateway.read.return_value = ('{"Code":"' + code + '"}').encode()
+            send_code(PHONE, "012345")
+        for code in ("003", "009", "", "00", "001,000"):
+            gateway.read.return_value = ('{"Code":"' + code + '"}').encode()
+            with self.assertRaises(DeliveryError):
+                send_code(PHONE, "012345")
 
     @patch("apps.authentication.services.login_sms.build_opener")
     def test_http_error_raises_delivery_error(self, opener):

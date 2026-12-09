@@ -39,7 +39,8 @@ def send_code(number, code):
         raise DeliveryError("not configured")
     config = settings.LOGIN_SMS
     message = (
-        f"Infocrats | Secure Verification Code: {code} to authenticate and login. "
+        # Match the approved DLT template spelling exactly.
+        f"Inforcrats | Secure Verification Code: {code} to authenticate and login. "
         "This OTP is valid for 10 minutes. For your security, "
         "please do not share this code with anyone."
     )
@@ -67,9 +68,13 @@ def send_code(number, code):
         raise DeliveryError("gateway request failed") from None
     if not isinstance(result, dict):
         raise DeliveryError("unexpected gateway payload")
-    if str(result.get(config["success_field"], "")) != config["success_value"]:
-        code_value = str(result.get(config["success_field"], ""))[:24]
-        raise DeliveryError(f"gateway rejected code={code_value}")
+    code_value = str(result.get(config["success_field"], ""))
+    accepted_codes = {value.strip() for value in config["success_value"].split(",") if value.strip()}
+    if code_value not in accepted_codes:
+        # Never log arbitrary gateway content that may echo request data.
+        if re.fullmatch(r"[0-9]{1,3}", code_value):
+            raise DeliveryError(f"gateway rejected code={code_value}")
+        raise DeliveryError("gateway response did not confirm acceptance")
 
 
 def _cipher():

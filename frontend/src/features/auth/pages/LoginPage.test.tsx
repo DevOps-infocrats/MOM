@@ -13,8 +13,12 @@ vi.mock('../services/authService', () => ({ requestSmsCode: mocks.requestSmsCode
 
 it('offers email/password and verifies an SMS code using a mobile number instead', async () => {
   render(<MemoryRouter><LoginPage /></MemoryRouter>)
+  expect(screen.getByRole('heading', { name: 'Sign in to Workday' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Password' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByRole('link', { name: 'Create an account' })).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Set up your account' })).toBeVisible()
   expect(screen.getByLabelText('Work email')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Login with OTP' }))
+  fireEvent.click(screen.getByRole('button', { name: 'SMS code' }))
   expect(screen.queryByLabelText('Work email')).toBeNull()
   fireEvent.change(screen.getByLabelText('Mobile number'), { target: { value: '9876543210' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send code' }))

@@ -216,6 +216,24 @@ class SmsPhoneRequest(APIView):
         return Response({"challenge_id": challenge_id, "resend_after": 60}, status=202)
 
 
+class SmsPhoneStatus(APIView):
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request, challenge_id):
+        # Public sign-in must not expose delivery or eligibility information.
+        challenge = SmsCodeChallenge.objects.filter(
+            public_id=challenge_id, key=signature("enroll", request.user.pk), user=request.user,
+        ).values("delivery_pending", "consumed", "expires_at").first() if login_sms.configured() else None
+        if not challenge:
+            return Response({"detail": "This verification request is no longer available."},
+                            status=404, headers={"Cache-Control": "no-store"})
+        if challenge["consumed"] or challenge["expires_at"] <= timezone.now():
+            result = "failed"
+        else:
+            result = "pending" if challenge["delivery_pending"] else "accepted"
+        return Response({"status": result}, headers={"Cache-Control": "no-store"})
+
+
 class SmsPhoneVerify(APIView):
     permission_classes = (permissions.IsAuthenticated,)
 

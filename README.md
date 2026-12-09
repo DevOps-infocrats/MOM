@@ -149,3 +149,17 @@ npm run build
 ## Local deployment files
 
 Environment files, Docker Compose files, and the internal docs directory are intentionally kept out of Git.
+
+### SMS gateway acknowledgments
+
+For the verified YourBulkSMS account, configure the application environment with
+LOGIN_SMS_ROUTE=2, LOGIN_SMS_SUCCESS_FIELD=Code, and
+LOGIN_SMS_SUCCESS_VALUE=001,000. The gateway reports code 000 on this account's
+transactional route; the delivery report confirmed delivery. Keep the account's
+existing sender, approved DLT template, API key, and signing pepper in the
+deployment environment, not in Git. Other gateway accounts should only allow
+response codes verified for their own setup.
+
+Restart the application after changing these settings. The Profile enrollment
+form waits for gateway acceptance, then lets the signed-in user enter the code.
+A public sign-in request continues to use the same generic eligibility response.

@@ -22,7 +22,8 @@ function ProfileContent({user,save,savePhone,onVerifiedPhone,workspace,initials}
   const [feedback,setFeedback]=useState<{type:'success'|'error';message:string}|null>(null)
   useEffect(()=>setName(user.full_name),[user.full_name])
   const [verifiedPhone,setVerifiedPhone]=useState(user.verified_login_phone ?? '')
-  const [editPhone,setEditPhone]=useState(false)
+  const [editPhone,setEditPhone]=useState(false),[smsBusy,setSmsBusy]=useState(false)
+  const smsHeadingId=useId()
   const changed=name.trim()!==user.full_name
   const joined=new Date(user.created_at)
   const joinedLabel=Number.isFinite(joined.getTime())?new Intl.DateTimeFormat(undefined,{month:'long',day:'numeric',year:'numeric'}).format(joined):null
@@ -58,24 +59,30 @@ function ProfileContent({user,save,savePhone,onVerifiedPhone,workspace,initials}
         </form>
         <ProfilePhone number={user.phone_number ?? ''} save={savePhone} />
       </section>
-      <aside className="workspace-profile-aside" aria-label="Account and workspace details">
         <section className="workspace-profile-card">
           <header><LockKeyhole size={19} aria-hidden="true"/><div><h2>Sign-in details</h2><p>Your account identity</p></div></header>
           <dl className="workspace-profile-meta"><div><dt>Sign-in email</dt><dd>{user.email}</dd></div>{user.permissions.includes('admin:access')&&<div><dt>Portal access</dt><dd>Portal administrator</dd></div>}</dl>
           <p className="workspace-profile-note">To change your sign-in email, contact your portal administrator.</p>
-          <>
-            <h3>SMS sign-in</h3>
-            <p role="status">{verifiedPhone ? 'Verified sign-in number: ' + verifiedPhone : 'Verify a mobile number to use SMS sign-in.'}</p>
-            {editPhone ? <SmsCodeForm enroll onEnrolled={phone => { setVerifiedPhone(phone); onVerifiedPhone?.(phone); setEditPhone(false) }} /> :
-              <button className="home-primary" type="button" onClick={() => setEditPhone(true)}>{verifiedPhone ? 'Change sign-in mobile' : 'Verify mobile number'}</button>}
-          </>
+          <section className="workspace-profile-sms" aria-labelledby={smsHeadingId}>
+            <div className="workspace-profile-sms-row">
+              <div><h3 id={smsHeadingId}>SMS sign-in</h3>
+                <p role="status">{verifiedPhone ? 'Verified sign-in number: ' + verifiedPhone : 'Verify a mobile number to use SMS sign-in.'}</p>
+              </div>
+              {!editPhone&&<button className="home-primary" type="button" onClick={() => setEditPhone(true)}>{verifiedPhone ? 'Change sign-in mobile' : 'Verify mobile number'}</button>}
+            </div>
+            {editPhone&&<>
+              <SmsCodeForm enroll initialPhone={user.phone_number?.trim() || verifiedPhone} onBusy={setSmsBusy} onEnrolled={phone => { setVerifiedPhone(phone); onVerifiedPhone?.(phone); setEditPhone(false) }} />
+              <div className="workspace-profile-sms-cancel"><button type="button" disabled={smsBusy} onClick={() => setEditPhone(false)}>Cancel verification</button></div>
+            </>}
+          </section>
         </section>
-        <section className="workspace-profile-card">
-          <header><Building2 size={19} aria-hidden="true"/><div><h2>Current workspace</h2><p>Your access in this workspace</p></div></header>
+      <section className="workspace-profile-card workspace-profile-workspace">
+        <header><Building2 size={19} aria-hidden="true"/><div><h2>Current workspace</h2><p>Your access in this workspace</p></div></header>
+        <div className="workspace-profile-workspace-body">
           {workspace?<dl className="workspace-profile-meta"><div><dt>Workspace</dt><dd>{workspace.name}</dd></div><div><dt>Membership</dt><dd>{workspace.work_role?operationalRoleLabel[workspace.work_role]:roleLabel[workspace.role]}</dd></div></dl>:<p className="workspace-profile-note">No workspace is selected.</p>}
           {workspace&&(!workspace.work_role||workspace.effective_permissions?.manage_workspace)&&<Link className="workspace-profile-card-link" to="/workspace/settings?section=workspace">Workspace settings <ArrowUpRight size={15} aria-hidden="true"/></Link>}
-        </section>
-      </aside>
+        </div>
+      </section>
     </div>
   </div>
 }
@@ -87,7 +94,7 @@ function ProfilePhone({number,save}:{number:string;save:(phone:string)=>Promise<
   return <div className="workspace-profile-phone">
     {!editing ? <>
       <div className="workspace-profile-phone-row">
-        <dl className="workspace-profile-meta"><div><dt>Phone number on file</dt><dd>{number || 'No number added'}</dd></div></dl>
+        <dl className="workspace-profile-meta"><div><dt>Phone number on file</dt><dd>{number || 'No number added'}</dd><small>Separate from your SMS sign-in number.</small></div></dl>
         <button className="workspace-profile-card-link" type="button" onClick={()=>{setDraft(number);setSaved(false);setError('');setEditing(true)}}>{number ? 'Edit phone number' : 'Add phone number'}</button>
       </div>
       {saved&&<p className="workspace-profile-feedback success" role="status"><Check size={16} aria-hidden="true"/>Phone number saved.</p>}

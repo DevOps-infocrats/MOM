@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { ArrowRight, AlertCircle, LoaderCircle } from 'lucide-react'
+import { ArrowRight, AlertCircle, LoaderCircle, KeyRound, ShieldCheck, Smartphone } from 'lucide-react'
 import { toast } from 'sonner'
 import AuthFrame from '../components/AuthFrame'
 import SmsCodeForm from '../components/SmsCodeForm'
@@ -30,13 +30,12 @@ export default function LoginPage() {
     try { await login(email.trim(), password, remember); finish() }
     catch (error) { setServerError(getApiError(error, 'We could not sign you in. Please try again.')) }
   })
-  return <AuthFrame><div className="auth-heading"><span className="auth-step">WELCOME BACK</span><h1>Sign in to your workspace</h1><p>Pick up where your team left off.</p></div>
+  return <AuthFrame><div className="auth-heading"><span className="auth-step">WELCOME BACK</span><h1>Sign in to Workday</h1><p>Choose how you want to sign in to your workspace.</p></div>
     <div className="auth-methods" role="group" aria-label="Sign-in method">
-      <button type="button" aria-pressed={mode === 'password'} disabled={otpBusy || isSubmitting} onClick={() => { setMode('password'); setServerError('') }}>Login with password</button>
-      <button type="button" aria-pressed={mode === 'otp'} disabled={otpBusy || isSubmitting} onClick={() => setMode('otp')}>Login with OTP</button>
+      <button type="button" aria-pressed={mode === 'password'} disabled={otpBusy || isSubmitting} onClick={() => { setMode('password'); setServerError('') }}><KeyRound size={17} aria-hidden="true"/> Password</button>
+      <button type="button" aria-pressed={mode === 'otp'} disabled={otpBusy || isSubmitting} onClick={() => setMode('otp')}><Smartphone size={17} aria-hidden="true"/> SMS code</button>
     </div>
     {mode === 'otp' ? <>
-      <p>Use the mobile number you verified in My Profile.</p>
       <SmsCodeForm onBusy={setOtpBusy} onLogin={async (id, code) => { await loginWithOtp(id, code); finish() }} />
     </> : <form className="auth-form" onSubmit={submit} noValidate>
       {serverError && <div className="error-banner" role="alert"><AlertCircle size={17}/><span>{serverError}</span></div>}
@@ -45,6 +44,6 @@ export default function LoginPage() {
       <div className="form-between"><label className="remember"><input type="checkbox" {...register('remember')}/><span className="checkmark"/>Remember me</label><Link className="text-link" to="/forgot-password">Forgot password?</Link></div>
       <button className="primary-button" type="submit" disabled={isSubmitting}>{isSubmitting ? <><LoaderCircle className="spin" size={17}/> Signing in…</> : <>Sign in <ArrowRight size={17}/></>}</button>
     </form>}
-    <div className="secure-note"><span className="secure-dot"/>Your workspace is private and secure</div>
+    <div className="secure-note"><ShieldCheck size={16} aria-hidden="true"/> Private workspace sign-in</div>
   </AuthFrame>
 }

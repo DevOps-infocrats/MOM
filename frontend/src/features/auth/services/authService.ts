@@ -66,6 +66,13 @@ export async function requestSmsCode(phone: string, password?: string, enrolling
   return data
 }
 
+export async function getLoginPhoneDeliveryStatus(challengeId: string) {
+  const { data } = await http.get<{ status: 'pending' | 'accepted' | 'failed' }>(
+    '/auth/phone/status/' + encodeURIComponent(challengeId) + '/',
+  )
+  return data.status
+}
+
 export async function verifyLoginPhone(challenge_id: string, code: string) {
   const { data } = await http.post<{ phone: string }>('/auth/phone/verify/', { challenge_id, code })
   return data

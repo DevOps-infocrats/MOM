@@ -5,9 +5,9 @@ import Brand from './Brand'
 
 export default function AuthFrame({ children, mode = 'login' }: { children: ReactNode; mode?: 'login' | 'register' | 'reset' | 'setup' }) {
   const { state } = useLocation()
-  const accountLink = mode === 'register' || mode === 'setup' ? { text: 'Already have an account?', label: 'Sign in', to: '/login' } : { text: 'New to Workboard?', label: 'Create an account', to: '/register' }
+  const accountLink = mode === 'register' || mode === 'setup' ? { text: 'Already have an account?', label: 'Sign in', to: '/login' } : { text: 'New to Workday?', label: 'Create an account', to: '/register' }
   return (
-    <main className={`auth-frame ${mode === 'reset' || mode === 'setup' ? 'auth-frame-reset' : ''}`}>
+    <main className={`auth-frame ${mode === 'login' ? 'auth-frame-login' : ''} ${mode === 'reset' || mode === 'setup' ? 'auth-frame-reset' : ''}`}>
       <section className="auth-story">
         <Brand />
         <div className="story-copy">
@@ -25,12 +25,12 @@ export default function AuthFrame({ children, mode = 'login' }: { children: Reac
           <div className="art-float"><span className="float-icon"><Check size={14}/></span><span><b>Nice work!</b><small>Task completed</small></span><ArrowUpRight size={16}/></div>
           <div className="art-glow"/>
         </div>
-        <footer className="story-footer"><span>© 2026 Workboard</span><span>Work, made clearer.</span></footer>
+        <footer className="story-footer"><span>© {new Date().getFullYear()} Workday</span><span>Work, made clearer.</span></footer>
       </section>
       <section className="auth-panel">
         <header className="auth-panel-header">
           <div className="auth-mobile-brand"><Brand /></div>
-          <div className="auth-panel-top"><span>{accountLink.text}</span><Link to={accountLink.to} state={state}>{accountLink.label} <ArrowUpRight size={14} aria-hidden="true" /></Link></div>
+          {mode !== "login" && <div className="auth-panel-top"><span>{accountLink.text}</span><Link to={accountLink.to} state={state}>{accountLink.label} <ArrowUpRight size={14} aria-hidden="true" /></Link></div>}
         </header>
         <div className="auth-card-wrap">{children}</div>
         {mode === "login" && <p className="auth-support">Joining an existing workspace? <Link to="/account-setup">Set up your account</Link></p>}
