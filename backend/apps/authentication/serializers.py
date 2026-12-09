@@ -4,7 +4,11 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+
+from .models import VerifiedLoginPhone
+from .services.phone_numbers import normalize_login_phone
 
 User = get_user_model()
 
@@ -44,12 +48,45 @@ class UserProfileUpdateSerializer(serializers.Serializer):
 
 
 class LoginSerializer(TokenObtainPairSerializer):
+    identifier = serializers.CharField(required=False, max_length=254, write_only=True)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Keep the existing email field for clients that still send it.
+        self.fields[self.username_field].required = False
+
     def validate(self, attrs):
+        identifier = attrs.pop("identifier", None)
+        number = None
+        if identifier is not None and self.username_field in attrs:
+            raise serializers.ValidationError({"identifier": "Enter one email address or mobile number."})
+        if identifier is not None:
+            if "@" in identifier:
+                attrs[self.username_field] = identifier
+            else:
+                number = normalize_login_phone(identifier)
+                record = VerifiedLoginPhone.objects.filter(number=number).values(
+                    "user_id", "user__email"
+                ).first() if number else None
+                if record is None:
+                    # Do not reveal whether the number exists or has been verified.
+                    User().set_password(attrs["password"])
+                    self._unrecognized_credentials()
+                attrs[self.username_field] = record["user__email"]
+        elif self.username_field not in attrs:
+            raise serializers.ValidationError({"identifier": "Enter your work email or verified mobile number."})
         data = super().validate(attrs)
+        if number is not None and (self.user.pk != record["user_id"] or not VerifiedLoginPhone.objects.filter(
+            user_id=self.user.pk, number=number,
+        ).exists()):
+            self._unrecognized_credentials()
         if self.user.password_setup_required:
             raise serializers.ValidationError({"detail": "This account needs setup. Use the invitation email to set your name and choose a password."})
         data["user"] = UserProfileSerializer(self.user).data
         return data
+
+    def _unrecognized_credentials(self):
+        raise AuthenticationFailed(self.error_messages["no_active_account"], "no_active_account")
 
 
 class RegisterSerializer(serializers.ModelSerializer):

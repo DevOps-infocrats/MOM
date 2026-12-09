@@ -5,7 +5,7 @@ import Brand from './Brand'
 
 export default function AuthFrame({ children, mode = 'login' }: { children: ReactNode; mode?: 'login' | 'register' | 'reset' | 'setup' }) {
   const { state } = useLocation()
-  const accountLink = mode === 'register' || mode === 'setup' ? { text: 'Already have an account?', label: 'Sign in', to: '/login' } : { text: 'New to Workday?', label: 'Create an account', to: '/register' }
+  const showReturnToLogin = mode === 'register' || mode === 'setup'
   return (
     <main className={`auth-frame ${mode === 'login' ? 'auth-frame-login' : ''} ${mode === 'reset' || mode === 'setup' ? 'auth-frame-reset' : ''}`}>
       <section className="auth-story">
@@ -30,7 +30,7 @@ export default function AuthFrame({ children, mode = 'login' }: { children: Reac
       <section className="auth-panel">
         <header className="auth-panel-header">
           <div className="auth-mobile-brand"><Brand /></div>
-          {mode !== "login" && <div className="auth-panel-top"><span>{accountLink.text}</span><Link to={accountLink.to} state={state}>{accountLink.label} <ArrowUpRight size={14} aria-hidden="true" /></Link></div>}
+          {showReturnToLogin && <div className="auth-panel-top"><span>Already have an account?</span><Link to="/login" state={state}>Sign in <ArrowUpRight size={14} aria-hidden="true" /></Link></div>}
         </header>
         <div className="auth-card-wrap">{children}</div>
         {mode === "login" && <p className="auth-support">Joining an existing workspace? <Link to="/account-setup">Set up your account</Link></p>}

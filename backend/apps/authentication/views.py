@@ -26,7 +26,7 @@ from .serializers import (
     UserProfileSerializer,
 )
 from .services.member_setup import generate_temporary_password, send_member_setup_email
-from .services.password_reset import send_password_reset_email, token_generator
+from .services.password_reset import request_password_reset_email, token_generator
 from .throttles import (
     LoginThrottle,
     PasswordResetConfirmThrottle,
@@ -96,7 +96,7 @@ class PasswordResetRequestView(APIView):
                 user.save(update_fields=("password", "password_setup_expires_at", "updated_at"))
                 send_member_setup_email(user, temporary_password)
             else:
-                send_password_reset_email(user)
+                request_password_reset_email(user)
         return Response(
             {"detail": "If an active account matches that email, password reset instructions have been sent."},
             status=status.HTTP_200_OK,

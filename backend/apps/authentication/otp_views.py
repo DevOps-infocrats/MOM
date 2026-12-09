@@ -1,6 +1,5 @@
 import hashlib
 import hmac
-import re
 import secrets
 import uuid
 from datetime import timedelta
@@ -16,6 +15,7 @@ from rest_framework.views import APIView
 from .models import SmsCodeChallenge, SmsRateBucket, User, VerifiedLoginPhone
 from .serializers import LoginSerializer, UserProfileSerializer
 from .services import login_sms
+from .services.phone_numbers import normalize_login_phone
 
 TTL = timedelta(minutes=10)
 COOLDOWN = timedelta(seconds=60)
@@ -25,24 +25,14 @@ INVALID = {"detail": "That code is invalid or expired. Check it or request a new
 UNAVAILABLE = {"detail": "SMS sign-in is unavailable. Use your email and password."}
 
 
-def normalize(value):
-    if not re.fullmatch(r"[+0-9 ()-]{10,24}", value):
-        raise serializers.ValidationError("Enter a valid Indian mobile number.")
-    digits = re.sub(r"[ ()-]", "", value)
-    if re.fullmatch(r"[6-9][0-9]{9}", digits):
-        digits = "+91" + digits
-    elif re.fullmatch(r"91[6-9][0-9]{9}", digits):
-        digits = "+" + digits
-    if not re.fullmatch(r"\+91[6-9][0-9]{9}", digits):
-        raise serializers.ValidationError("Enter a valid Indian mobile number.")
-    return digits
-
-
 class PhoneInput(serializers.Serializer):
     phone = serializers.CharField(max_length=24)
 
     def validate_phone(self, value):
-        return normalize(value)
+        number = normalize_login_phone(value)
+        if number is None:
+            raise serializers.ValidationError("Enter a valid Indian mobile number.")
+        return number
 
 
 class LoginPhoneInput(PhoneInput):

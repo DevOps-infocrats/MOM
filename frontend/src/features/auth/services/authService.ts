@@ -2,8 +2,8 @@ import { http, refreshAccessToken } from '../../../core/api/http'
 import { clearTokens, getRefreshToken, setAccessToken, setRefreshToken } from '../../../core/api/tokenStore'
 import type { AuthTokens, UserProfile } from '../types/auth'
 
-export async function signIn(email: string, password: string, remember: boolean) {
-  const { data } = await http.post<AuthTokens>('/auth/login/', { email, password })
+export async function signIn(identifier: string, password: string, remember: boolean) {
+  const { data } = await http.post<AuthTokens>('/auth/login/', { identifier, password })
   setAccessToken(data.access)
   setRefreshToken(data.refresh, remember)
   return data.user

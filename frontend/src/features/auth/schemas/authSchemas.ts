@@ -1,6 +1,11 @@
 import { z } from 'zod'
 
-export const loginSchema = z.object({ email: z.email('Enter a valid email address.'), password: z.string().min(1, 'Enter your password.'), remember: z.boolean() })
+const loginIdentifier = z.string().trim().max(254).refine(value =>
+  z.email().safeParse(value).success ||
+  (/^[+0-9 ()-]{10,24}$/.test(value) && /^(?:\+?91)?[6-9][0-9]{9}$/.test(value.replace(/[ ()-]/g, ''))),
+  'Enter a valid email address or mobile number.',
+)
+export const loginSchema = z.object({ identifier: loginIdentifier, password: z.string().min(1, 'Enter your password.'), remember: z.boolean() })
 export const registerSchema = z.object({
   full_name: z.string().trim().min(2, 'Enter your name.').max(180),
   email: z.email('Enter a valid email address.'),

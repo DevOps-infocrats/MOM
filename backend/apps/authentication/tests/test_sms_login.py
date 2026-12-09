@@ -4,6 +4,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs
 
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -22,6 +23,7 @@ PASSWORD = "Only-local-test-password!567"
 @override_settings(LOGIN_SMS=CONFIG)
 class SmsLoginTests(APITestCase):
     def setUp(self):
+        cache.delete("throttle_login_127.0.0.1")
         self.user = User.objects.create_user(email="otp@example.test", full_name="OTP Tester", password=PASSWORD)
         self.send = patch("apps.authentication.services.login_sms.send_code").start()
         self.addCleanup(patch.stopall)

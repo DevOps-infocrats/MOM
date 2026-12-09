@@ -6,7 +6,7 @@ import type { UserProfile } from '../types/auth'
 type AuthContextValue = {
   user: UserProfile | null
   loading: boolean
-  login: (email: string, password: string, remember: boolean) => Promise<void>
+  login: (identifier: string, password: string, remember: boolean) => Promise<void>
   loginWithOtp: (challengeId: string, code: string) => Promise<void>
   register: (email: string, name: string, password: string, confirmation: string) => Promise<void>
   logout: () => Promise<void>
@@ -29,8 +29,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { mounted = false; window.removeEventListener('auth:expired', expire) }
   }, [])
 
-  const login = useCallback(async (email: string, password: string, remember: boolean) => {
-    setUser(await signIn(email, password, remember))
+  const login = useCallback(async (identifier: string, password: string, remember: boolean) => {
+    setUser(await signIn(identifier, password, remember))
   }, [])
 
   const loginWithOtp = useCallback(async (challengeId: string, code: string) => {

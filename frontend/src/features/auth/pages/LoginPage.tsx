@@ -24,10 +24,10 @@ export default function LoginPage() {
     navigate(typeof from === 'string' && from.startsWith('/workspace/') ? from : '/workspace', { replace: true })
   }
   const [serverError, setServerError] = useState('')
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<Values>({ resolver: zodResolver(loginSchema), defaultValues: { email: '', password: '', remember: true } })
-  const submit = handleSubmit(async ({ email, password, remember }) => {
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<Values>({ resolver: zodResolver(loginSchema), defaultValues: { identifier: '', password: '', remember: true } })
+  const submit = handleSubmit(async ({ identifier, password, remember }) => {
     setServerError('')
-    try { await login(email.trim(), password, remember); finish() }
+    try { await login(identifier, password, remember); finish() }
     catch (error) { setServerError(getApiError(error, 'We could not sign you in. Please try again.')) }
   })
   return <AuthFrame><div className="auth-heading"><span className="auth-step">WELCOME BACK</span><h1>Sign in to Workday</h1><p>Choose how you want to sign in to your workspace.</p></div>
@@ -39,7 +39,7 @@ export default function LoginPage() {
       <SmsCodeForm onBusy={setOtpBusy} onLogin={async (id, code) => { await loginWithOtp(id, code); finish() }} />
     </> : <form className="auth-form" onSubmit={submit} noValidate>
       {serverError && <div className="error-banner" role="alert"><AlertCircle size={17}/><span>{serverError}</span></div>}
-      <div className="field"><label htmlFor="email">Work email</label><input className={`text-input ${errors.email ? 'input-error' : ''}`} id="email" aria-invalid={errors.email ? true : undefined} aria-describedby={errors.email ? "login-email-error" : undefined} type="email" autoComplete="email" placeholder="you@company.com" {...register('email')}/>{errors.email && <span id="login-email-error" className="field-error">{errors.email.message}</span>}</div>
+      <div className="field"><label htmlFor="login-identifier">Work email or verified mobile number</label><input className={errors.identifier ? 'text-input input-error' : 'text-input'} id="login-identifier" aria-invalid={Boolean(errors.identifier)} aria-describedby={errors.identifier ? 'login-identifier-error' : undefined} type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="you@company.com or mobile number" {...register('identifier')}/>{errors.identifier && <span id="login-identifier-error" className="field-error">{errors.identifier.message}</span>}</div>
       <PasswordField name="password" label="Password" placeholder="Enter your password" error={errors.password?.message} registration={register('password')} />
       <div className="form-between"><label className="remember"><input type="checkbox" {...register('remember')}/><span className="checkmark"/>Remember me</label><Link className="text-link" to="/forgot-password">Forgot password?</Link></div>
       <button className="primary-button" type="submit" disabled={isSubmitting}>{isSubmitting ? <><LoaderCircle className="spin" size={17}/> Signing in…</> : <>Sign in <ArrowRight size={17}/></>}</button>

@@ -72,14 +72,14 @@ describe('authentication routes and screens', () => {
 
   it('redirects an unauthenticated protected route to sign in', async () => {
     renderApp('/workspace')
-    expect(await screen.findByRole('heading', { level: 1, name: /sign in to your workspace/i })).toHaveTextContent(/sign in to your\s*workspace/i)
+    expect(await screen.findByRole('heading', { level: 1, name: /sign in to workday/i })).toHaveTextContent(/sign in to workday/i)
   })
 
   it('validates required login fields before calling the API', async () => {
     const user = userEvent.setup()
     renderApp()
     await user.click(await screen.findByRole('button', { name: /^sign in/i }))
-    expect(await screen.findByText('Enter a valid email address.')).toBeInTheDocument()
+    expect(await screen.findByText('Enter a valid email address or mobile number.')).toBeInTheDocument()
     expect(screen.getByText('Enter your password.')).toBeInTheDocument()
     expect(signIn).not.toHaveBeenCalled()
   })
@@ -87,7 +87,7 @@ describe('authentication routes and screens', () => {
   it('logs in and lands in the protected workspace shell', async () => {
     const user = userEvent.setup()
     renderApp()
-    await user.type(await screen.findByLabelText('Work email'), profile.email)
+    await user.type(await screen.findByLabelText('Work email or verified mobile number'), profile.email)
     await user.type(screen.getByLabelText('Password'), 'Violet-Maple-Cloud-924!')
     await user.click(screen.getByRole('button', { name: /^sign in/i }))
     expect(await screen.findByRole('heading', { name: 'Workspace overview' })).toBeInTheDocument()
@@ -97,7 +97,7 @@ describe('authentication routes and screens', () => {
   it('returns to a one-time invitation after signing in', async () => {
     const user = userEvent.setup()
     renderApp('/workspace/accept-invitation?token=sample-token')
-    await user.type(await screen.findByLabelText('Work email'), profile.email)
+    await user.type(await screen.findByLabelText('Work email or verified mobile number'), profile.email)
     await user.type(screen.getByLabelText('Password'), 'Violet-Maple-Cloud-924!')
     await user.click(screen.getByRole('button', { name: /^sign in/i }))
     expect(await screen.findByRole('heading', { name: 'Join workspace' })).toBeInTheDocument()
@@ -114,7 +114,7 @@ describe('authentication routes and screens', () => {
     renderApp('/workspace')
     expect(await screen.findByRole('heading', { name: 'Workspace overview' })).toBeInTheDocument()
     window.dispatchEvent(new Event('auth:expired'))
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: /sign in to your workspace/i })).toHaveTextContent(/sign in to your\s*workspace/i))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: /sign in to workday/i })).toHaveTextContent(/sign in to workday/i))
   })
 
   it('logs out and returns the user to the guest route', async () => {
@@ -122,7 +122,7 @@ describe('authentication routes and screens', () => {
     vi.mocked(restoreUser).mockResolvedValue(profile)
     renderApp('/workspace')
     await user.click(await screen.findByRole('button', { name: 'Sign out' }))
-    expect(await screen.findByRole('heading', { level: 1, name: /sign in to your workspace/i })).toHaveTextContent(/sign in to your\s*workspace/i)
+    expect(await screen.findByRole('heading', { level: 1, name: /sign in to workday/i })).toHaveTextContent(/sign in to workday/i)
     expect(signOut).toHaveBeenCalledOnce()
   })
 
@@ -153,6 +153,8 @@ describe('authentication routes and screens', () => {
   it('requests a password reset and confirms with a valid link', async () => {
     const user = userEvent.setup()
     const { unmount } = renderApp('/forgot-password')
+    expect(await screen.findByRole('link', { name: 'Back to sign in' })).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Create an account' })).not.toBeInTheDocument()
     await user.type(await screen.findByLabelText('Work email'), profile.email)
     await user.click(screen.getByRole('button', { name: /send reset link/i }))
     expect(await screen.findByText('Check your inbox')).toBeInTheDocument()
