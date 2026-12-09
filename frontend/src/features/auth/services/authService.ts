@@ -25,6 +25,11 @@ export async function updateDisplayName(full_name: string) {
   return data
 }
 
+export async function updateProfilePhone(phone_number: string) {
+  const { data } = await http.patch<UserProfile>('/auth/me/', { phone_number })
+  return data
+}
+
 export async function signOut() {
   const refresh = getRefreshToken()
   try {
@@ -51,4 +56,24 @@ export async function confirmPasswordReset(uid: string, token: string, password:
 export async function completeAccountSetup(input: { email:string; temporary_password:string; first_name:string; last_name:string; phone_number:string; password:string; password_confirm:string }) {
   const { data } = await http.post<{ detail:string }>('/auth/account-setup/', input)
   return data.detail
+}
+
+export async function requestSmsCode(phone: string, password?: string, enrolling = false) {
+  const { data } = await http.post<{ challenge_id: string; resend_after: number }>(
+    enrolling ? '/auth/phone/request/' : '/auth/otp/request/',
+    password === undefined ? { phone } : { phone, password },
+  )
+  return data
+}
+
+export async function verifyLoginPhone(challenge_id: string, code: string) {
+  const { data } = await http.post<{ phone: string }>('/auth/phone/verify/', { challenge_id, code })
+  return data
+}
+
+export async function signInWithOtp(challenge_id: string, code: string) {
+  const { data } = await http.post<AuthTokens>('/auth/otp/verify/', { challenge_id, code })
+  setAccessToken(data.access)
+  setRefreshToken(data.refresh, false)
+  return data.user
 }

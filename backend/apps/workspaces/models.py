@@ -93,6 +93,19 @@ class WorkspaceAgent(models.Model):
         return self.name
 
 
+class WorkspaceDesignation(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="designations")
+    name = models.CharField(max_length=120)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "id")
+        constraints = [models.UniqueConstraint("workspace", Lower("name"), name="workspace_designation_name_ci_uniq")]
+
+
 class WorkspaceMembership(models.Model):
     class Role(models.TextChoices):
         OWNER = "OWNER", "Owner"
@@ -353,6 +366,7 @@ class WorkspaceInvitation(models.Model):
     accepted_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
 
+    profile = models.JSONField(default=dict, blank=True)
     onboarding = models.BooleanField(default=False)
     team = models.ForeignKey("Team", null=True, blank=True, on_delete=models.SET_NULL, related_name="invitations")
     team_name = models.CharField(max_length=100, blank=True)

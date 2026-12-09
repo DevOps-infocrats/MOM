@@ -12,7 +12,7 @@ type Props = {
   members?: MemberLabel[]
   timeZone?: string
   onOpen: (task: Task) => void
-  onUpdate: (task: Task) => void
+  onStatusChange: (task: Task, status: string) => void
   onEditStatuses?: () => void
   readOnly?: boolean
 }
@@ -60,7 +60,7 @@ const taskRange = (task: Task, timeZone?: string, seen = new Set<string>()): Dat
 }
 const taskColor = (task: Task, statuses: TaskStatusOption[]) => statuses.find(status => status.code === task.status)?.color || (task.completed_at ? '#2aaa7b' : '#6855df')
 
-export default function HierarchyListViews({ view, tasks, statuses, members = [], timeZone, onOpen, onUpdate, onEditStatuses, readOnly = false }: Props) {
+export default function HierarchyListViews({ view, tasks, statuses, members = [], timeZone, onOpen, onStatusChange, onEditStatuses, readOnly = false }: Props) {
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1))
   const [ganttAnchor, setGanttAnchor] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()))
   const [ganttScale, setGanttScale] = useState<'DAY' | 'WEEK' | 'MONTH'>('WEEK')
@@ -69,7 +69,7 @@ export default function HierarchyListViews({ view, tasks, statuses, members = []
   const memberNames = useMemo(() => new Map(members.map(member => [member.user_id, member.full_name || member.email])), [members])
   if (view === 'Board') return <div className="hierarchy-list-board">{statuses.map(status => {
     const cards = tasks.filter(task => task.status === status.code)
-    return <section key={status.code}><header><i style={{ background: status.color }}/><b>{status.name}</b><span>{cards.length}</span></header>{cards.map(task => <article key={task.id}><button type="button" className="hierarchy-list-card-title" onClick={() => onOpen(task)}>{task.title}</button><div><span>{dateLabel(task.due_at, timeZone)}</span><TaskStatusPicker disabled={readOnly} label={`Status for ${task.title}`} value={task.status} options={task.available_statuses?.length ? task.available_statuses : statuses} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={code => onUpdate({ ...task, status: code })} onEditStatuses={onEditStatuses}/></div>{task.subtasks?.length ? <small className="hierarchy-board-subtask-count">{task.subtasks.length} subtasks</small> : null}</article>)}</section>
+    return <section key={status.code}><header><i style={{ background: status.color }}/><b>{status.name}</b><span>{cards.length}</span></header>{cards.map(task => <article key={task.id}><button type="button" className="hierarchy-list-card-title" onClick={() => onOpen(task)}>{task.title}</button><div><span>{dateLabel(task.due_at, timeZone)}</span><TaskStatusPicker floating disabled={readOnly} requiresAssignee={!task.assignee_ids.length} label={`Status for ${task.title}`} value={task.status} options={task.available_statuses?.length ? task.available_statuses : statuses} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={code => onStatusChange(task, code)} onEditStatuses={onEditStatuses}/></div>{task.subtasks?.length ? <small className="hierarchy-board-subtask-count">{task.subtasks.length} subtasks</small> : null}</article>)}</section>
   })}</div>
 
   if (view === 'Calendar') {
@@ -120,6 +120,6 @@ export default function HierarchyListViews({ view, tasks, statuses, members = []
     const hasChildren = Boolean(task.subtasks?.length)
     const isCollapsed = collapsed.has(task.id)
     const assignees = task.assignee_details?.map(person => person.name) || task.assignee_ids.map(id => memberNames.get(id)).filter(Boolean)
-    return <div className={`hierarchy-table-row ${depth ? 'is-subtask' : ''}`} key={task.id}><div className="hierarchy-task-cell" style={{ paddingInlineStart: `${depth * 18}px` }}><button type="button" className="hierarchy-expand-task" aria-label={`${isCollapsed ? 'Show' : 'Hide'} subtasks for ${task.title}`} aria-expanded={!isCollapsed} disabled={!hasChildren} onClick={() => setCollapsed(current => { const next = new Set(current); isCollapsed ? next.delete(task.id) : next.add(task.id); return next })}>{hasChildren ? `${isCollapsed ? '›' : '⌄'} ${task.subtasks?.length}` : ''}</button><button type="button" className="hierarchy-task-title" onClick={() => onOpen(task)}>{task.title}</button></div><TaskStatusPicker disabled={readOnly} label={`Status for ${task.title}`} value={task.status} options={task.available_statuses?.length ? task.available_statuses : statuses} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={code => onUpdate({ ...task, status: code })} onEditStatuses={onEditStatuses}/><span className="hierarchy-assignees">{assignees.length ? assignees.join(', ') : 'Unassigned'}</span><span>{task.completed_at ? `Completed ${dateLabel(task.completed_at, timeZone)}` : dateLabel(task.due_at, timeZone)}</span><span className={`hierarchy-priority priority-${task.priority.toLowerCase()}`}>{task.priority}</span><span className="hierarchy-progress-cell"><progress max={100} value={task.progress_percent || 0}/>{task.progress_percent || 0}%</span><span>{dateLabel(task.updated_at, timeZone)}</span></div>
+    return <div className={`hierarchy-table-row ${depth ? 'is-subtask' : ''}`} key={task.id}><div className="hierarchy-task-cell" style={{ paddingInlineStart: `${depth * 18}px` }}><button type="button" className="hierarchy-expand-task" aria-label={`${isCollapsed ? 'Show' : 'Hide'} subtasks for ${task.title}`} aria-expanded={!isCollapsed} disabled={!hasChildren} onClick={() => setCollapsed(current => { const next = new Set(current); isCollapsed ? next.delete(task.id) : next.add(task.id); return next })}>{hasChildren ? `${isCollapsed ? '›' : '⌄'} ${task.subtasks?.length}` : ''}</button><button type="button" className="hierarchy-task-title" onClick={() => onOpen(task)}>{task.title}</button></div><TaskStatusPicker floating disabled={readOnly} requiresAssignee={!task.assignee_ids.length} label={`Status for ${task.title}`} value={task.status} options={task.available_statuses?.length ? task.available_statuses : statuses} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={code => onStatusChange(task, code)} onEditStatuses={onEditStatuses}/><span className="hierarchy-assignees">{assignees.length ? assignees.join(', ') : 'Unassigned'}</span><span>{task.completed_at ? `Completed ${dateLabel(task.completed_at, timeZone)}` : dateLabel(task.due_at, timeZone)}</span><span className={`hierarchy-priority priority-${task.priority.toLowerCase()}`}>{task.priority}</span><span className="hierarchy-progress-cell"><progress max={100} value={task.progress_percent || 0}/>{task.progress_percent || 0}%</span><span>{dateLabel(task.updated_at, timeZone)}</span></div>
   })}{!tableRows.length && <p>No tasks in this portfolio.</p>}</div>
 }

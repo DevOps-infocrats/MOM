@@ -39,3 +39,27 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+class VerifiedLoginPhone(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="verified_login_phone")
+    number = models.CharField(max_length=16, unique=True)
+    verified_at = models.DateTimeField(default=timezone.now)
+
+
+class SmsCodeChallenge(models.Model):
+    key = models.CharField(max_length=64, primary_key=True)
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    number = models.CharField(max_length=16)
+    digest = models.CharField(max_length=64)
+    updated_at = models.DateTimeField(default=timezone.now, db_index=True)
+    expires_at = models.DateTimeField()
+    consumed = models.BooleanField(default=False)
+    delivery_payload = models.BinaryField(default=bytes, blank=True)
+    delivery_pending = models.BooleanField(default=False, db_index=True)
+
+
+class SmsRateBucket(models.Model):
+    key = models.CharField(max_length=64, primary_key=True)
+    started_at = models.DateTimeField(default=timezone.now, db_index=True)
+    hits = models.PositiveIntegerField(default=0)

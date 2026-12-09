@@ -1,0 +1,7 @@
+
+.auth-methods { display:grid; grid-template-columns:1fr 1fr; gap:.25rem; border:1px solid color-mix(in srgb,currentColor 18%,transparent); padding:.25rem; border-radius:.75rem; margin:0 0 1rem; }
+.auth-methods button { font:inherit; font-size:.875rem; font-weight:600; color:inherit; background:transparent; border:1px solid transparent; min-height:2.6rem; border-radius:.55rem; cursor:pointer; }
+.auth-methods button[aria-pressed="true"] { background:color-mix(in srgb,currentColor 10%,transparent); border-color:color-mix(in srgb,currentColor 16%,transparent); }
+.auth-methods button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.auth-form button.text-link { background:none; border:0; font:inherit; padding:0; cursor:pointer; }
+.auth-form button.text-link:disabled { opacity:.55; cursor:default; }

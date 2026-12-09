@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { Bell, ChevronDown, LogOut, Moon, Plus, Search, Settings, Sun, UserRound } from 'lucide-react'
+import { Bell, LogOut, Moon, Plus, Search, Settings, Sun, UserRound } from 'lucide-react'
 import type { UserProfile } from '../../auth/types/auth'
 import type { Workspace } from '../../workspaces/workspaceService'
+import { canManageWorkspaceMaster } from '../masterAccess'
+import WorkspaceSwitcher from './WorkspaceSwitcher'
 import './WorkspaceTopbar.css'
 
 type Props = {
   workspaces: Workspace[]
   workspaceId: string
   onWorkspaceChange: (id: string) => void
+  onCreateWorkspace?: () => void
   user: UserProfile | null
   initials: string
   query: string
@@ -19,18 +22,19 @@ type Props = {
   notificationDot?: boolean
   teamOnly?: boolean
   inboxAvailable?: boolean
-  workspaceSettingsAllowed?: boolean
   darkMode: boolean
   onToggleTheme: () => void
   onSignOut: () => void
 }
 
-export default function WorkspaceTopbar({workspaces,workspaceId,onWorkspaceChange,user,initials,query,onQueryChange,onSearch,onCreateTask,hasUnread,notificationDot=true,teamOnly,inboxAvailable=true,workspaceSettingsAllowed=true,darkMode,onToggleTheme,onSignOut}:Props){
+export default function WorkspaceTopbar({workspaces,workspaceId,onWorkspaceChange,onCreateWorkspace,user,initials,query,onQueryChange,onSearch,onCreateTask,hasUnread,notificationDot=true,teamOnly,inboxAvailable=true,darkMode,onToggleTheme,onSignOut}:Props){
   const [profileOpen,setProfileOpen]=useState(false)
   const wrapper=useRef<HTMLDivElement>(null)
   const trigger=useRef<HTMLButtonElement>(null)
   const search=useRef<HTMLInputElement>(null)
   const location=useLocation()
+  const workspace=workspaces.find(row=>row.id===workspaceId)
+  const settingsTab=canManageWorkspaceMaster(workspace,'manage_roles')?'roles':canManageWorkspaceMaster(workspace,'manage_members')?'designations':'personal'
   useEffect(()=>setProfileOpen(false),[location.key])
   useEffect(()=>{
     const onKey=(event:KeyboardEvent)=>{
@@ -56,14 +60,10 @@ export default function WorkspaceTopbar({workspaces,workspaceId,onWorkspaceChang
   },[profileOpen])
 
   return <header className="home-topbar workspace-topbar">
-    <label className="topbar-workspace">
-      <span className="workspace-avatar" aria-hidden="true">W</span>
-      <select aria-label="Workspace selector" value={workspaceId} disabled={!workspaces.length} onChange={event=>onWorkspaceChange(event.target.value)}>
-        {!workspaces.length&&<option value="">No workspace</option>}
-        {workspaces.map(workspace=><option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-      </select>
-      <ChevronDown size={14} aria-hidden="true"/>
-    </label>
+    <WorkspaceSwitcher
+      workspaces={workspaces} activeId={workspaceId} onSelect={onWorkspaceChange}
+      onAdd={teamOnly ? undefined : onCreateWorkspace} navigationKey={location.key}
+    />
     <form className="global-search topbar-search" role="search" aria-label="Workspace task search" onSubmit={event=>{event.preventDefault();if(query.trim()&&workspaceId)onSearch()}}>
       <Search size={16} aria-hidden="true"/>
       <input ref={search} id="home-global-search" type="search" aria-label="Search workspace tasks" placeholder="Search tasks" value={query} disabled={!workspaceId} onChange={event=>onQueryChange(event.target.value)}/>
@@ -79,7 +79,8 @@ export default function WorkspaceTopbar({workspaces,workspaceId,onWorkspaceChang
         {profileOpen&&<section id="workspace-account-panel" className="workspace-account-panel" aria-label="Account options">
           <div className="workspace-account-summary"><span className="user-avatar" aria-hidden="true">{initials}</span><div><strong>{user.full_name||'Your account'}</strong><small>{user.email}</small></div></div>
           <Link to="/workspace/profile" onClick={()=>setProfileOpen(false)}><UserRound size={17} aria-hidden="true"/> My profile</Link>
-          {workspaceSettingsAllowed&&<Link to="/workspace/settings?section=workspace" onClick={()=>setProfileOpen(false)}><Settings size={17} aria-hidden="true"/> Workspace settings</Link>}
+          <Link to={`/workspace/settings?section=${settingsTab}`} onClick={()=>setProfileOpen(false)}><Settings size={17} aria-hidden="true"/> Settings</Link>
+          {!teamOnly&&onCreateWorkspace&&<button type="button" aria-haspopup="dialog" onClick={()=>{setProfileOpen(false);onCreateWorkspace()}}><Plus size={17} aria-hidden="true"/> Create workspace</button>}
           <button type="button" onClick={onToggleTheme}>{darkMode?<Sun size={17} aria-hidden="true"/>:<Moon size={17} aria-hidden="true"/>}{darkMode?'Use light theme':'Use dark theme'}</button>
           <button type="button" className="workspace-account-signout" onClick={()=>{setProfileOpen(false);onSignOut()}}><LogOut size={17} aria-hidden="true"/> Sign out</button>
         </section>}

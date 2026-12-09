@@ -30,7 +30,8 @@ export default function JoinWorkspacePage() {
         const read=(key:string)=>String(form.get(key)||'')
         setError('');setBusy(true)
         try {
-          const result=await workspaceApi.finishJoin(token,{first_name:read('first_name'),last_name:read('last_name'),phone_number:read('phone_number'),password:read('password'),password_confirm:read('password_confirm')})
+          const profile=invite.data?.profile_staged?{}:{first_name:read('first_name'),last_name:read('last_name'),phone_number:read('phone_number')}
+          const result=await workspaceApi.finishJoin(token,{...profile,password:read('password'),password_confirm:read('password_confirm')})
           localStorage.setItem('active-workspace-id',result.workspace_id)
           setDone(true)
         } catch(reason) {setError(getApiError(reason,'Could not complete your account setup.'))}
@@ -39,9 +40,9 @@ export default function JoinWorkspacePage() {
       <p>Joining as <strong>{invite.data.email}</strong>.</p>
       {error&&<div className="error-banner" role="alert">{error}</div>}
       <fieldset disabled={busy} className="auth-form" style={{border:0,padding:0,margin:0}}>
-        <label className="field">First name<input className="text-input" name="first_name" required maxLength={90} autoComplete="given-name"/></label>
+        {!invite.data.profile_staged&&<><label className="field">First name<input className="text-input" name="first_name" required maxLength={90} autoComplete="given-name"/></label>
         <label className="field">Last name<input className="text-input" name="last_name" required maxLength={89} autoComplete="family-name"/></label>
-        <label className="field">Phone number<input className="text-input" name="phone_number" required type="tel" maxLength={25} autoComplete="tel"/></label>
+        <label className="field">Phone number<input className="text-input" name="phone_number" required type="tel" maxLength={25} autoComplete="tel"/></label></>}
         <label className="field">New password<input className="text-input" name="password" required type="password" minLength={10} autoComplete="new-password"/></label>
         <label className="field">Confirm password<input className="text-input" name="password_confirm" required type="password" minLength={10} autoComplete="new-password"/></label>
         <button className="primary-button">{busy?'Joining…':'Create account and join'}</button>

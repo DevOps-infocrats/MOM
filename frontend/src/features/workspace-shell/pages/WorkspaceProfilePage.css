@@ -59,3 +59,9 @@
   .workspace-profile-hero { gap:10px 13px; }
   .workspace-profile-since { flex-basis:100%; }
 }
+
+.workspace-profile-phone { border-top:1px solid var(--wp-line); padding:0 19px 14px; }
+.workspace-profile-phone-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding-top:14px; }
+.workspace-profile-phone .workspace-profile-meta,.workspace-profile-phone .workspace-profile-note { padding:0; }
+.workspace-profile-phone .workspace-profile-card-link { margin:0; align-self:center; min-height:36px; padding:0 10px; border:1px solid var(--wp-line); border-radius:7px; background:transparent; cursor:pointer; }
+.workspace-profile-phone form { padding:14px 0 0; }

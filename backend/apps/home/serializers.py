@@ -15,7 +15,7 @@ from apps.hierarchy.statuses import DEFAULT_STATUSES, map_status
 from .access import visible_meetings, visible_task_filter
 from .exceptions import TaskDependencyConflict
 from .scheduling import add_dependency_buffer, add_working_minutes, workday_start_on_or_after
-from .models import HomeComment, HomeInboxItem, HomeMeeting, HomeMeetingAttendee, HomeMeetingAgendaItem, HomeMeetingDecision, HomeMeetingActionItem, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, MemberTaskPriority, HomeTaskAssigneeAllocation, HomeTaskAgentAssignment
+from .models import HomeComment, HomeInboxItem, HomeMeeting, HomeMeetingAttendee, HomeMeetingAgendaItem, HomeMeetingDecision, HomeMeetingActionItem, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskWorkItemComment, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, MemberTaskPriority, HomeTaskAssigneeAllocation, HomeTaskAgentAssignment
 from .statuses import task_status_options
 
 
@@ -91,6 +91,9 @@ class TaskSerializer(serializers.ModelSerializer):
     forecast_end_at = serializers.SerializerMethodField()
     subtasks = serializers.SerializerMethodField()
     list_ids = serializers.SerializerMethodField()
+    checkpoint_titles = serializers.ListField(
+        child=serializers.CharField(max_length=180), max_length=100, required=False, write_only=True,
+    )
 
     def _visible_list_ids(self, workspace=None):
         request = self.context.get("request")
@@ -105,7 +108,7 @@ class TaskSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = HomeTask
-        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "completed_at", "priority", "task_type", "due_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
+        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "completed_at", "priority", "task_type", "due_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
         read_only_fields = ("id", "owner_id", "completed_at", "progress_percent", "created_at", "updated_at")
 
     def get_subtasks(self, obj):
@@ -324,6 +327,7 @@ class TaskSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        checkpoint_titles = validated_data.pop("checkpoint_titles", [])
         accountability_explicit = "accountable_membership" in validated_data
         requested_accountable = validated_data.get("accountable_membership")
         requested_source = validated_data.get("accountability_source")
@@ -336,6 +340,14 @@ class TaskSerializer(serializers.ModelSerializer):
         self._save_assignee_allocations(task, allocations)
         self._save_agent_assignments(task, agent_ids, agent_allocations)
         self._apply_accountability(task, requested_accountable, requested_source, explicit=accountability_explicit or requested_source is not None, assignment_changed=True, reason="TASK_CREATED")
+        checkpoint_count = len(checkpoint_titles)
+        if checkpoint_count:
+            weight, remainder = divmod(100, checkpoint_count)
+            HomeTaskWorkItem.objects.bulk_create([
+                HomeTaskWorkItem(task=task, title=title, sequence=index + 1,
+                                 weight_percent=weight + int(index < remainder))
+                for index, title in enumerate(checkpoint_titles)
+            ])
         for predecessor in task.blocked_by.all():
             HomeTaskDependency.objects.get_or_create(predecessor=predecessor, successor=task)
         return task
@@ -611,10 +623,23 @@ class TaskSerializer(serializers.ModelSerializer):
         if not self.instance and not explicit_status and status_code not in {item["code"] for item in options}:
             status_code = map_status(status_code, DEFAULT_STATUSES, options)
             attrs["status"] = status_code
+        if self.instance and explicit_status and status_code != self.instance.status and not assignees:
+            raise serializers.ValidationError({"status": "Assign a person before changing the task status."})
+        # The built-in Assigned state follows actual people, not the task creator or team.
+        if status_code in (HomeTask.Status.TODO, HomeTask.Status.ASSIGNED):
+            effective_code = HomeTask.Status.ASSIGNED if assignees else HomeTask.Status.TODO
+            if status_code != effective_code:
+                status_code = effective_code
+                attrs["status"] = status_code
         if status_code not in {item["code"] for item in options}:
             if work_list or not HomeTaskStatus.objects.filter(workspace=workspace, name=status_code).exists():
                 raise serializers.ValidationError({"status": "Choose a status available in the selected List."})
         target_status = next((item for item in options if item["code"] == status_code), None)
+        if "checkpoint_titles" in attrs:
+            if self.instance:
+                raise serializers.ValidationError({"checkpoint_titles": "Add checkpoints at task creation or edit the existing work plan."})
+            if attrs["checkpoint_titles"] and target_status and target_status["category"] in ("DONE", "CLOSED"):
+                raise serializers.ValidationError({"status": "Create the task in an open status to start tracking checkpoints."})
         if self.instance and target_status and target_status["category"] in ("DONE", "CLOSED") and self.instance.work_items.exists():
             work_items = self.instance.work_items.all()
             planned_weight = sum(work_items.values_list("weight_percent", flat=True))
@@ -1090,6 +1115,19 @@ class TaskCheckpointSerializer(serializers.ModelSerializer):
         if existing.filter(target_percent=percent).exists():
             raise serializers.ValidationError({"target_percent": "Checkpoint percentage must be unique per task."})
         return attrs
+
+
+class TaskWorkItemCommentSerializer(serializers.ModelSerializer):
+    author_name = serializers.SerializerMethodField()
+    body = serializers.CharField(max_length=4000)
+
+    class Meta:
+        model = HomeTaskWorkItemComment
+        fields = ("id", "body", "author_name", "created_at")
+        read_only_fields = ("id", "author_name", "created_at")
+
+    def get_author_name(self, obj):
+        return (obj.author.full_name or obj.author.email) if obj.author else "Former member"
 
 
 class TaskWorkItemSerializer(serializers.ModelSerializer):

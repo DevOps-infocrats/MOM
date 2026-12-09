@@ -22,11 +22,12 @@ from apps.home.schedule_history import record_schedule_revision
 from apps.home.serializers import MemberTaskPrioritySerializer
 from apps.authentication.services.member_setup import generate_temporary_password, send_member_setup_email, send_workspace_invitation_email
 from .audit import record_audit
+from .designation_catalog import DesignationCatalogMixin, designation_label
 from .context import active_workspace_for
 from .models import Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceReportingManagerHistory, WorkspaceRole, WorkspaceSavedTaskView, WorkspaceTimeOff
-from .invitation_onboarding import InvitationOnboardingMixin, accept_membership, check_open_invitation
+from .invitation_onboarding import InvitationOnboardingMixin, accept_membership, check_open_invitation, configured_profile
 from .presence import hourly_presence_for_date, record_presence_hour
-from .serializers import AuditEventSerializer, ManualWorkspaceMemberSerializer, TeamAgentMembershipSerializer, TeamBookmarkSerializer, TeamMembershipSerializer, TeamSerializer, TeamStandupSerializer, WorkspaceAgentSerializer, WorkspaceInvitationSerializer, WorkspaceMembershipSerializer, WorkspaceRoleSerializer, WorkspaceSavedTaskViewSerializer, WorkspaceSerializer, WorkspaceTimeOffSerializer, WorkspacePriorityColorsSerializer, WORKSPACE_PERMISSION_KEYS
+from .serializers import AuditEventSerializer, ManualWorkspaceMemberSerializer, TeamAgentMembershipSerializer, TeamBookmarkSerializer, TeamMembershipSerializer, TeamSerializer, TeamStandupSerializer, WorkspaceAgentSerializer, WorkspaceInvitationSerializer, WorkspaceMembershipSerializer, WorkspaceMemberDetailsSerializer, WorkspaceRoleSerializer, WorkspaceSavedTaskViewSerializer, WorkspaceSerializer, WorkspaceTimeOffSerializer, WorkspacePriorityColorsSerializer, WORKSPACE_PERMISSION_KEYS
 
 
 def _workspace_permission_set(membership):
@@ -130,7 +131,7 @@ def _set_workspace_reporting_manager(workspace, actor_kind, actor_id, manager_ki
     return actor
 
 
-class WorkspaceViewSet(InvitationOnboardingMixin, viewsets.ModelViewSet):
+class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, viewsets.ModelViewSet):
     serializer_class = WorkspaceSerializer
     permission_classes = (IsAuthenticated,)
     http_method_names = ("get", "post", "patch", "delete", "head", "options")
@@ -290,25 +291,19 @@ class WorkspaceViewSet(InvitationOnboardingMixin, viewsets.ModelViewSet):
         serializer = ManualWorkspaceMemberSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         details = serializer.validated_data
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        if details.get("designation_id"):
+            details["job_title"] = designation_label(workspace, details["designation_id"])
         if details["role"] == WorkspaceMembership.Role.ADMIN and actor.role != WorkspaceMembership.Role.OWNER:
             raise PermissionDenied("Only the workspace owner can add an admin.")
 
         team = None
         if details.get("team_id"):
+            self._require_team_admin(workspace, request)
             team = workspace.teams.select_for_update().filter(pk=details["team_id"]).first()
             if not team:
                 raise serializers.ValidationError({"team_id": "Choose a team in this workspace."})
 
-        manager = None
-        if details.get("manager_user_id"):
-            manager = workspace.memberships.select_related("user").filter(
-                user_id=details["manager_user_id"], state=WorkspaceMembership.State.ACTIVE,
-            ).first()
-            if not manager:
-                raise serializers.ValidationError({"manager_user_id": "Choose an active workspace member."})
-            if team and not TeamMembership.objects.filter(team=team, membership=manager).exists():
-                raise serializers.ValidationError({"manager_user_id": "Choose a reporting manager who belongs to the selected team."})
+        manager, access_role = configured_profile(workspace, actor, details, details["email"], details["role"])
 
         employee_id = details.get("employee_id", "")
         if employee_id and workspace.memberships.filter(employee_id__iexact=employee_id).exists():
@@ -339,20 +334,11 @@ class WorkspaceViewSet(InvitationOnboardingMixin, viewsets.ModelViewSet):
                 password_setup_required=True,
                 password_setup_expires_at=timezone.now() + timedelta(hours=24),
             )
-        elif user.password_setup_required or not user.has_usable_password():
-            temporary_password = generate_temporary_password()
-            user.set_password(temporary_password)
-            user.password_setup_required = True
-            user.password_setup_expires_at = timezone.now() + timedelta(hours=24)
-            user.save(update_fields=("password", "password_setup_required", "password_setup_expires_at", "updated_at"))
-        elif user.full_name != details["full_name"]:
-            user.full_name = details["full_name"]
-            user.save(update_fields=("full_name", "updated_at"))
-
         membership = WorkspaceMembership.objects.create(
             workspace=workspace,
             user=user,
             role=details["role"],
+            custom_role=access_role,
             state=WorkspaceMembership.State.ACTIVE,
             manager=None,
             employee_id=employee_id,
@@ -372,14 +358,17 @@ class WorkspaceViewSet(InvitationOnboardingMixin, viewsets.ModelViewSet):
         if team:
             team_member = TeamMembership.objects.create(team=team, membership=membership)
             if manager:
-                team_member.manager = TeamMembership.objects.get(team=team, membership=manager)
-                team_member.save(update_fields=("manager",))
+                team_manager = TeamMembership.objects.filter(team=team, membership=manager).first()
+                if team_manager:
+                    team_member.manager = team_manager
+                    team_member.save(update_fields=("manager",))
             record_audit(request, workspace, "workspace.team_member_added", "team", team.id, {
                 "user_id": str(user.id), "employee_id": employee_id, "reason": "manual_member_creation",
             })
         record_audit(request, workspace, "workspace.member_manually_added", "membership", membership.id, {
             "user_id": str(user.id), "email": email, "employee_id": employee_id,
             "team_id": str(team.id) if team else None, "role": membership.role,
+            "custom_role_id": str(membership.custom_role_id) if membership.custom_role_id else None,
         })
 
         password_setup_email_sent = bool(temporary_password and send_member_setup_email(user, temporary_password))
@@ -1139,6 +1128,17 @@ class WorkspaceViewSet(InvitationOnboardingMixin, viewsets.ModelViewSet):
                 self._require_reassignment(self._open_tasks_for_member(workspace, membership.user))
             membership.state = state_value
         update_fields = ["role", "state"]
+        details = WorkspaceMemberDetailsSerializer(data=request.data)
+        details.is_valid(raise_exception=True)
+        for field, value in details.validated_data.items():
+            if field == "employee_id" and value and workspace.memberships.exclude(pk=membership.pk).filter(employee_id__iexact=value).exists():
+                raise serializers.ValidationError({"employee_id": "This employee ID is already used in this workspace."})
+            setattr(membership, field, value)
+            update_fields.append(field)
+        if "designation_id" in request.data:
+            designation_id = serializers.UUIDField(allow_null=True).run_validation(request.data["designation_id"])
+            membership.job_title = designation_label(workspace, designation_id) if designation_id else ""
+            update_fields.append("job_title")
         if "custom_role_id" in request.data:
             if not _has_workspace_permission(actor, "manage_roles"):
                 raise PermissionDenied("You do not have permission to assign workspace roles.")

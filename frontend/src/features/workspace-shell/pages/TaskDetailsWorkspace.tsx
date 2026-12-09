@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, ChevronDown, Circle, Copy, Link2, ListChecks, Maximize2, Minimize2, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, ChevronDown, Circle, Copy, Ellipsis, Link2, ListChecks, Maximize2, MessageCircle, Minimize2, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { homeApi, type Task, type TaskStatus, type TaskStatusOption, type TaskCheckpoint, type TaskWorkItem, type TaskTimeEntry, type TaskProgressUpdate, type TaskReviewCycle, type TaskCustomField, type TaskDependencyEdge, type TaskDeploymentAttempt, type TaskScheduleRevision, type TaskAssignmentSnapshot } from '../../home/homeService'
+import { CheckpointComments } from './CheckpointComments'
 import { TaskStatusPicker } from './TaskStatusPicker'
 import { visibleTaskProgress } from '../../home/taskProgress'
 import { taskStatusColor } from '../../home/taskStatusColors'
@@ -10,6 +11,7 @@ import { workspaceApi, type WorkspaceMember, type WorkspaceTeam } from '../../wo
 import TaskConversationPanel from '../../chat/TaskConversationPanel'
 import './TaskDetailsWorkspace.css'
 import TaskCollaboratingTeams from './TaskCollaboratingTeams'
+import TaskBrdSection from './TaskBrdSection'
 
 type Props = {
   task: Task
@@ -19,22 +21,25 @@ type Props = {
   members: WorkspaceMember[]
   candidates: Task[]
   statuses: TaskStatus[]
+  sidebarCollapsed?: boolean
   docked?: boolean
   popup?: boolean
   dark?: boolean
   workdayMinutes: number
   canManageCollaboration?: boolean
+  assignOnOpen?: boolean
   onClose: () => void
   onSaved: (task: Task) => void
   onOpenTask: (task: Task) => void
+  onCreateSubtask: (parent: Task) => void
   onRefresh: () => void
 }
 
 const priorities: Task['priority'][] = ['URGENT', 'HIGH', 'NORMAL', 'LOW']
 type TimeUnit = 'minutes' | 'hours' | 'days'
 
-function TimeAmountInput({ label, value, onChange, workdayMinutes, min = 0, placeholder, onCommit, compact = false }: { label: string; value: number | null; onChange?: (minutes: number | null) => void; workdayMinutes: number; min?: number; placeholder?: string; onCommit?: (minutes: number | null) => void; compact?: boolean }) {
-  const [unit, setUnit] = useState<TimeUnit>('minutes')
+function TimeAmountInput({ label, value, onChange, workdayMinutes, min = 0, placeholder, onCommit, compact = false, defaultUnit = 'minutes' }: { label: string; value: number | null; onChange?: (minutes: number | null) => void; workdayMinutes: number; min?: number; placeholder?: string; onCommit?: (minutes: number | null) => void; compact?: boolean; defaultUnit?: TimeUnit }) {
+  const [unit, setUnit] = useState<TimeUnit>(defaultUnit)
   const [draftMinutes, setDraftMinutes] = useState<number | null>(value)
   useEffect(() => setDraftMinutes(value), [value])
   const factor = unit === 'days' ? workdayMinutes : unit === 'hours' ? 60 : 1
@@ -63,7 +68,7 @@ function formatTargetDate(value: string) {
 }
 
 function taskStatusLabel(status: string) {
-  const defaults: Record<string, string> = { TODO: 'Assigned', IN_PROGRESS: 'In Progress', DEPLOYED: 'Deployed', TESTING: 'Testing', DONE: 'Done', CLOSED: 'Closed' }
+  const defaults: Record<string, string> = { TODO: 'To do', ASSIGNED: 'Assigned', IN_PROGRESS: 'In Progress', DEPLOYED: 'Deployed', TESTING: 'Testing', DONE: 'Done', CLOSED: 'Closed' }
   return defaults[status] || status.replaceAll('_', ' ')
 }
 
@@ -72,12 +77,6 @@ function formatDuration(minutes: number | null | undefined, workdayMinutes: numb
   if (minutes >= workdayMinutes) return `${Number((minutes / workdayMinutes).toFixed(2))} days`
   if (minutes >= 60) return `${Number((minutes / 60).toFixed(2))} hours`
   return `${minutes} minutes`
-}
-
-function appendTaskSubtask(items: Task[], parentId: string, child: Task): Task[] {
-  return items.map(item => item.id === parentId
-    ? { ...item, subtasks: [...(item.subtasks || []), child] }
-    : { ...item, subtasks: appendTaskSubtask(item.subtasks || [], parentId, child) })
 }
 
 function flattenTaskTree(items:Task[]):Task[] {
@@ -148,7 +147,7 @@ function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask
         const currentStatus = statusOverrides[item.id] || dependency?.status || item.status
         return <li key={item.id}>
           <span><strong>{item.title}</strong><small>Current status: {taskStatusLabel(currentStatus)}</small></span>
-          <div className="task-blocked-status-actions"><b>{item.required_action}</b>{dependency && <TaskStatusPicker value={currentStatus} options={options} disabled={updatingTaskId === item.id} blocked={Boolean(dependency.is_blocked || dependency.is_waiting_buffer)} label={`Update status for dependency ${item.title}`} onChange={async value => { setUpdatingTaskId(item.id); try { await onUpdateStatus(dependency, value); setStatusOverrides(current => ({ ...current, [item.id]: value })) } catch { /* The parent mutation displays the relevant error or dependency notice. */ } finally { setUpdatingTaskId(null) } }}/>}<button type="button" className="task-blocked-open-task" disabled={!dependency} onClick={() => dependency && onOpenTask(dependency)}>Open task</button></div>
+          <div className="task-blocked-status-actions"><b>{item.required_action}</b>{dependency && <TaskStatusPicker value={currentStatus} options={options} disabled={updatingTaskId === item.id} requiresAssignee={!dependency.assignee_ids?.length} blocked={Boolean(dependency.is_blocked || dependency.is_waiting_buffer)} label={`Update status for dependency ${item.title}`} onChange={async value => { setUpdatingTaskId(item.id); try { await onUpdateStatus(dependency, value); setStatusOverrides(current => ({ ...current, [item.id]: value })) } catch { /* The parent mutation displays the relevant error or dependency notice. */ } finally { setUpdatingTaskId(null) } }}/>}<button type="button" className="task-blocked-open-task" disabled={!dependency} onClick={() => dependency && onOpenTask(dependency)}>Open task</button></div>
         </li>
       })}</ul> : <div className="task-blocked-status-buffer"><Circle size={16}/><span>Review this task’s dependency release conditions and any waiting buffer, then try again.</span></div>}
       <footer><button type="button" className="task-blocked-return" onClick={onReturnToTaskList}>Return to task list</button><button type="button" className="task-primary-button" onClick={onClose}>Got it</button></footer>
@@ -156,7 +155,7 @@ function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask
   </div>
 }
 
-export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, dark = false, canManageCollaboration = false, onClose, onSaved, onOpenTask, onRefresh }: Props) {
+export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, assignOnOpen = false, onClose, onSaved, onOpenTask, onCreateSubtask, onRefresh }: Props) {
   const [draft, setDraft] = useState(task)
   const [expanded, setExpanded] = useState(false)
   const panelRef = useRef<HTMLElement | null>(null)
@@ -180,12 +179,41 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       if(trigger instanceof HTMLElement && trigger.isConnected)trigger.focus({preventScroll:true})
     }
   }, [docked, popup])
-  const panelClass = 'task-workspace-backdrop'+(popup?' task-workspace-popup':'')+(docked&&!expanded?' task-workspace-docked':'')+(dark?' is-dark':'')
+  const panelClass = 'task-workspace-backdrop'+(!popup && sidebarCollapsed !== undefined ? (sidebarCollapsed ? ' task-shell-nav-collapsed' : ' task-shell-nav-open') : '')+(popup?' task-workspace-popup':'')+(docked&&!expanded?' task-workspace-docked':'')+(dark?' is-dark':'')
   const resizeControl = docked&&<button type="button" className="task-icon-button task-panel-expand"
     aria-label={expanded?'Dock task details':'Expand task details'} onClick={()=>setExpanded(value=>!value)}>
     {expanded?<Minimize2 size={16} aria-hidden="true"/>:<Maximize2 size={16} aria-hidden="true"/>}
   </button>
-  const [isEditing, setIsEditing] = useState(false)
+  const [isEditing, setIsEditing] = useState(assignOnOpen)
+  const [commentTargetId, setCommentTargetId] = useState<string | null>(null)
+  const conversationRef = useRef<HTMLElement>(null)
+  const openTaskComment = (target: Task) => {
+    setCommentTargetId(target.id)
+    if (target.id !== task.id) onOpenTask(target)
+  }
+  useLayoutEffect(() => {
+    if (commentTargetId !== task.id || isEditing) return
+    const composer = conversationRef.current?.querySelector<HTMLTextAreaElement>('.chat-composer textarea')
+    composer?.scrollIntoView?.({ block: 'nearest' })
+    composer?.focus({ preventScroll: true })
+    setCommentTargetId(null)
+  }, [commentTargetId, task.id, isEditing])
+  const assignmentPicker = useRef<HTMLDetailsElement>(null)
+  const closeAssignmentPicker = (restoreFocus = false) => {
+    const picker = assignmentPicker.current
+    if (!picker?.open) return
+    picker.open = false
+    if (restoreFocus) picker.querySelector('summary')?.focus({ preventScroll: true })
+  }
+  useEffect(() => {
+    if (!isEditing) return
+    const dismissOutside = (event: PointerEvent) => {
+      const picker = assignmentPicker.current
+      if (picker?.open && !event.composedPath().includes(picker)) picker.open = false
+    }
+    document.addEventListener('pointerdown', dismissOutside, true)
+    return () => document.removeEventListener('pointerdown', dismissOutside, true)
+  }, [isEditing])
   const formerEditing = useRef(isEditing)
   useLayoutEffect(()=>{
     if(popup && formerEditing.current!==isEditing){
@@ -194,7 +222,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     formerEditing.current=isEditing
   },[isEditing,popup])
   const [checklistText, setChecklistText] = useState('')
-  const [subtaskTitle, setSubtaskTitle] = useState('')
+  const [commentCheckpointId, setCommentCheckpointId] = useState<string | null>(null)
   const [checkpointTitle, setCheckpointTitle] = useState('')
   const [checkpointPercent, setCheckpointPercent] = useState('25')
   const [checkpointTargetDate, setCheckpointTargetDate] = useState('')
@@ -230,20 +258,20 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   const [progressNote, setProgressNote] = useState('')
   const [reviewNote, setReviewNote] = useState('')
   const queryClient = useQueryClient()
-  const taskWorkspaceId = task.workspace_id || workspaceId
-  const activityKey = ['home-task-activity', taskWorkspaceId, task.id] as const
-  const activity = useQuery({
-    queryKey: activityKey,
-    queryFn: () => homeApi.taskActivity(task.id, taskWorkspaceId),
-    enabled: Boolean(taskWorkspaceId),
-  })
 
-  useEffect(() => { setIsEditing(false) }, [task.id])
+
+
+  useEffect(() => { setIsEditing(assignOnOpen) }, [task.id, assignOnOpen])
+  useLayoutEffect(() => {
+    if (!assignOnOpen || !assignmentPicker.current) return
+    assignmentPicker.current.open = true
+    assignmentPicker.current.querySelector('summary')?.focus()
+  }, [task.id, assignOnOpen])
   useEffect(() => {
     // Progress updates publish a new task snapshot without saving the form.
     // Keep local edits while refreshing progress for the same open task.
     setDraft(current => isEditing && current.id === task.id
-      ? current.progress_percent === task.progress_percent ? current : { ...current, progress_percent: task.progress_percent }
+      ? { ...current, progress_percent: task.progress_percent, subtasks: task.subtasks }
       : task)
   }, [task, isEditing])
   useEffect(() => { setProgressPercent(String(task.progress_percent ?? 0)) }, [task.id, task.progress_percent])
@@ -258,12 +286,12 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   }, [draft.assignee_ids])
   useEffect(() => {
     if(popup)return
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) onClose() }
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog.task-create-dialog[open]')) onClose() }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [onClose,popup])
   const checkpoints = useQuery({ queryKey: ['home-task-checkpoints', task.id], queryFn: () => homeApi.checkpoints(task.id) })
-  const workItems = useQuery({ queryKey: ['home-task-work-items', task.id], queryFn: () => homeApi.workItems(task.id) })
+  const workItems = useQuery({ queryKey: ['home-task-work-items', task.id], queryFn: () => homeApi.workItems(task.id, workspaceId) })
   const timeEntries = useQuery({ queryKey: ['home-task-time-entries', task.id], queryFn: () => homeApi.timeEntries(task.id) })
   const taskTimer = useQuery({ queryKey: ['home-task-timer', task.id], queryFn: () => homeApi.taskTimer(task.id), refetchInterval: 15000 })
   const customFields = useQuery({ queryKey: ['home-task-custom-fields', task.id], queryFn: () => homeApi.customFields(task.id) })
@@ -318,8 +346,8 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     onError: (error:any) => toast.error(error?.response?.data?.weight_percent?.[0]||error?.response?.data?.work_items?.[0]||'Could not add this weighted work item.'),
   })
   const updateWorkItem = useMutation({
-    mutationFn: ({ item, change }: { item:TaskWorkItem; change:Partial<Pick<TaskWorkItem,'title'|'weight_percent'|'target_at'|'is_completed'>> }) => homeApi.updateWorkItem(task.id, item.id, change),
-    onSuccess: async result => { setDraft(current => ({ ...current, progress_percent: result.progress_percent })); onSaved({ ...task, progress_percent: result.progress_percent }); await queryClient.invalidateQueries({ queryKey: ['home-task-work-items', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-task-progress-updates', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-tasks'] }); toast.success('Work plan updated') },
+    mutationFn: ({ item, change }: { item:TaskWorkItem; change:Partial<Pick<TaskWorkItem,'title'|'weight_percent'|'target_at'|'is_completed'>> }) => homeApi.updateWorkItem(task.id, item.id, change, workspaceId),
+    onSuccess: async result => { queryClient.setQueryData<Awaited<ReturnType<typeof homeApi.workItems>>>(['home-task-work-items', task.id], current => current && ({ ...current, progress_percent: result.progress_percent, planned_percent: result.planned_percent, results: current.results.map(item => item.id === result.work_item.id ? result.work_item : item) })); setDraft(current => ({ ...current, progress_percent: result.progress_percent })); onSaved({ ...task, progress_percent: result.progress_percent }); await queryClient.invalidateQueries({ queryKey: ['home-task-work-items', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-task-progress-updates', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-tasks'] }); toast.success('Work plan updated') },
     onError: (error:any) => toast.error(error?.response?.data?.detail||error?.response?.data?.weight_percent?.[0]||'Could not update this work item.'),
   })
   const generateWorkPlan = useMutation({
@@ -406,19 +434,6 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     onSuccess: async () => { setReviewNote(''); await queryClient.invalidateQueries({ queryKey: ['home-task-reviews', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-task-schedule-revisions', task.id] }); await queryClient.invalidateQueries({ queryKey: ['home-tasks'] }); onRefresh(); toast.success('Review decision recorded') },
     onError: () => toast.error('Could not submit this review decision.'),
   })
-  const addSubtask = useMutation({
-    mutationFn: ({ parentId, title }: { parentId: string; title: string }) => homeApi.addSubtask(parentId, title),
-    onSuccess: async (created, { parentId }) => {
-      setSubtaskTitle('')
-      setDraft(current => current.id === parentId
-        ? { ...current, subtasks: [...(current.subtasks || []), created] }
-        : { ...current, subtasks: appendTaskSubtask(current.subtasks || [], parentId, created) })
-      await queryClient.invalidateQueries({ queryKey: ['home-tasks'] })
-      onRefresh()
-      toast.success('Subtask added')
-    },
-    onError: () => toast.error('Could not add the subtask.'),
-  })
   const changeTaskStatus = useMutation({
     mutationFn: ({target,status}:{target:Task;status:string}) => homeApi.updateTaskStatus(target.id,status,target.workspace_id||workspaceId),
     onSuccess: async (updated,{target}) => {
@@ -430,7 +445,6 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       await Promise.all([
         queryClient.invalidateQueries({queryKey:['home-tasks']}),
         queryClient.invalidateQueries({queryKey:['home-task-schedule-revisions',target.id]}),
-        queryClient.invalidateQueries({queryKey:['home-task-activity',target.workspace_id||taskWorkspaceId,target.id]})
       ])
       toast.success(`${target.title} status updated`)
     },
@@ -495,22 +509,32 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     update('checklist', [...(draft.checklist || []), { text: value, done: false }])
     setChecklistText('')
   }
+  const reportingManager = (ids: string[]) => {
+    const activeMembers = members.filter(member => member.state === 'ACTIVE')
+    const reports = ids.map(id => activeMembers.find(member => member.user_id === id))
+    const managerId = reports[0]?.manager_id
+    if (!managerId || !reports.every(member => member?.manager_id === managerId)) return undefined
+    return activeMembers.find(member => member.user_id === managerId)
+  }
+  const automaticAccountability = (ids: string[]) => {
+    const manager = reportingManager(ids)
+    return {
+      accountable_person_id: manager?.user_id ?? null,
+      accountable_person_name: manager ? manager.full_name || manager.email : null,
+      accountability_source: manager ? 'MANAGER' as const : 'NONE' as const,
+    }
+  }
+  const automaticManager = reportingManager(draft.assignee_ids)
+  const automaticManagerName = automaticManager?.full_name || automaticManager?.email
   const toggleAssignee = (id: string) => setDraft(current => {
     const assignee_ids = current.assignee_ids.includes(id) ? current.assignee_ids.filter(currentId => currentId !== id) : [...current.assignee_ids, id]
     const base=assignee_ids.length?Math.floor(100/assignee_ids.length):0, remainder=assignee_ids.length?100%assignee_ids.length:0
-    const selected=members.filter(member=>assignee_ids.includes(member.user_id))
-    const managerIds=[...new Set(selected.map(member=>member.manager_id).filter((value):value is string=>Boolean(value)))]
-    const canResolve=selected.length===assignee_ids.length&&selected.length>0&&selected.every(member=>Boolean(member.manager_id))&&managerIds.length===1
-    const manager=canResolve?members.find(member=>member.user_id===managerIds[0]):undefined
-    const accountability=current.accountability_source==='MANUAL'?{}:{accountable_person_id:manager?.user_id||null,accountable_person_name:manager?.full_name||null,accountability_source:manager?'MANAGER' as const:'NONE' as const}
-    return { ...current, ...accountability, assignee_ids, assignee_allocations: assignee_ids.map((user_id, index) => ({ user_id, allocation_percent: base + (index < remainder ? 1 : 0) })), agent_assignee_ids: [], agent_assignee_allocations: [] }
+    const accountability=current.accountability_source==='MANUAL'?{}:automaticAccountability(assignee_ids)
+    return { ...current, ...accountability, status: assignee_ids.length ? current.status : task.status, assignee_ids, assignee_allocations: assignee_ids.map((user_id, index) => ({ user_id, allocation_percent: base + (index < remainder ? 1 : 0) })), agent_assignee_ids: [], agent_assignee_allocations: [] }
   })
   const setAccountablePerson=(userId:string)=>setDraft(current=>{
     if(userId){const member=members.find(item=>item.user_id===userId);return {...current,accountable_person_id:userId,accountable_person_name:member?.full_name||member?.email||null,accountability_source:'MANUAL',accountability_mode_changed:true}}
-    const selected=members.filter(member=>current.assignee_ids.includes(member.user_id))
-    const managerIds=[...new Set(selected.map(member=>member.manager_id).filter((value):value is string=>Boolean(value)))]
-    const manager=selected.length===current.assignee_ids.length&&selected.length>0&&selected.every(member=>Boolean(member.manager_id))&&managerIds.length===1?members.find(member=>member.user_id===managerIds[0]):undefined
-    return {...current,accountable_person_id:manager?.user_id||null,accountable_person_name:manager?.full_name||null,accountability_source:manager?'MANAGER':'NONE',accountability_mode_changed:true}
+    return {...current,...automaticAccountability(current.assignee_ids),accountability_mode_changed:true}
   })
   const updateAssigneeAllocation = (userId: string, allocationPercent: number) => update('assignee_allocations', assigneeAllocations.map(row => row.user_id === userId ? { ...row, allocation_percent: allocationPercent } : row))
   const toggleReviewer = (id: string) => setDraft(current => ({ ...current, reviewer_ids: (current.reviewer_ids || []).includes(id) ? (current.reviewer_ids || []).filter(currentId => currentId !== id) : [...(current.reviewer_ids || []), id] }))
@@ -530,7 +554,6 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     }
   }
 
-  const addNestedSubtask = (parentId: string, title: string) => addSubtask.mutateAsync({ parentId, title })
 
   const displayProgress = visibleTaskProgress(draft)
   const panelAttrs = {
@@ -563,15 +586,36 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           <div className="task-read-badges">{(draft.work_list || selectedTeam?.name) && <span>{draft.work_list || selectedTeam?.name}</span>}<span className={`task-read-status ${draft.status.toLowerCase()}`} style={{borderColor:taskStatusColor(draft),backgroundColor:`${taskStatusColor(draft)}18`,color:taskStatusColor(draft)}}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span></div>
           <h1>{draft.title}</h1>
           {draft.description?.trim() && <section className="task-read-section"><h2>Description</h2><div className="task-read-description">{draft.description}</div></section>}
+          {!!workItems.data?.results.length && <section className="task-read-section" aria-label="Work checkpoints">
+            <header><h2>Checkpoints</h2><span>{workItems.data.results.filter(item => item.is_completed).length} of {workItems.data.results.length} complete</span></header>
+            <div className="task-checkpoint-list">{workItems.data.results.map(item => {
+              const locked = item.is_completed ? Boolean(draft.completed_at || statusOptions.find(option => option.code === draft.status && (option.category === 'DONE' || option.category === 'CLOSED'))) : Boolean(draft.is_blocked || draft.is_waiting_buffer)
+              const commentsOpen = commentCheckpointId === item.id
+              return <div className="task-checkpoint-card" key={item.id}>
+                <div className="task-checkpoint-line">
+                  <input type="checkbox" aria-label={'Complete ' + item.title} checked={item.is_completed} disabled={updateWorkItem.isPending || locked}
+                    onChange={event => updateWorkItem.mutate({ item, change: { is_completed: event.target.checked } })}/>
+                  <button type="button" className="task-checkpoint-discussion" aria-label={'Comments on ' + item.title} aria-expanded={commentsOpen}
+                    aria-controls={commentsOpen ? 'checkpoint-comments-' + item.id : undefined}
+                    onClick={() => setCommentCheckpointId(commentsOpen ? null : item.id)}>
+                    <span className={item.is_completed ? 'is-done' : ''}>{item.title}</span>
+                    <small>{item.weight_percent}%</small><span className="task-checkpoint-comment-label"><MessageCircle size={15} aria-hidden="true"/> Comments</span>
+                  </button>
+                </div>
+                {commentsOpen && <CheckpointComments key={task.id + ':' + item.id} taskId={task.id} workspaceId={workspaceId} checkpointId={item.id} title={item.title}/>}
+              </div>
+            })}</div>
+          </section>}
           {(draft.checklist || []).length > 0 && <section className="task-read-section"><header><h2>Subtasks checklist</h2><span>{(draft.checklist || []).filter(item => item.done).length} of {(draft.checklist || []).length} complete ({Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%)</span></header><div className="task-read-progress"><i style={{ width: `${Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%` }}/></div><div className="task-read-checklist">{(draft.checklist || []).map((item, index) => <label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} readOnly/><span className={item.done ? 'is-done' : ''}>{item.text}</span></label>)}</div></section>}
           {(draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT') && <div className={`task-dependency-warning ${draft.readiness_state==='WAITING_DEPENDENCY'?'is-blocked':''}`} role="status"><div className="task-dependency-warning-copy"><strong>{draft.readiness_state === 'WAITING_BUFFER' ? `Waiting for dependency buffer${draft.ready_at ? ` until ${formatDate(draft.ready_at)}` : ''}.` : draft.readiness_state === 'CONFLICT' ? 'Schedule conflict: review this task’s dependencies.' : 'Blocked until its dependencies are complete.'}</strong><span>{draft.readiness_state==='WAITING_DEPENDENCY'?'Open a predecessor to review or update its status, or edit the dependency links.':'Review the linked tasks before continuing.'}</span></div>{linkedDependencies.length>0&&<div className="task-dependency-quick-list" aria-label="Linked dependency tasks">{linkedDependencies.map(dependency=><div className="task-dependency-quick-row" key={dependency.id}><span><b>{dependency.title}</b><small>{taskStatusLabel(dependency.status)}{dependency.is_blocked?' · blocked':''}</small></span><button type="button" onClick={()=>onOpenTask(dependency)}>Open / update</button></div>)}</div>}<button type="button" className="task-dependency-manage" onClick={()=>setIsEditing(true)}>Manage dependencies</button></div>}
-          <section className="task-read-section"><header><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span></header>{(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}<TaskSubtaskAddForm parentTitle={draft.title} onAdd={title => addNestedSubtask(task.id, title)}/></section>
-          <section className="task-read-section task-activity" aria-label="Task activity"><header><h2>Task activity</h2></header>{activity.isLoading?<p role="status">Loading activity…</p>:activity.isError?<p role="alert">Could not load task activity. <button type="button" onClick={()=>void activity.refetch()}>Retry</button></p>:activity.data?.length?<ol>{activity.data.map(event=><li key={event.id}><div><strong>{event.label}</strong>{event.details&&<span>{event.details}</span>}</div><small>{event.actor_name} · <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time></small></li>)}</ol>:<p>No activity has been recorded yet.</p>}</section>
-          <section className="task-read-section task-read-comments"><TaskConversationPanel workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></section>
+          <section className="task-read-section"><header className="task-subtasks-heading"><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span><TaskSubtaskActions parentTitle={draft.title} onAdd={() => onCreateSubtask(task)} onComment={() => openTaskComment(task)}/></header>{(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onComment={openTaskComment} onAddSubtask={onCreateSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}</section>
+          <section ref={conversationRef} className="task-read-section task-read-comments"><TaskConversationPanel key={task.id} workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></section>
+          <TaskBrdSection key={task.id + workspaceId} taskId={task.id} workspaceId={workspaceId}/>
         </main>
         <aside className="task-read-sidebar">
           <h2>Task properties</h2>
-          <div className="task-read-property task-read-status-property"><span>Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div>
+          <div className="task-read-property task-read-status-property"><span>Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} requiresAssignee={!draft.assignee_ids.length} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div>
+          {!draft.assignee_ids.length && <small className="task-team-membership-note">Assign a person to change status.</small>}
           <ReadProperty label="Assignee" value={assignedMembers.map(member => member.full_name || member.email).join(', ') || 'Unassigned'}/>
           <ReadProperty label="Accountable person" value={draft.accountable_person_name ? `${draft.accountable_person_name} · ${draft.accountability_source === 'MANUAL' ? 'Manual override' : 'Reporting manager'}` : 'Needs assignment'}/>
           <ReadProperty label="Priority" value={draft.priority}/>
@@ -604,28 +648,49 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
         <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(false)}><ArrowLeft size={15}/> Back to details</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
       </header>
 
-      <div className="task-workspace-body">
+      <div className="task-workspace-body task-workspace-edit-body">
         <main className="task-detail-main">
-          <div className="task-detail-title-row">
-            <span className="task-kind-icon"><Circle size={17}/></span>
-            <input className="task-detail-title" aria-label="Task title" value={draft.title} onChange={event => update('title', event.target.value)} />
-          </div>
+          <label className="task-edit-name">
+            <span>Task name</span>
+            <input className="task-detail-title" aria-label="Task title" value={draft.title} maxLength={240} onChange={event => update('title', event.target.value)} />
+          </label>
 
-          <div className="task-detail-properties">
+          <div className="task-detail-properties task-edit-core" role="group" aria-label="Task basics">
             <label className="task-property"><span><Circle size={16}/> Task type</span><select aria-label="Task type" value={draft.task_type || 'TASK'} onChange={event => update('task_type', event.target.value as NonNullable<Task['task_type']>)}><option value="TASK">Task</option><option value="MILESTONE">Milestone</option><option value="FORM_RESPONSE">Form response</option><option value="MEETING_NOTE">Meeting note</option></select></label>
-            <div className="task-property"><span><Circle size={16}/> Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div>
-            <div className="task-assignment-property"><span><UserRound size={16}/> Assign</span><details className="task-assignment-picker"><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} onChange={() => toggleAssignee(member.user_id)}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableMembers.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
-            <label className="task-property"><span><UserRound size={16}/> Accountable person</span><select aria-label="Accountable person" value={draft.accountability_source==='MANUAL'?draft.accountable_person_id||'':''} onChange={event=>setAccountablePerson(event.target.value)}><option value="">{draft.accountable_person_name&&draft.accountability_source==='MANAGER'?`Reporting manager · ${draft.accountable_person_name}`:'Use assignee reporting manager'}</option>{members.filter(member=>member.state==='ACTIVE').map(member=><option key={member.user_id} value={member.user_id}>{member.full_name||member.email}</option>)}</select><small>{draft.accountability_source==='MANUAL'?'Manual override':'Automatically derived from the assignee’s reporting manager'}</small></label>
+            <div className="task-property"><span><Circle size={16}/> Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} requiresAssignee={!draft.assignee_ids.length} onChange={value=>update('status',value)} label={`Status for ${draft.title}`}/></div>
+            <div className="task-assignment-property"><span><UserRound size={16}/> Assign</span><details ref={assignmentPicker} className="task-assignment-picker" onKeyDown={event => {
+              if (event.key === 'Escape' && event.currentTarget.open) {
+                event.preventDefault()
+                event.stopPropagation()
+                closeAssignmentPicker(true)
+              }
+            }}><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} onChange={() => { toggleAssignee(member.user_id); closeAssignmentPicker(true) }}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableMembers.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
+            <div className="task-property task-accountability-property">
+              <span><UserRound size={16}/> Accountable person</span>
+              <div className="task-accountability-control">
+                <select aria-label="Accountable person" aria-describedby="task-accountability-note" value={draft.accountability_source==='MANUAL' ? draft.accountable_person_id || '' : ''} onChange={event => setAccountablePerson(event.target.value)}>
+                  <option value="">{automaticManagerName ? automaticManagerName + ' (automatic)' : 'Use reporting manager'}</option>
+                  {members.filter(member => member.state === 'ACTIVE').map(member => <option key={member.user_id} value={member.user_id}>{member.full_name || member.email}</option>)}
+                </select>
+                <small id="task-accountability-note" aria-live="polite">
+                  {draft.accountability_source === 'MANUAL' ? 'Manual override' : automaticManagerName
+                    ? <>Automatically filled from the reporting hierarchy: <strong>{automaticManagerName}</strong></>
+                    : draft.assignee_ids.length ? 'No shared active reporting manager. Choose an accountable person or update the reporting hierarchy in Teams.'
+                      : 'Assign someone to fill this from their reporting hierarchy.'}
+                </small>
+              </div>
+            </div>
             <label className="task-property"><span><CalendarDays size={16}/> Target date</span><input aria-label="Task target date" type="date" value={draft.due_at?.slice(0, 10) || ''} onInput={event => updateDueDate(event.currentTarget.value)} onChange={event => updateDueDate(event.target.value)}/></label>
             <label className="task-property"><span><Circle size={16}/> Priority</span><select aria-label="Task priority" value={draft.priority} onChange={event => update('priority', event.target.value as Task['priority'])}>{priorities.map(value => <option key={value} value={value}>{value[0] + value.slice(1).toLowerCase()}</option>)}</select></label>
             <label className="task-property"><span><Tag size={16}/> Tags</span><input aria-label="Task tags" value={(draft.tags || []).join(', ')} placeholder="Add tags" onChange={event => update('tags', event.target.value.split(',').map(tag => tag.trim()).filter(Boolean))}/></label>
-            <label className="task-property"><span><ListChecks size={16}/> Time estimate</span><TimeAmountInput label="Task estimate" value={draft.time_estimate_minutes??null} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('time_estimate_minutes',value)}/></label>
-            <div className="task-property"><span><ListChecks size={16}/> Track time</span><span className="task-timer-control">{taskTimer.data?.task_id === task.id ? <><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m ${total % 60}s` })()}</b><button type="button" className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop</button></> : taskTimer.data ? <small>Timer running on another task</small> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><input aria-label="Timer tags, comma separated" placeholder="Tags" value={timerTags} onChange={event=>setTimerTags(event.target.value)}/><label className="task-time-billable"><input type="checkbox" checked={timerBillable} onChange={event=>setTimerBillable(event.target.checked)}/> Billable</label><button type="button" className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start</button></>}</span></div>
+            <label className="task-property"><span><ListChecks size={16}/> Time estimate</span><TimeAmountInput label="Task estimate" defaultUnit="hours" value={draft.time_estimate_minutes??null} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('time_estimate_minutes',value)}/></label>
             <div className="task-property"><span><Circle size={16}/> Work progress</span><span className="task-progress-value"><b>{displayProgress}%</b><span className="task-progress-track"><i style={{ width: `${displayProgress}%` }}/></span></span></div>
           </div>
           {selectedTeam&&(teamMembers.isLoading?<p className="task-team-membership-note">Loading {selectedTeam.name} members…</p>:teamMembers.isError?<p className="task-team-membership-note warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>:outsideTeamIds.length>0?<p className="task-team-membership-note warning">Remove assignees and reviewers outside {selectedTeam.name} before saving. New selections are limited to team members.</p>:<p className="task-team-membership-note">Assignees and reviewers are selected from {selectedTeam.name} members.</p>)}
 
-          <details className="task-planning-details" open>
+          <label className="task-description-field"><span>Description</span><textarea aria-label="Task description" placeholder="Add a description, acceptance criteria, or useful context…" value={draft.description || ''} onChange={event => update('description', event.target.value)}/></label>
+
+          <details className="task-planning-details">
             <summary><span>Planning &amp; review</span><span>Schedule, buffers · 1 day = {Number((workdayMinutes/60).toFixed(2))} work hours <ChevronDown size={15}/></span></summary>
             <div className="task-detail-properties task-detail-properties-secondary">
             <div className="task-property"><span><UserRound size={16}/> Reviewers</span><details className="task-picker"><summary>{selectedReviewers.length ? selectedReviewers.map(member => member.full_name).join(', ') : 'Add reviewers'} <ChevronDown size={14}/></summary><div className="task-picker-menu">{selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={`Reviewer ${member.full_name || member.email}`} checked={(draft.reviewer_ids || []).includes(member.user_id)} onChange={() => toggleReviewer(member.user_id)}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}</div></details></div>
@@ -638,32 +703,6 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
             <label className="task-property"><span><CalendarDays size={16}/> Dependency buffer</span><TimeAmountInput label="Dependency buffer" value={draft.dependency_buffer_minutes??0} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('dependency_buffer_minutes',value??0)}/></label>
             </div>
           </details>
-
-          <div className="task-detail-section task-assignment-history">
-            <header><h2>Assignment history</h2><span>{assignmentHistory.data?.length || 0} changes</span></header>
-            {assignmentHistory.isLoading&&<p className="task-team-membership-note">Loading assignment history…</p>}
-            {assignmentHistory.isError&&<p className="task-team-membership-note warning">Assignment history could not be loaded. <button type="button" onClick={()=>void assignmentHistory.refetch()}>Retry</button></p>}
-            {(assignmentHistory.data||[]).map(event=><article className="task-schedule-revision" key={event.id}>
-              <div className="task-schedule-revision-heading"><strong>{event.actor_name} changed task assignments</strong><span>{formatDate(event.created_at)}</span></div>
-              <p><b>Before:</b> {assignmentSummary(event.metadata.before)}</p>
-              <p><b>After:</b> {assignmentSummary(event.metadata.after)}</p>
-            </article>)}
-            {!assignmentHistory.isLoading&&!assignmentHistory.isError&&!(assignmentHistory.data||[]).length&&<p className="task-team-membership-note">Assignment changes will appear here, including team, people, reviewers, and allocations.</p>}
-          </div>
-
-          <div className="task-detail-section">
-            <header><h2>Schedule history</h2><span>{scheduleRevisions.data?.length || 0} revisions</span></header>
-            {scheduleRevisions.isLoading&&<p className="task-team-membership-note">Loading schedule history…</p>}
-            {scheduleRevisions.isError&&<p className="task-team-membership-note warning">Could not load schedule history. <button type="button" onClick={()=>void scheduleRevisions.refetch()}>Retry</button></p>}
-            {(scheduleRevisions.data||[]).slice().reverse().map((revision:TaskScheduleRevision)=><article className="task-schedule-revision" key={revision.id}>
-              <div className="task-schedule-revision-heading"><strong>{revision.kind==='BASELINE'?'Original baseline':revision.kind==='PLAN_CHANGE'?'Plan updated':'Forecast recalculated'}</strong><span>r{revision.revision} · {new Date(revision.created_at).toLocaleString()}</span></div>
-              <p>{revision.reason||revision.cause.replaceAll('_',' ').toLowerCase()}</p>
-              <div className="task-schedule-revision-dates"><span>Planned start <b>{revision.planned_start_date|| (revision.planned_start_at?formatDate(revision.planned_start_at):'Not set')}</b></span><span>Forecast start <b>{revision.forecast_start_at?formatDate(revision.forecast_start_at):'Not ready'}</b></span><span>Forecast finish <b>{revision.forecast_finish_at?formatDate(revision.forecast_finish_at):'Not scheduled'}</b></span><span>Duration <b>{formatDuration(revision.planned_duration_minutes,workdayMinutes)}</b></span><span>Buffer <b>{formatDuration(revision.dependency_buffer_minutes,workdayMinutes)}</b></span></div>
-            </article>)}
-            {!scheduleRevisions.isLoading&&!scheduleRevisions.isError&&!scheduleRevisions.data?.length&&<p className="task-team-membership-note">Schedule history appears once a planned start, due date, or duration is saved.</p>}
-          </div>
-
-          <label className="task-description-field"><span>Description</span><textarea aria-label="Task description" placeholder="Add a description, acceptance criteria, or useful context…" value={draft.description || ''} onChange={event => update('description', event.target.value)}/></label>
 
           <div className="task-detail-section task-custom-fields">
             <header><h2>Custom fields</h2><span>{customFields.data?.length || 0}</span></header>
@@ -726,19 +765,20 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           </div>
           <div className="task-detail-section">
             <header><h2>Actual time</h2><span>{Math.round((timeEntries.data||[]).reduce((sum: number, entry: TaskTimeEntry)=>sum+entry.duration_minutes,0)/60*10)/10} h logged</span></header>
+            <div className="task-property task-edit-timer"><span><ListChecks size={16}/> Track time</span><span className="task-timer-control">{taskTimer.data?.task_id === task.id ? <><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m ${total % 60}s` })()}</b><button type="button" className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop</button></> : taskTimer.data ? <small>Timer running on another task</small> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><input aria-label="Timer tags, comma separated" placeholder="Tags" value={timerTags} onChange={event=>setTimerTags(event.target.value)}/><label className="task-time-billable"><input type="checkbox" checked={timerBillable} onChange={event=>setTimerBillable(event.target.checked)}/> Billable</label><button type="button" className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start</button></>}</span></div>
             {(timeEntries.data||[]).map((entry:TaskTimeEntry)=><div className="task-dependency-row" key={entry.id}><ListChecks size={15}/><span>{entry.duration_minutes} min · {entry.note||'Work logged'}{entry.is_billable?' · Billable':''}{entry.tags?.length?` · ${entry.tags.join(', ')}`:''}</span><small>{new Date(entry.started_at).toLocaleDateString()}</small></div>)}
             <form className="task-inline-add task-time-entry-form" onSubmit={event=>{event.preventDefault();if(Number(timeMinutes)>0)logTime.mutate()}}><input aria-label="Minutes worked" type="number" min="1" placeholder="Minutes worked" value={timeMinutes} onChange={event=>setTimeMinutes(event.target.value)}/><input aria-label="Time entry note" placeholder="What did you work on?" value={timeNote} onChange={event=>setTimeNote(event.target.value)}/><input aria-label="Time entry tags, comma separated" placeholder="Tags" value={timeTags} onChange={event=>setTimeTags(event.target.value)}/><label className="task-time-billable"><input type="checkbox" checked={timeBillable} onChange={event=>setTimeBillable(event.target.checked)}/> Billable</label><button type="submit" aria-label="Log time" disabled={Number(timeMinutes)<=0||logTime.isPending}><Plus size={16}/></button></form>
           </div>
           <div className="task-detail-section">
             <header><h2>Checklist</h2><span>{(draft.checklist || []).filter(item => item.done).length}/{(draft.checklist || []).length} complete</span></header>
             <div className="task-checklist-items">{(draft.checklist || []).map((item, index) => <label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} onChange={() => updateChecklist(index)}/><span className={item.done ? 'is-done' : ''}>{item.text}</span></label>)}</div>
-            <form className="task-inline-add" onSubmit={event => { event.preventDefault(); addChecklistItem() }}><input aria-label="New checklist item" placeholder="Add checklist item" value={checklistText} onChange={event => setChecklistText(event.target.value)}/><button type="submit" aria-label="Add checklist item" disabled={!checklistText.trim()}><Plus size={16}/></button></form>
+            <form className="task-inline-add" onSubmit={event=>{event.preventDefault();addChecklistItem()}}><input aria-label="New checklist item" placeholder="Add a checklist item" value={checklistText} onChange={event=>setChecklistText(event.target.value)}/><button type="submit" aria-label="Add checklist item" disabled={!checklistText.trim()}><Plus size={16}/></button></form>
           </div>
 
           <div className="task-detail-section">
-            <header><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span></header>
-            {(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={addNestedSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}
-            <form className="task-inline-add" onSubmit={event => { event.preventDefault(); if (subtaskTitle.trim()) addSubtask.mutate({parentId:task.id,title:subtaskTitle.trim()}) }}><input aria-label="New subtask title" placeholder="Add a subtask" value={subtaskTitle} onChange={event => setSubtaskTitle(event.target.value)}/><button type="submit" aria-label="Create subtask" disabled={!subtaskTitle.trim() || addSubtask.isPending}><Plus size={16}/></button></form>
+            <header className="task-subtasks-heading"><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span><TaskSubtaskActions parentTitle={draft.title} onAdd={() => onCreateSubtask(task)}/></header>
+            {(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onAddSubtask={onCreateSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}
+
           </div>
 
           <div className="task-detail-section">
@@ -762,10 +802,33 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
             <small>Deployment results are manually recorded here; this does not run a deploy pipeline.</small>
           </div>
 
+          <div className="task-detail-section task-assignment-history">
+            <header><h2>Assignment history</h2><span>{assignmentHistory.data?.length || 0} changes</span></header>
+            {assignmentHistory.isLoading&&<p className="task-team-membership-note">Loading assignment history…</p>}
+            {assignmentHistory.isError&&<p className="task-team-membership-note warning">Assignment history could not be loaded. <button type="button" onClick={()=>void assignmentHistory.refetch()}>Retry</button></p>}
+            {(assignmentHistory.data||[]).map(event=><article className="task-schedule-revision" key={event.id}>
+              <div className="task-schedule-revision-heading"><strong>{event.actor_name} changed task assignments</strong><span>{formatDate(event.created_at)}</span></div>
+              <p><b>Before:</b> {assignmentSummary(event.metadata.before)}</p>
+              <p><b>After:</b> {assignmentSummary(event.metadata.after)}</p>
+            </article>)}
+            {!assignmentHistory.isLoading&&!assignmentHistory.isError&&!(assignmentHistory.data||[]).length&&<p className="task-team-membership-note">Assignment changes will appear here, including team, people, reviewers, and allocations.</p>}
+          </div>
+
+          <div className="task-detail-section">
+            <header><h2>Schedule history</h2><span>{scheduleRevisions.data?.length || 0} revisions</span></header>
+            {scheduleRevisions.isLoading&&<p className="task-team-membership-note">Loading schedule history…</p>}
+            {scheduleRevisions.isError&&<p className="task-team-membership-note warning">Could not load schedule history. <button type="button" onClick={()=>void scheduleRevisions.refetch()}>Retry</button></p>}
+            {(scheduleRevisions.data||[]).slice().reverse().map((revision:TaskScheduleRevision)=><article className="task-schedule-revision" key={revision.id}>
+              <div className="task-schedule-revision-heading"><strong>{revision.kind==='BASELINE'?'Original baseline':revision.kind==='PLAN_CHANGE'?'Plan updated':'Forecast recalculated'}</strong><span>r{revision.revision} · {new Date(revision.created_at).toLocaleString()}</span></div>
+              <p>{revision.reason||revision.cause.replaceAll('_',' ').toLowerCase()}</p>
+              <div className="task-schedule-revision-dates"><span>Planned start <b>{revision.planned_start_date|| (revision.planned_start_at?formatDate(revision.planned_start_at):'Not set')}</b></span><span>Forecast start <b>{revision.forecast_start_at?formatDate(revision.forecast_start_at):'Not ready'}</b></span><span>Forecast finish <b>{revision.forecast_finish_at?formatDate(revision.forecast_finish_at):'Not scheduled'}</b></span><span>Duration <b>{formatDuration(revision.planned_duration_minutes,workdayMinutes)}</b></span><span>Buffer <b>{formatDuration(revision.dependency_buffer_minutes,workdayMinutes)}</b></span></div>
+            </article>)}
+            {!scheduleRevisions.isLoading&&!scheduleRevisions.isError&&!scheduleRevisions.data?.length&&<p className="task-team-membership-note">Schedule history appears once a planned start, due date, or duration is saved.</p>}
+          </div>
+
           <footer className="task-detail-savebar"><span>{teamMembers.isError?'Team membership could not be loaded. Retry before saving.':outsideTeamIds.length?'Resolve team membership for assignees/reviewers before saving.':!allocationsValid?'Assignee effort allocations must total 100%.':accountabilityRequired?'Select an accountable person or configure the reporting manager.':save.isError ? 'Changes could not be saved.' : 'Changes are saved when you click Save.'}</span><button className="task-primary-button" disabled={save.isPending || teamMembers.isLoading || teamMembers.isError || outsideTeamIds.length>0 || !allocationsValid || accountabilityRequired || !draft.title.trim()} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save changes'}</button></footer>
         </main>
 
-        <aside className="task-comments-panel"><TaskConversationPanel workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></aside>
       </div>
     </section>
     {blockedStatusNotice&&<BlockedStatusDialog notice={blockedStatusNotice} candidates={candidates} statuses={statuses} onClose={()=>setBlockedStatusNotice(null)} onOpenTask={onOpenTask} onUpdateStatus={(target,status)=>changeTaskStatus.mutateAsync({target,status})} onReturnToTaskList={()=>{onRefresh();setBlockedStatusNotice(null);onClose()}}/>}
@@ -776,29 +839,34 @@ function ReadProperty({ label, value }: { label: string; value: string }) {
   return <div className="task-read-property"><span>{label}</span><b>{value}</b></div>
 }
 
-function TaskSubtaskAddForm({ parentTitle, onAdd }: { parentTitle: string; onAdd: (title: string) => Promise<unknown> }) {
-  const [title, setTitle] = useState('')
-  const [isSaving, setIsSaving] = useState(false)
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const value = title.trim()
-    if (!value || isSaving) return
-    setIsSaving(true)
-    try {
-      await onAdd(value)
-      setTitle('')
-    } catch {
-      // The task mutation reports the failure to the user.
-    } finally {
-      setIsSaving(false)
-    }
+function TaskSubtaskActions({ parentTitle, onAdd, onOpen, onComment }: { parentTitle: string; onAdd: () => void; onOpen?: () => void; onComment?: () => void }) {
+  const details = useRef<HTMLDetailsElement>(null)
+  const close = () => {
+    if (!details.current) return
+    details.current.open = false
+    details.current.querySelector('summary')?.focus({ preventScroll: true })
   }
-  return <details className="task-subtask-add"><summary><Plus size={14}/> Add subtask</summary><form onSubmit={event => void submit(event)}><input aria-label={`Subtask title under ${parentTitle}`} placeholder={`Add a subtask to ${parentTitle}`} value={title} onChange={event => setTitle(event.target.value)}/><button type="submit" aria-label={`Create subtask under ${parentTitle}`} disabled={!title.trim() || isSaving}><Plus size={15}/></button></form></details>
+  return <details ref={details} className="task-subtask-actions"
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
+    onKeyDown={event => {
+      if (event.key === 'Escape' && event.currentTarget.open) {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }
+    }}>
+    <summary aria-label={`Subtask actions for ${parentTitle}`} title="Subtask actions"><Ellipsis size={18} aria-hidden="true"/></summary>
+    <div className="task-subtask-action-panel">
+      <button type="button" aria-haspopup="dialog" onClick={() => { close(); onAdd() }}><Plus size={14} aria-hidden="true"/> Add subtask</button>
+      {onOpen && <button type="button" onClick={() => { close(); onOpen() }}>Open subtask</button>}
+      {onComment && <button type="button" onClick={() => { close(); onComment() }}><MessageCircle size={14} aria-hidden="true"/> Comment</button>}
+    </div>
+  </details>
 }
 
-function TaskSubtaskTree({ tasks, onOpenTask, onAddSubtask, onStatusChange, fallbackStatuses, isSaving, depth = 0 }: { tasks: Task[]; onOpenTask: (task: Task) => void; onAddSubtask: (parentId: string, title: string) => Promise<unknown>; onStatusChange:(task:Task,status:string)=>void; fallbackStatuses:TaskStatusOption[]; isSaving:boolean; depth?: number }) {
+function TaskSubtaskTree({ tasks, onOpenTask, onComment, onAddSubtask, onStatusChange, fallbackStatuses, isSaving, depth = 0 }: { tasks: Task[]; onOpenTask: (task: Task) => void; onComment?: (task: Task) => void; onAddSubtask: (parent: Task) => void; onStatusChange:(task:Task,status:string)=>void; fallbackStatuses:TaskStatusOption[]; isSaving:boolean; depth?: number }) {
   return <div className="task-subtask-tree">{tasks.map(subtask => <div className="task-subtask-tree-node" key={subtask.id}>
-    <div className="task-subtask-tree-row" style={{ marginLeft: `${depth * 22}px` }}><button className="task-subtask-row" onClick={() => onOpenTask(subtask)}><Circle size={15} style={{color:taskStatusColor(subtask)}}/><span>{subtask.title}</span></button><TaskStatusPicker value={subtask.status} options={subtask.available_statuses?.length?subtask.available_statuses:fallbackStatuses} disabled={isSaving} onChange={value=>onStatusChange(subtask,value)} label={`Status for ${subtask.title}`}/><TaskSubtaskAddForm parentTitle={subtask.title} onAdd={title => onAddSubtask(subtask.id, title)}/></div>
-    {(subtask.subtasks || []).length > 0 && <TaskSubtaskTree tasks={subtask.subtasks} onOpenTask={onOpenTask} onAddSubtask={onAddSubtask} onStatusChange={onStatusChange} fallbackStatuses={fallbackStatuses} isSaving={isSaving} depth={depth + 1}/>}
+    <div className="task-subtask-tree-row" style={{ marginLeft: `${depth * 22}px` }}><button className="task-subtask-row" onClick={() => onOpenTask(subtask)}><Circle size={15} style={{color:taskStatusColor(subtask)}}/><span>{subtask.title}</span></button><TaskStatusPicker value={subtask.status} options={subtask.available_statuses?.length?subtask.available_statuses:fallbackStatuses} disabled={isSaving} requiresAssignee={!subtask.assignee_ids?.length} onChange={value=>onStatusChange(subtask,value)} label={`Status for ${subtask.title}`}/><TaskSubtaskActions parentTitle={subtask.title} onAdd={() => onAddSubtask(subtask)} onOpen={() => onOpenTask(subtask)} onComment={onComment && (() => onComment(subtask))}/></div>
+    {(subtask.subtasks || []).length > 0 && <TaskSubtaskTree tasks={subtask.subtasks} onOpenTask={onOpenTask} onComment={onComment} onAddSubtask={onAddSubtask} onStatusChange={onStatusChange} fallbackStatuses={fallbackStatuses} isSaving={isSaving} depth={depth + 1}/>}
   </div>)}</div>
 }

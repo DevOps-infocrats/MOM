@@ -4,6 +4,7 @@ import './TaskCreateDialog.css'
 
 type Props = {
   workspace: string
+  parentTitle?: string
   busy: boolean
   canSubmit: boolean
   onClose: () => void
@@ -12,7 +13,7 @@ type Props = {
   children: ReactNode
 }
 
-export function TaskCreateDialog({ workspace, busy, canSubmit, onClose, onSubmit, feedback, children }: Props) {
+export function TaskCreateDialog({ workspace, parentTitle, busy, canSubmit, onClose, onSubmit, feedback, children }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -35,8 +36,8 @@ export function TaskCreateDialog({ workspace, busy, canSubmit, onClose, onSubmit
         <header className="task-create-heading">
           <div className="task-create-mark"><ListTodo size={21} aria-hidden="true" /></div>
           <div className="task-create-heading-copy">
-            <h2 id="new-task-heading">Create a task</h2>
-            <p id="new-task-context">Workspace: <strong>{workspace}</strong></p>
+            <h2 id="new-task-heading">{parentTitle?'Create a subtask':'Create a task'}</h2>
+            <p id="new-task-context">{parentTitle?<>Parent task: <strong>{parentTitle}</strong></>:<>Workspace: <strong>{workspace}</strong></>}</p>
           </div>
           <button type="button" className="task-create-close" aria-label="Close new task" onClick={onClose} disabled={busy}><X size={20} aria-hidden="true" /></button>
         </header>
@@ -49,7 +50,7 @@ export function TaskCreateDialog({ workspace, busy, canSubmit, onClose, onSubmit
             <span><span aria-hidden="true">*</span> Task name is required</span>
             <div className="task-create-actions">
               <button type="button" className="task-create-cancel" onClick={onClose} disabled={busy}>Cancel</button>
-              <button type="submit" className="task-create-submit" disabled={!canSubmit}>{busy ? 'Creating…' : 'Create task'}</button>
+              <button type="submit" className="task-create-submit" disabled={!canSubmit}>{busy ? 'Creating…' : parentTitle?'Create subtask':'Create task'}</button>
             </div>
           </div>
         </footer>

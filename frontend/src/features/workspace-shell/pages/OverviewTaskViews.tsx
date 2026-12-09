@@ -278,10 +278,13 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
         const plannedEnd = end ? labelDate(end, task.workspace_time_zone) : null
         const progress = visibleTaskProgress(task)
         return <tr key={`${task.workspace_id || 'ws'}:${task.id}`} className={depth ? 'is-subtask' : ''}>
-          <td><div className="overview-task-name" style={{ paddingInlineStart: `${Math.min(depth, 5) * 18}px` }}>{hasChildren && <button type="button" className="overview-task-expand" aria-label={`${isCollapsed ? 'Show' : 'Hide'} subtasks for ${task.title}`} aria-expanded={!isCollapsed} onClick={() => setCollapsed(current => { const next = new Set(current); isCollapsed ? next.delete(task.id) : next.add(task.id); return next })}>{isCollapsed ? '›' : '⌄'}<small>{task.subtasks?.length}</small></button>}<button type="button" className="overview-task-open" onClick={() => onOpenTask(task)}>{task.title}</button></div></td>
+          <td><div className="overview-task-name" style={{ paddingInlineStart: `${Math.min(depth, 5) * 18}px` }}>{hasChildren ? <button type="button" className="overview-task-expand" aria-label={`${isCollapsed ? 'Show' : 'Hide'} subtasks for ${task.title}`} aria-expanded={!isCollapsed} onClick={() => setCollapsed(current => { const next = new Set(current); isCollapsed ? next.delete(task.id) : next.add(task.id); return next })}>
+                <ChevronDown size={15} aria-hidden="true" />
+                <span className="overview-subtask-count" aria-hidden="true">{(task.subtasks?.length ?? 0) > 99 ? '99+' : task.subtasks?.length}</span>
+              </button> : <span className="overview-task-expand-spacer" aria-hidden="true"/>}<button type="button" className="overview-task-open" onClick={() => onOpenTask(task)}>{task.title}</button></div></td>
           {showWorkspace&&<td><span className="overview-workspace-name">{task.workspace_name || workspace?.name || 'Workspace'}</span></td>}
           <td>{task.assignee_details?.length ? <span className="overview-person-name">{task.assignee_details.map(person => person.name).join(', ')}</span> : <span className="overview-empty-value">Unassigned</span>}</td>
-          <td className="overview-table-status" style={{ '--status-color': colorFor(task) } as React.CSSProperties}><TaskStatusPicker label={`Status for ${task.title}`} value={task.status} options={statusOptions(task)} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={status => onUpdateTask({ ...task, status })}/>{(task.is_blocked || task.is_waiting_buffer) && <span className="overview-task-constraint">{task.is_blocked ? 'Blocked' : 'Waiting'}</span>}</td>
+          <td className="overview-table-status" style={{ '--status-color': colorFor(task) } as React.CSSProperties}><TaskStatusPicker floating requiresAssignee={!task.assignee_ids?.length} label={`Status for ${task.title}`} value={task.status} options={statusOptions(task)} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={status => onUpdateTask({ ...task, status })}/>{(task.is_blocked || task.is_waiting_buffer) && <span className="overview-task-constraint">{task.is_blocked ? 'Blocked' : 'Waiting'}</span>}</td>
           <td className="overview-schedule-cell">
             {task.completed_at ? <span className="overview-completion-date">Done {labelDate(task.completed_at, task.workspace_time_zone)}</span>
               : task.due_at ? <span>Due {labelDate(task.due_at, task.workspace_time_zone)}</span>
@@ -454,7 +457,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
     const columns = [...lanes.values()].sort((a, b) => categories.indexOf(a.option.category) - categories.indexOf(b.option.category) || a.option.position - b.option.position || a.option.name.localeCompare(b.option.name))
     const canMove = (task: Task, code: string) => {
       const option = statusOptions(task).find(status => status.code === code)
-      return Boolean(option && code !== task.status && (!(task.is_blocked || task.is_waiting_buffer) || option.category !== 'ACTIVE' || /block|wait|hold/i.test(option.code + ' ' + option.name)))
+      return Boolean(task.assignee_ids?.length && option && code !== task.status && (!(task.is_blocked || task.is_waiting_buffer) || option.category !== 'ACTIVE' || /block|wait|hold/i.test(option.code + ' ' + option.name)))
     }
     const move = (task: Task, code: string) => { if (canMove(task, code)) onUpdateTask({ ...task, status: code }) }
     const buckets=new Map<string,{label:string;cards:Set<string>;workspace?:string}>()

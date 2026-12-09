@@ -13,7 +13,8 @@ class HomeTask(models.Model):
         MANUAL = "MANUAL", "Manual override"
 
     class Status(models.TextChoices):
-        TODO = "TODO", "Assigned"
+        TODO = "TODO", "To do"
+        ASSIGNED = "ASSIGNED", "Assigned"
         IN_PROGRESS = "IN_PROGRESS", "In Progress"
         DEPLOYED = "DEPLOYED", "Deployed"
         TESTING = "TESTING", "Testing"
@@ -77,6 +78,22 @@ class HomeTask(models.Model):
         ordering = ("due_at", "created_at")
         indexes = [models.Index(fields=("owner", "status", "due_at"))]
         constraints = [models.CheckConstraint(condition=models.Q(progress_percent__lte=100), name="home_task_progress_percent_lte_100")]
+
+
+class HomeTaskBrdVersion(models.Model):
+    """Immutable uploaded requirements documents for a task."""
+
+    task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="brd_versions")
+    version = models.PositiveIntegerField()
+    name = models.CharField(max_length=255)
+    size = models.PositiveIntegerField()
+    content = models.BinaryField(editable=False)
+    uploaded_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("task", "version"), name="home_unique_task_brd_version"),
+        ]
 
 
 class HomeTaskAccountabilityHistory(models.Model):
@@ -269,6 +286,17 @@ class HomeTaskWorkItem(models.Model):
             models.UniqueConstraint(fields=("task", "sequence"), name="home_work_item_task_sequence_uniq"),
             models.CheckConstraint(condition=models.Q(weight_percent__gt=0, weight_percent__lte=100), name="home_work_item_weight_range"),
         ]
+
+
+class HomeTaskWorkItemComment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    work_item = models.ForeignKey(HomeTaskWorkItem, on_delete=models.CASCADE, related_name="comments")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="home_work_item_comments")
+    body = models.TextField(max_length=4000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
 
 
 class HomeTaskTimeEntry(models.Model):

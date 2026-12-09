@@ -1,16 +1,32 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ChangeEvent } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ChangeEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AtSign, Check, Download, FileText, LoaderCircle, MessageSquare, Paperclip, Pencil, Reply, Send, Smile, Trash2, X } from 'lucide-react'
+import { AtSign, Check, Download, FileText, Hash, LoaderCircle, MessageSquare, Paperclip, Pencil, Reply, Send, Smile, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { getApiError } from '../../core/api/http'
 import type { WorkspaceMember } from '../workspaces/workspaceService'
 import { chatApi, type ChatAttachment, type ChatMentionCandidate, type ChatMessage, type ChatRoom, type ChatRoomKind } from './chatService'
 import { useChatSocket, type ChatSocketController, type ChatSocketEvent } from './useChatSocket'
+import { homeApi, type Task } from '../home/homeService'
+import { moveTaskTags, readTaskTags, taskHref, taskTagText, writeTaskTags, type TaskTag } from './taskTags'
 import './chat.css'
 import './chatMessaging.css'
 
 type ConversationTarget = { kind: 'room'; id: string; roomKind: ChatRoomKind } | { kind: 'task'; id: string }
 type Props = { workspaceId: string; target: ConversationTarget; title: string; currentUserId: string; members: WorkspaceMember[]; compact?: boolean; active?: boolean; messagingLayout?: boolean; socket?: ChatSocketController; onRegisterRealtime?: (handler: (event: ChatSocketEvent) => void) => () => void; onAddPeople?: () => void }
+function ChatMessageText({ body, workspaceId }: {body:string; workspaceId:string}) {
+  const { text, tags } = readTaskTags(body)
+  if (!tags.length) return text
+  let start = 0
+  return <>{tags.map(tag => {
+    const before = text.slice(start, tag.start)
+    start = tag.end
+    return <Fragment key={tag.start}>{before}<a className="chat-task-tag" href={taskHref(tag.id,workspaceId)}>{text.slice(tag.start,tag.end)}</a></Fragment>
+  })}{text.slice(start)}</>
+}
+
 const emojiChoices = ['👍', '❤️', '🎉', '👀', '✅', '🙏', '😂']
+const EDIT_WINDOW_MS = 60 * 60 * 1000
+const DELETE_WINDOW_MS = 30 * 1000
 const makeClientId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
 
 export default function ChatConversation({ workspaceId, target, title, currentUserId, compact = false, active = true, messagingLayout = false, socket: sharedSocket, onRegisterRealtime, onAddPeople }: Props) {
@@ -22,6 +38,17 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
   const typingTimer = useRef<number | undefined>(undefined)
   const olderScroll = useRef<{height:number;top:number}|null>(null)
   const [body, setBody] = useState('')
+  const [taskTags, setTaskTags] = useState<TaskTag[]>([])
+  const [editTaskTags, setEditTaskTags] = useState<TaskTag[]>([])
+  const [taskSearch, setTaskSearch] = useState<string | null>(null)
+  const [taskIndex, setTaskIndex] = useState(0)
+  const taskRange = useRef<{ start:number; end:number } | null>(null)
+  const suggestionId = useId()
+  const updateBody = (next: string) => {
+    setTaskTags(tags => moveTaskTags(tags, body, next))
+    setBody(next)
+  }
+  const closeTaskSuggestions = () => { taskRange.current = null; setTaskSearch(null) }
   const [files, setFiles] = useState<File[]>([])
   const [mentionedIds, setMentionedIds] = useState<string[]>([])
   const [mentionOpen, setMentionOpen] = useState(false)
@@ -30,6 +57,7 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [editBody, setEditBody] = useState('')
+  const [now, setNow] = useState(Date.now)
   const [emojiOpen, setEmojiOpen] = useState(false)
   const [typingName, setTypingName] = useState('')
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -90,7 +118,35 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
   })
   const mentionCandidates = mentions.data || []
   const filteredMentionCandidates = mentionCandidates.filter(candidate => `${candidate.full_name} ${candidate.email}`.toLowerCase().includes(mentionQuery.toLowerCase()))
+  const tasks = useQuery({
+    queryKey: ['chat-task-candidates', workspaceId, currentUserId],
+    queryFn: () => homeApi.tasksForWorkspace(workspaceId),
+    enabled: active && !!workspaceId && taskSearch !== null,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const taskQuery = (taskSearch || '').trim().toLowerCase()
+  const taskResults = (tasks.data || []).filter(task => (!task.workspace_id || task.workspace_id === workspaceId) &&
+    (task.title.toLowerCase().includes(taskQuery) || task.id.toLowerCase().startsWith(taskQuery)))
+    .slice(0, 10)
   const rows = messages.data?.results || []
+
+  useEffect(() => {
+    if (!active) return
+    const current = Date.now()
+    let next = Infinity
+    for (const message of messages.data?.results || []) {
+      if (message.author !== currentUserId || message.deleted_at) continue
+      const sent = Date.parse(message.created_at)
+      for (const deadline of [sent + DELETE_WINDOW_MS, sent + EDIT_WINDOW_MS + 1]) {
+        if (deadline > current) next = Math.min(next, deadline)
+      }
+    }
+    if (Number.isFinite(next)) {
+      const timer = window.setTimeout(() => setNow(Date.now()), Math.min(next - current, 2147483647))
+      return () => window.clearTimeout(timer)
+    }
+  }, [active, currentUserId, messages.data, now])
 
   useEffect(() => {
     if (!active) return
@@ -115,13 +171,13 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
 
   const send = useMutation({
     mutationFn: async () => {
-      const input = { body: body.trim(), parent: replyTo?.id || null, mentioned_user_ids: mentionedIds, files, client_id: target.kind === 'room' ? makeClientId() : undefined }
+      const input = { body: writeTaskTags(body, taskTags).trim(), parent: replyTo?.id || null, mentioned_user_ids: mentionedIds, files, client_id: target.kind === 'room' ? makeClientId() : undefined }
       return target.kind === 'room' ? chatApi.sendRoomMessage(target.id, input) : chatApi.sendTaskMessage(target.id, input)
     },
     onSuccess: created => {
       queryClient.setQueryData(queryKey, (old: { results: ChatMessage[]; has_more: boolean } | undefined) => ({ results: [...(old?.results || []).filter(message => message.id !== created.id), created], has_more: old?.has_more || false }))
       if (target.kind === 'room') void queryClient.invalidateQueries({ queryKey: ['chat-rooms', workspaceId] })
-      setBody(''); setFiles([]); setMentionedIds([]); setReplyTo(null); setMentionOpen(false)
+      setBody(''); setTaskTags([]); closeTaskSuggestions(); setFiles([]); setMentionedIds([]); setReplyTo(null); setMentionOpen(false)
     },
     onError: () => toast.error('Message was not sent. Check your connection and try again.'),
   })
@@ -129,13 +185,13 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
   const update = useMutation({
     mutationFn: ({ id, value }: { id: string; value: string }) => target.kind === 'room' ? chatApi.updateRoomMessage(id, value) : chatApi.updateTaskMessage(id, value),
     onSuccess: updated => { setEditing(null); setEditBody(''); queryClient.setQueryData(queryKey, (old: { results: ChatMessage[]; has_more: boolean } | undefined) => ({ results: (old?.results || []).map(item => item.id === updated.id ? updated : item), has_more: old?.has_more || false })); toast.success('Message updated') },
-    onError: () => toast.error('Could not update this message.'),
+    onError: error => toast.error(getApiError(error, 'Could not update this message.')),
   })
 
   const remove = useMutation({
     mutationFn: (id: string) => target.kind === 'room' ? chatApi.deleteRoomMessage(id) : chatApi.deleteTaskMessage(id),
     onSuccess: (_result, id) => { queryClient.setQueryData(queryKey, (old: { results: ChatMessage[]; has_more: boolean } | undefined) => ({ results: (old?.results || []).map(item => item.id === id ? { ...item, body: 'Message deleted', deleted_at: new Date().toISOString(), attachments: [] } : item), has_more: old?.has_more || false })) },
-    onError: () => toast.error('Could not delete this message.'),
+    onError: error => toast.error(getApiError(error, 'Could not delete this message.')),
   })
 
   const react = useMutation({
@@ -145,13 +201,24 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
   })
 
   const submit = (event: FormEvent) => { event.preventDefault(); if ((body.trim() || files.length) && !send.isPending) send.mutate() }
+  const insertTask = (task: Task) => {
+    const range = taskRange.current
+    if (!range) return
+    const tag = taskTagText(task.title)
+    const token = tag + ' '
+    const next = body.slice(0,range.start) + token + body.slice(range.end)
+    setTaskTags(tags => [...moveTaskTags(tags,body,next),{ start:range.start,end:range.start+tag.length,id:task.id,title:task.title }])
+    setBody(next)
+    closeTaskSuggestions()
+    requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(range.start + token.length,range.start + token.length) })
+  }
   const insertMention = (member: ChatMentionCandidate) => {
     const name = member.full_name || member.email
     const range = mentionRange.current || { start: composer.current?.selectionStart ?? body.length, end: composer.current?.selectionStart ?? body.length }
     const token = `@${name} `
     const next = `${body.slice(0, range.start)}${token}${body.slice(range.end)}`
     const cursor = range.start + token.length
-    setBody(next)
+    updateBody(next)
     setMentionedIds(ids => ids.includes(member.user_id) ? ids : [...ids, member.user_id])
     setMentionOpen(false)
     mentionRange.current = null
@@ -160,12 +227,21 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
   const onComposerChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.target.value
     const caret = event.target.selectionStart
-    setBody(value)
+    updateBody(value)
     type()
     const prefix = value.slice(0, caret)
     const match = prefix.match(/(?:^|\s)@([\p{L}\p{N}._-]*)$/u)
+    const taskMatch = prefix.match(/(?:^|\s)#([\p{L}\p{N}._-][\p{L}\p{N} ._-]{0,79}|)$/u)
+    const taskStart = taskMatch ? caret - taskMatch[1].length - 1 : -1
+    const tagged = taskMatch && moveTaskTags(taskTags,body,value).some(tag => taskStart >= tag.start && taskStart < tag.end)
+    if (!match && taskMatch && !tagged) {
+      const start = taskStart
+      taskRange.current = { start, end: caret }
+      setTaskSearch(taskMatch[1])
+      setTaskIndex(0)
+    } else closeTaskSuggestions()
     if (match) {
-      const start = caret - match[0].length + (match[0].startsWith(' ') ? 1 : 0)
+      const start = caret - match[1].length - 1
       mentionRange.current = { start, end: caret }
       setMentionQuery(match[1])
       setMentionOpen(true)
@@ -181,6 +257,25 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
     }))
   }
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return
+    if (taskSearch !== null) {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation() }
+        closeTaskSuggestions()
+        return
+      }
+      if (taskResults.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        event.preventDefault()
+        const offset = event.key === 'ArrowDown' ? 1 : -1
+        setTaskIndex(index => (index + offset + taskResults.length) % taskResults.length)
+        return
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault()
+        if (taskResults.length) insertTask(taskResults[taskIndex] || taskResults[0])
+        return
+      }
+    }
     if (mentionOpen && filteredMentionCandidates.length && event.key === 'ArrowDown') { event.preventDefault(); setActiveMentionIndex(index => (index + 1) % filteredMentionCandidates.length); return }
     if (mentionOpen && filteredMentionCandidates.length && event.key === 'ArrowUp') { event.preventDefault(); setActiveMentionIndex(index => (index - 1 + filteredMentionCandidates.length) % filteredMentionCandidates.length); return }
     if (mentionOpen && event.key === 'Escape') { event.preventDefault(); setMentionOpen(false); mentionRange.current = null; return }
@@ -228,6 +323,9 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
         const mine = message.author === currentUserId
         const parent = rows.find(item => item.id === message.parent)
         const date = new Date(message.created_at)
+        const age = Math.max(now, Date.now()) - date.getTime()
+        const canEdit = mine && !message.deleted_at && age <= EDIT_WINDOW_MS
+        const canDelete = mine && !message.deleted_at && age < DELETE_WINDOW_MS
         const startsDay = messagingLayout && (index === 0 || date.toDateString() !== new Date(rows[index - 1].created_at).toDateString())
         return <Fragment key={message.id}>
           {startsDay && <div className="chat-day-divider"><time dateTime={message.created_at.slice(0, 10)}>{date.toDateString() === new Date().toDateString() ? 'Today' : date.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}</time></div>}
@@ -235,9 +333,9 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
           <span className="chat-message-avatar">{(message.author_name || 'U').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(part => part[0].toUpperCase()).join('')}</span>
           <div className="chat-message-content"><header><b>{mine ? 'You' : message.author_name}</b><time dateTime={message.created_at}>{date.toLocaleString(undefined, messagingLayout ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>{message.edited_at && <small>edited</small>}</header>
             {parent && <button className="chat-reply-context" onClick={() => document.getElementById(`chat-message-${parent.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Reply size={12}/> Replying to {parent.author_name}</button>}
-            {editing === message.id ? <form className="chat-edit-form" onSubmit={event => { event.preventDefault(); if (editBody.trim()) update.mutate({ id: message.id, value: editBody.trim() }) }}><textarea aria-label="Edit message" value={editBody} onChange={event => setEditBody(event.target.value)}/><button type="submit" disabled={!editBody.trim() || update.isPending}><Check size={14}/> Save</button><button type="button" onClick={() => setEditing(null)}><X size={14}/> Cancel</button></form> : <p id={`chat-message-${message.id}`}>{message.body}</p>}
+            {!message.deleted_at && editing === message.id ? <form className="chat-edit-form" onSubmit={event => { event.preventDefault(); if (editBody.trim() && canEdit && !update.isPending && Date.now() - date.getTime() <= EDIT_WINDOW_MS) update.mutate({ id: message.id, value: writeTaskTags(editBody, editTaskTags).trim() }) }}><textarea aria-label="Edit message" value={editBody} onChange={event => { const next=event.target.value; setEditTaskTags(tags => moveTaskTags(tags,editBody,next)); setEditBody(next) }}/><button type="submit" disabled={!canEdit || !editBody.trim() || update.isPending}><Check size={14}/> Save</button><button type="button" onClick={() => setEditing(null)}><X size={14}/> Cancel</button>{!canEdit && <span role="status">The 60-minute edit window has ended.</span>}</form> : <p id={`chat-message-${message.id}`}><ChatMessageText body={message.body} workspaceId={workspaceId}/></p>}
             {!!message.attachments.length && <div className="chat-attachments">{message.attachments.map(attachment => <AttachmentChip key={attachment.id} attachment={attachment}/>)}</div>}
-            {!message.deleted_at && <footer className="chat-message-tools"><div className="chat-reactions">{message.reactions.map(reaction => <button key={reaction.emoji} className={reaction.mine ? 'selected' : ''} aria-label={`${reaction.emoji} reaction, ${reaction.count}`} onClick={() => react.mutate({ id: message.id, emoji: reaction.emoji })}>{reaction.emoji}<small>{reaction.count}</small></button>)}</div><div className="chat-message-actions"><details className="chat-action-menu"><summary aria-label="Add reaction" title="Add reaction"><Smile size={14}/></summary><div>{emojiChoices.map(emoji => <button type="button" key={emoji} aria-label={`React ${emoji}`} onClick={() => react.mutate({ id: message.id, emoji })}>{emoji}</button>)}</div></details><button aria-label={`Reply to ${message.author_name}`} title="Reply" onClick={() => setReplyTo(message)}><Reply size={14}/>{message.reply_count > 0 && <small>{message.reply_count}</small>}</button>{mine && <button aria-label="Edit message" title="Edit" onClick={() => { setEditing(message.id); setEditBody(message.body) }}><Pencil size={14}/></button>}{mine && <button aria-label="Delete message" title="Delete" onClick={() => remove.mutate(message.id)}><Trash2 size={14}/></button>}</div></footer>}
+            {!message.deleted_at && <footer className="chat-message-tools"><div className="chat-reactions">{message.reactions.map(reaction => <button key={reaction.emoji} className={reaction.mine ? 'selected' : ''} aria-label={`${reaction.emoji} reaction, ${reaction.count}`} onClick={() => react.mutate({ id: message.id, emoji: reaction.emoji })}>{reaction.emoji}<small>{reaction.count}</small></button>)}</div><div className="chat-message-actions"><details className="chat-action-menu"><summary aria-label="Add reaction" title="Add reaction"><Smile size={14}/></summary><div>{emojiChoices.map(emoji => <button type="button" key={emoji} aria-label={`React ${emoji}`} onClick={() => react.mutate({ id: message.id, emoji })}>{emoji}</button>)}</div></details><button aria-label={`Reply to ${message.author_name}`} title="Reply" onClick={() => setReplyTo(message)}><Reply size={14}/>{message.reply_count > 0 && <small>{message.reply_count}</small>}</button>{canEdit && editing !== message.id && <button aria-label="Edit message" title="Edit within 60 minutes" onClick={() => { const decoded = readTaskTags(message.body); setEditing(message.id); setEditBody(decoded.text); setEditTaskTags(decoded.tags) }}><Pencil size={14}/></button>}{canDelete && <button aria-label="Delete message" title="Delete within 30 seconds" disabled={remove.isPending} onClick={() => { if (Date.now() - date.getTime() < DELETE_WINDOW_MS) remove.mutate(message.id) }}><Trash2 size={14}/></button>}</div></footer>}
           </div>
           </article>
         </Fragment>
@@ -246,9 +344,15 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
     </div>
 
     <form className="chat-composer" onSubmit={submit}>
-      {replyTo && <div className="chat-replying"><span><Reply size={13}/> Replying to <b>{replyTo.author_name}</b> · {replyTo.body.slice(0, 100)}</span><button type="button" aria-label="Cancel reply" onClick={() => setReplyTo(null)}><X size={14}/></button></div>}
+      {replyTo && <div className="chat-replying"><span><Reply size={13}/> Replying to <b>{replyTo.author_name}</b> · {readTaskTags(replyTo.body).text.slice(0, 100)}</span><button type="button" aria-label="Cancel reply" onClick={() => setReplyTo(null)}><X size={14}/></button></div>}
       {files.length > 0 && <div className="chat-pending-files">{files.map((file, index) => <span key={`${file.name}-${index}`}><FileText size={13}/>{file.name}<button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(items => items.filter((_, i) => i !== index))}><X size={12}/></button></span>)}</div>}
-      <textarea ref={composer} aria-label="Write a message" placeholder={target.kind === 'task' ? 'Write in this task conversation…' : `Message ${target.roomKind === 'CHANNEL' ? '#' : ''}${title}`} value={body} onChange={onComposerChange} onKeyDown={onComposerKeyDown} aria-expanded={mentionOpen} aria-controls={mentionOpen ? 'chat-mention-options' : undefined} aria-activedescendant={mentionOpen && filteredMentionCandidates[activeMentionIndex] ? `chat-mention-${filteredMentionCandidates[activeMentionIndex].user_id}` : undefined}/>
+      <textarea ref={composer} aria-label="Write a message" placeholder={target.kind === 'task' ? 'Write in this task conversation…' : `Message ${target.roomKind === 'CHANNEL' ? '#' : ''}${title}`} value={body} onChange={onComposerChange} onKeyDown={onComposerKeyDown} onClick={closeTaskSuggestions} aria-expanded={mentionOpen || taskSearch !== null} aria-controls={taskSearch !== null ? suggestionId : mentionOpen ? 'chat-mention-options' : undefined} aria-activedescendant={taskSearch !== null && taskResults[taskIndex] ? `${suggestionId}-${taskResults[taskIndex].id}` : mentionOpen && filteredMentionCandidates[activeMentionIndex] ? `chat-mention-${filteredMentionCandidates[activeMentionIndex].user_id}` : undefined}/>
+      {taskSearch !== null && <div className="chat-mention-menu chat-task-suggestions" id={suggestionId} role="listbox" aria-label="Choose a task to tag">
+        {tasks.isLoading ? <small className="chat-mention-state" role="status">Loading tasks…</small>
+          : tasks.isError ? <small className="chat-mention-state">Tasks could not be loaded. Press Escape and try again.</small>
+          : taskResults.length ? taskResults.map((task,index) => <button key={task.id} id={`${suggestionId}-${task.id}`} type="button" role="option" aria-selected={index===taskIndex} onMouseDown={event=>event.preventDefault()} onMouseEnter={()=>setTaskIndex(index)} onClick={()=>insertTask(task)}><span><Hash size={15} aria-hidden="true"/></span><b>{task.title}</b><small>{task.team_name || (task.parent ? 'Subtask' : 'Task')} · {task.id.slice(0,8)}</small></button>)
+          : <small className="chat-mention-state">No matching tasks.</small>}
+      </div>}
       <div className="chat-composer-footer"><div className="chat-composer-tools">{messagingLayout && <div className="chat-emoji-wrap" onKeyDown={event => {
         if (event.key === 'Escape' && emojiOpen) { event.preventDefault(); setEmojiOpen(false); composer.current?.focus() }
       }}>
@@ -256,11 +360,11 @@ export default function ChatConversation({ workspaceId, target, title, currentUs
         {emojiOpen && <div className="chat-emoji-popover" aria-label="Message emojis">{emojiChoices.map(emoji => <button type="button" key={emoji} aria-label={emoji} onClick={() => {
           const start = composer.current?.selectionStart ?? body.length
           const end = composer.current?.selectionEnd ?? start
-          setBody(value => value.slice(0, start) + emoji + value.slice(end))
+          updateBody(body.slice(0, start) + emoji + body.slice(end)); closeTaskSuggestions()
           setEmojiOpen(false)
           requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(start + emoji.length, start + emoji.length) })
         }}>{emoji}</button>)}</div>}
-      </div>}<input ref={fileInput} type="file" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx" onChange={event => { chooseFiles(event.target.files); event.currentTarget.value = '' }}/><button type="button" title="Attach files" aria-label="Attach files" disabled={files.length >= 5} onClick={() => fileInput.current?.click()}><Paperclip size={16}/></button><div className="chat-mention-wrap"><button type="button" title="Mention a teammate" aria-label="Mention a teammate" aria-expanded={mentionOpen} onClick={() => { const caret = composer.current?.selectionStart ?? body.length; mentionRange.current = { start: caret, end: caret }; setMentionQuery(''); setMentionOpen(value => !value); setActiveMentionIndex(0) }}><AtSign size={16}/></button>{mentionOpen && <div className="chat-mention-menu" role="listbox" id="chat-mention-options" aria-label="Choose teammate to mention">{mentions.isLoading && <small className="chat-mention-state">Loading people…</small>}{mentions.isError && <small className="chat-mention-state" role="alert">People could not be loaded.</small>}{!mentions.isLoading && !mentions.isError && filteredMentionCandidates.map((candidate, index) => <button type="button" role="option" id={`chat-mention-${candidate.user_id}`} aria-selected={index === activeMentionIndex} key={candidate.user_id} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveMentionIndex(index)} onClick={() => insertMention(candidate)}><span>{(candidate.full_name || candidate.email).split(/[\s@.]+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join('')}</span><b>{candidate.full_name || candidate.email}</b><small>{candidate.email}</small></button>)}{!mentions.isLoading && !mentions.isError && !filteredMentionCandidates.length && <small className="chat-mention-state">No people match “{mentionQuery}”.</small>}</div>}</div><small>Type @ to mention · Enter to send · Shift+Enter for a new line</small></div><button className="chat-send-button" type="submit" disabled={(!body.trim() && !files.length) || send.isPending}>{send.isPending ? <LoaderCircle size={15} className="chat-spin"/> : <Send size={15}/>} Send</button></div>
+      </div>}<input ref={fileInput} type="file" multiple hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx" onChange={event => { chooseFiles(event.target.files); event.currentTarget.value = '' }}/><button type="button" title="Attach files" aria-label="Attach files" disabled={files.length >= 5} onClick={() => fileInput.current?.click()}><Paperclip size={16}/></button><div className="chat-mention-wrap"><button type="button" title="Mention a teammate" aria-label="Mention a teammate" aria-expanded={mentionOpen} onClick={() => { const caret = composer.current?.selectionStart ?? body.length; closeTaskSuggestions(); mentionRange.current = { start: caret, end: caret }; setMentionQuery(''); setMentionOpen(value => !value); setActiveMentionIndex(0) }}><AtSign size={16}/></button>{mentionOpen && <div className="chat-mention-menu" role="listbox" id="chat-mention-options" aria-label="Choose teammate to mention">{mentions.isLoading && <small className="chat-mention-state">Loading people…</small>}{mentions.isError && <small className="chat-mention-state" role="alert">People could not be loaded.</small>}{!mentions.isLoading && !mentions.isError && filteredMentionCandidates.map((candidate, index) => <button type="button" role="option" id={`chat-mention-${candidate.user_id}`} aria-selected={index === activeMentionIndex} key={candidate.user_id} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveMentionIndex(index)} onClick={() => insertMention(candidate)}><span>{(candidate.full_name || candidate.email).split(/[\s@.]+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join('')}</span><b>{candidate.full_name || candidate.email}</b><small>{candidate.email}</small></button>)}{!mentions.isLoading && !mentions.isError && !filteredMentionCandidates.length && <small className="chat-mention-state">No people match “{mentionQuery}”.</small>}</div>}</div><small>Type @ to mention, # to tag a task · Enter to send · Shift+Enter for a new line</small></div><button className="chat-send-button" type="submit" disabled={(!body.trim() && !files.length) || send.isPending}>{send.isPending ? <LoaderCircle size={15} className="chat-spin"/> : <Send size={15}/>} Send</button></div>
     </form>
   </section>
 }

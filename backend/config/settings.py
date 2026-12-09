@@ -211,3 +211,15 @@ OUTLOOK_MAIL_CLIENT_ID = env("OUTLOOK_MAIL_CLIENT_ID", default="")
 OUTLOOK_MAIL_CLIENT_SECRET = env("OUTLOOK_MAIL_CLIENT_SECRET", default="")
 OUTLOOK_MAIL_REDIRECT_URI = env("OUTLOOK_MAIL_REDIRECT_URI", default="http://localhost:8000/api/v1/home/outlook-mail/callback/")
 OUTLOOK_MAIL_TENANT_ID = env("OUTLOOK_MAIL_TENANT_ID", default="common")
+
+# Disabled until the HTTPS SMS provider and approved sender are configured.
+LOGIN_SMS = {
+    "enabled": env.bool("LOGIN_SMS_ENABLED", default=False),
+    "pepper": env("LOGIN_SMS_PEPPER", default=""),
+    "key": env("LOGIN_SMS_KEY", default=""),
+    "sender": env("LOGIN_SMS_SENDER", default=""),
+    "route": env("LOGIN_SMS_ROUTE", default=""),
+    "template_id": env("LOGIN_SMS_TEMPLATE_ID", default="1707178100656193375"),
+    "success_field": env("LOGIN_SMS_SUCCESS_FIELD", default=""),
+    "success_value": env("LOGIN_SMS_SUCCESS_VALUE", default=""),
+}

@@ -1,8 +1,13 @@
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.utils import timezone
+
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITransactionTestCase
 
-from apps.home.models import HomeTask
+from apps.home.models import HomeComment, HomeTask
 from apps.workspaces.models import Team, WorkspaceMembership
 
 from .consumers import consume_ticket
@@ -136,6 +141,30 @@ class ChatApiTests(APITransactionTestCase):
         message = ChatMessage.objects.get(pk=message_id)
         self.assertIsNotNone(message.deleted_at)
         self.assertEqual(message.body, "")
+
+    def test_chat_message_windows_are_measured_from_send_time(self):
+        room = ChatRoom.objects.create(workspace=self.workspace, kind=ChatRoom.Kind.CHANNEL, name="Windows", created_by=self.owner)
+        task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, title="Windows")
+        for resource, post_url, route, model in [
+            ("room", f"/api/v1/chat/rooms/{room.id}/messages/", "/api/v1/chat/messages/", ChatMessage),
+            ("task", f"/api/v1/chat/tasks/{task.id}/messages/", "/api/v1/chat/tasks/messages/", HomeComment),
+            ("legacy", f"/api/v1/chat/tasks/{task.id}/messages/", "/api/v1/home/comments/", HomeComment),
+        ]:
+            with self.subTest(resource=resource):
+                posted = self.client.post(post_url, {"body": "Original"}, format="json")
+                self.assertEqual(posted.status_code, 201)
+                message = model.objects.get(pk=posted.data["id"])
+                url = f"{route}{message.id}/"
+                with patch("apps.chat.access.timezone.now", return_value=message.created_at + timedelta(seconds=30)):
+                    self.assertEqual(self.client.delete(url).status_code, 403)
+                with patch("apps.chat.access.timezone.now", return_value=message.created_at + timedelta(minutes=60)):
+                    self.assertEqual(self.client.patch(url, {"body": "Allowed"}, format="json").status_code, 200)
+                with patch("apps.chat.access.timezone.now", return_value=message.created_at + timedelta(minutes=60, microseconds=1)):
+                    self.assertEqual(self.client.patch(url, {"body": "Expired"}, format="json").status_code, 403)
+                message.refresh_from_db()
+                self.assertEqual(message.body, "Allowed")
+                with patch("apps.chat.access.timezone.now", return_value=message.created_at + timedelta(seconds=29)):
+                    self.assertEqual(self.client.delete(url).status_code, 204)
 
     def test_read_state_and_reaction_are_persisted(self):
         channel = ChatRoom.objects.create(workspace=self.workspace, kind=ChatRoom.Kind.CHANNEL, name="Updates", created_by=self.owner)

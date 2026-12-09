@@ -137,3 +137,5 @@
   .chat-workspace-page .chat-room-sidebar { border-color: var(--chat-border, #e8ebf2); }
   .chat-workspace-page .chat-emoji-popover { max-width: min(185px, 62vw); flex-wrap: wrap; }
 }
+
+.chat-task-suggestions{left:0;bottom:calc(100% + 6px);max-width:100%}.chat-task-tag{color:#5341c2;font-weight:650;text-decoration:underline;text-underline-offset:2px}.workboard-app.dark .chat-task-tag{color:#c1b5ff}

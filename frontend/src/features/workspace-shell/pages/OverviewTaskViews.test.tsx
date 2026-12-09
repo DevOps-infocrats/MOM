@@ -39,6 +39,53 @@ describe('Overview task board', () => {
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue(page([]))
   })
 
+  it('opens the table status menu outside the scroll area and flips above near the bottom', async () => {
+    const user = userEvent.setup()
+    const task = { ...makeTask('status-task','Viewport task'), assignee_ids: ['viewer-1'], available_statuses: [
+      { code: 'TODO', name: 'To do', category: 'NOT_STARTED' as const, color: '#87909e', position: 0 },
+      { code: 'DONE', name: 'Done', category: 'DONE' as const, color: '#22aa77', position: 1 },
+    ] }
+    const { onUpdate } = renderOverview([task])
+    const table = await screen.findByRole('region', { name: 'Scrollable task table' })
+    const trigger = within(table).getByRole('button', { name: 'Status for Viewport task' })
+    const y = window.innerHeight - 40
+    vi.spyOn(trigger,'getBoundingClientRect').mockReturnValue({
+      x: window.innerWidth - 100, y, left: window.innerWidth - 100, top: y,
+      right: window.innerWidth - 10, bottom: y + 30, width: 90, height: 30, toJSON: () => ({}),
+    })
+    await user.click(trigger)
+    const search = screen.getByRole('textbox', { name: 'Search statuses' })
+    const popup = search.closest('.task-status-popover') as HTMLElement
+    expect(popup.parentElement).toBe(document.body)
+    expect(table).not.toContainElement(popup)
+    expect(popup.style.bottom).toBe('46px')
+    expect(Number.parseInt(popup.style.left) + Number.parseInt(popup.style.width)).toBeLessThanOrEqual(window.innerWidth - 8)
+    await user.type(search, 'done')
+    await user.click(within(popup).getByRole('button', { name: 'Done' }))
+    expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({id: task.id, status: 'DONE'}))
+    expect(trigger).toHaveAttribute('aria-expanded','false')
+  }, 15000)
+
+  it('collapses nested subtasks without opening the parent task', async () => {
+    const user = userEvent.setup()
+    const parent = makeTask('parent', 'Parent task')
+    const child = { ...makeTask('child', 'Child task'), parent: parent.id }
+    const leaf = { ...makeTask('leaf', 'Nested leaf'), parent: child.id }
+    const { onOpen } = renderOverview([{ ...parent, subtasks: [{ ...child, subtasks: [leaf] }] }])
+    const collapse = await screen.findByRole('button', { name: 'Hide subtasks for Parent task' })
+    expect(collapse).toHaveAttribute('aria-expanded', 'true')
+    expect(within(collapse).getByText('1')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Nested leaf' })).toBeVisible()
+    await user.click(collapse)
+    expect(screen.queryByRole('button', { name: 'Nested leaf' })).not.toBeInTheDocument()
+    expect(onOpen).not.toHaveBeenCalled()
+    const expand = screen.getByRole('button', { name: 'Show subtasks for Parent task' })
+    expect(expand).toHaveAttribute('aria-expanded', 'false')
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Nested leaf' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /subtasks for Nested leaf/ })).not.toBeInTheDocument()
+  })
+
   it('searches beyond the initial task page and clears task filters', async () => {
     const user = userEvent.setup()
     const remote = makeTask('remote', 'Find me on a later page')
@@ -115,19 +162,18 @@ describe('Overview task board', () => {
       { code: 'TODO', name: 'To do', category: 'NOT_STARTED' as const, color: '#808080', position: 0 },
       { code: 'IN_PROGRESS', name: 'In progress', category: 'ACTIVE' as const, color: '#6056db', position: 1 },
     ]
-    const task = { ...makeTask('card', 'Write release notes'), available_statuses }
+    const task = { ...makeTask('card', 'Write release notes'), assignee_ids: ['viewer-1'], available_statuses }
     const blocked = { ...task, id: 'blocked', title: 'Await sign-off', is_blocked: true }
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue(page([task, blocked]))
     const { onUpdate } = renderOverview([task, blocked])
     await waitFor(() => expect(homeApi.overviewTaskViewPreference).toHaveBeenCalled())
     await user.click(screen.getByRole('button', { name: 'Kanban' }))
     const board = await screen.findByRole('region', { name: 'Kanban board' })
-    expect(within(board).getByRole('region', { name: 'In progress column' })).toHaveTextContent('No tasks in this column.')
-    await user.click(within(board).getByRole('button', { name: 'Status for Write release notes' }))
-    await user.click(within(board).getByRole('button', { name: 'In progress' }))
+    expect(within(board).getByRole('region', { name: 'In progress column' })).toHaveTextContent('Drop tasks here')
+    await user.selectOptions(within(board).getByRole('combobox', { name: 'Move Write release notes' }), 'IN_PROGRESS')
     expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ id: 'card', status: 'IN_PROGRESS' }))
-    await user.click(within(board).getByRole('button', { name: 'Status for Await sign-off' }))
-    expect(within(board).getByRole('button', { name: 'In progress' })).toBeDisabled()
+    expect(within(board).queryByRole('combobox', { name: 'Move Await sign-off' })).not.toBeInTheDocument()
+    expect(within(board).getByText('Waiting on dependency')).toBeVisible()
     await waitFor(() => expect(homeApi.saveOverviewTaskViewPreference).toHaveBeenCalledWith('ALL_WORKSPACES', expect.objectContaining({ view: 'KANBAN' }), undefined))
   })
 

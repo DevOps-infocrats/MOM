@@ -1,4 +1,7 @@
+from datetime import timedelta
 from types import SimpleNamespace
+
+from django.utils import timezone
 
 from rest_framework.exceptions import NotFound, PermissionDenied
 
@@ -82,6 +85,16 @@ def require_task_comment(user, task):
         raise PermissionDenied("Project viewers cannot post in task conversations.")
     if not membership or not membership.has_permission("comment_tasks"):
         raise PermissionDenied("Your workspace role cannot post in task conversations.")
+
+
+def require_message_edit_window(created_at):
+    if timezone.now() > created_at + timedelta(minutes=60):
+        raise PermissionDenied("The 60-minute edit window has ended.")
+
+
+def require_message_delete_window(created_at):
+    if timezone.now() >= created_at + timedelta(seconds=30):
+        raise PermissionDenied("The 30-second delete window has ended.")
 
 
 def require_message_owner(user, author, workspace):

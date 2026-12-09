@@ -17,7 +17,7 @@ vi.mock('./hierarchyService', () => ({ hierarchyApi: {
   updateSpaceVisibility: vi.fn(), spaceAccess: vi.fn(), grantSpaceAccess: vi.fn(), revokeSpaceAccess: vi.fn(),
   scopeAccess: vi.fn(), grantScopeAccess: vi.fn(), revokeScopeAccess: vi.fn(), updateScopeVisibility: vi.fn(),
 } }))
-vi.mock('../home/homeService', () => ({ homeApi: { tasks: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(), moveTask: vi.fn(), addTaskToList: vi.fn(), removeTaskFromList: vi.fn() } }))
+vi.mock('../home/homeService', () => ({ homeApi: { tasks: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(), updateTaskStatus: vi.fn(), moveTask: vi.fn(), addTaskToList: vi.fn(), removeTaskFromList: vi.fn() } }))
 vi.mock('../workspaces/workspaceService', () => ({ workspaceApi: { members: vi.fn() } }))
 
 const space = { id: 'space-1', name: 'Engineering', position: 0 }
@@ -35,22 +35,59 @@ async function openSpace(user = userEvent.setup()) { await user.click(await scre
 async function openPortfolio(user = userEvent.setup()) { await openSpace(user); await user.click(await screen.findByRole('button', { name: 'Open API portfolio' })); return user }
 
 describe('Spaces hierarchy', () => {
+  it('opens the matching records from workspace summary cards', async () => {
+    const user = userEvent.setup()
+    const onOpenTask = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" onOpenTask={onOpenTask}/></QueryClientProvider>)
+    await user.click(screen.getByRole('link', { name: /^Portfolios$/ }))
+    expect(await screen.findByRole('button', { name: 'Open API' })).toBeVisible()
+    await user.click(screen.getByRole('link', { name: 'Portfolio tasks' }))
+    await user.click(await screen.findByRole('button', { name: 'Open Build endpoint' }))
+    expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }))
+    await user.click(screen.getByRole('link', { name: /^Spaces$/ }))
+    expect(await screen.findByRole('button', { name: 'Open Engineering space' })).toBeVisible()
+  })
+
   it('opens a shared portfolio link and adds a task from the Board view', async () => {
     const user = userEvent.setup()
     renderSpaces('/workspace/spaces?workspace=workspace-1&portfolio=list-1')
     expect(await screen.findByRole('heading', { name: 'API' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Board' }))
-    await user.click(screen.getByRole('button', { name: 'Add task' }))
+    await user.click(screen.getByRole('button', { name: 'New task' }))
     await user.type(screen.getByRole('textbox', { name: 'New task in API' }), '  Ship the board  ')
     await user.click(screen.getByRole('button', { name: 'Create task' }))
     await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith({ title: 'Ship the board', work_list: 'list-1', priority: 'NORMAL' }))
+  })
+
+  it('opens a portfolio from its card without hijacking the card controls', async () => {
+    const user = userEvent.setup()
+    renderSpaces()
+    await openSpace(user)
+    const card = await screen.findByRole('article', { name: 'API portfolio' })
+    await user.click(screen.getByRole('button', { name: 'Access API' }))
+    const settings = screen.getByRole('region', { name: 'Access settings for API' })
+    await user.click(settings)
+    expect(card).toBeVisible()
+    expect(screen.queryByRole('heading', { name: /^API$/ })).not.toBeInTheDocument()
+    await user.click(card)
+    expect(await screen.findByRole('heading', { name: /^API$/ })).toBeVisible()
   })
 
   it('copies a reopenable portfolio link and keeps access unchanged', async () => {
     const user = userEvent.setup()
     renderSpaces()
     await openPortfolio(user)
+    const more = screen.getByLabelText('More')
+    const menu = more.closest('details')
+    expect(menu).not.toHaveAttribute('open')
+    await user.click(more)
+    expect(menu).toHaveAttribute('open')
+    await user.keyboard('{Escape}')
+    expect(menu).not.toHaveAttribute('open')
+    await user.click(more)
     await user.click(screen.getByRole('button', { name: 'Copy link' }))
+    expect(menu).not.toHaveAttribute('open')
     expect(new URL(await navigator.clipboard.readText()).pathname).toBe('/workspace/spaces')
     expect(new URL(await navigator.clipboard.readText()).searchParams.get('workspace')).toBe('workspace-1')
     expect(new URL(await navigator.clipboard.readText()).searchParams.get('portfolio')).toBe('list-1')
@@ -157,6 +194,39 @@ describe('Spaces hierarchy', () => {
     expect(screen.queryByRole('button', { name: 'Manage statuses' })).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Status for Build endpoint' })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Priority for Build endpoint' })).toBeDisabled()
+  })
+
+  it('updates an assigned nested task from In Progress and offers assignment for an unassigned one', async () => {
+    const user = userEvent.setup()
+    const unassigned = { ...task, id: 'child-unassigned', title: 'Unassigned review', parent: task.id, status: 'IN_PROGRESS' }
+    const assigned = { ...unassigned, id: 'child-assigned', title: 'Assigned review', assignee_ids: ['user-2'], available_statuses: [] }
+    const parent = { ...task, subtasks: [unassigned, assigned] }
+    const done = { ...assigned, status: 'DONE' }
+    vi.mocked(homeApi.tasks).mockResolvedValue([parent])
+    vi.mocked(homeApi.updateTaskStatus).mockImplementationOnce(async () => {
+      vi.mocked(homeApi.tasks).mockResolvedValue([{ ...parent, subtasks: [unassigned, done] }])
+      return done
+    })
+    vi.mocked(hierarchyApi.statuses).mockResolvedValueOnce({ inherited: true, statuses: [
+      { code: 'TODO', name: 'To do', category: 'NOT_STARTED', color: '#888888', position: 0 },
+      { code: 'IN_PROGRESS', name: 'In Progress', category: 'ACTIVE', color: '#995500', position: 1 },
+      { code: 'DONE', name: 'Done', category: 'DONE', color: '#228855', position: 2 },
+    ] })
+    const onAssignTask = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" onAssignTask={onAssignTask}/></QueryClientProvider>)
+    await openPortfolio(user)
+    await user.click(await screen.findByRole('button', { name: 'Show subtasks for Build endpoint' }))
+    const locked = screen.getByRole('button', { name: 'Status for Unassigned review' })
+    expect(locked).toBeDisabled()
+    expect(locked).toHaveAttribute('title', 'Assign a person before changing the task status.')
+    await user.click(screen.getByRole('button', { name: 'Assign a person to Unassigned review before changing status' }))
+    expect(onAssignTask).toHaveBeenCalledWith(unassigned)
+    await user.click(screen.getByRole('button', { name: 'Status for Assigned review' }))
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(homeApi.updateTaskStatus).toHaveBeenCalledExactlyOnceWith(assigned.id, 'DONE', 'workspace-1')
+    expect(homeApi.updateTask).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Status for Assigned review' })).toHaveTextContent('Done'))
   })
 
   it('opens a parent task and keeps its children in the subtask tree', async () => {
@@ -355,8 +425,9 @@ describe('Spaces hierarchy', () => {
     }
     await user.click(await screen.findByRole('button', { name: 'Build endpoint' }))
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }))
-    await user.click(screen.getByRole('button', { name: 'Status for Build endpoint' }))
-    await user.click(screen.getByRole('button', { name: 'Edit statuses' }))
+    expect(screen.getByRole('button', { name: 'Status for Build endpoint' })).toBeDisabled()
+    await user.click(screen.getByLabelText('More'))
+    await user.click(screen.getByRole('button', { name: 'Manage statuses' }))
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Status template' }), 'Kanban')
     await user.click(screen.getByRole('button', { name: 'Apply changes' }))
     await waitFor(() => expect(hierarchyApi.configureStatuses).toHaveBeenCalledWith('lists', list.id, expect.objectContaining({

@@ -5,6 +5,7 @@ export type UserProfile = {
   first_name?: string
   last_name?: string
   phone_number?: string
+  verified_login_phone?: string | null
   role: 'ADMIN' | 'MEMBER'
   avatar_url: string
   permissions: string[]

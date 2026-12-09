@@ -971,3 +971,10 @@
   .workboard-app.teams-shell .teams-hierarchy-card > .teams-team-card footer { grid-column: 2; grid-row: 4; }
   .workboard-app.teams-shell .teams-hierarchy-card > .teams-team-card .teams-team-card-top > i { grid-row: 1 / 5; }
 }
+
+/* Keep the management labels legible at narrow widths. */
+@media (max-width: 520px) {
+  .teams-page-header { flex-wrap: wrap; }
+  .teams-header-actions { max-width: 100%; justify-content: flex-start; }
+  .teams-header-actions .teams-key-action { font-size: 11px; white-space: nowrap; }
+}

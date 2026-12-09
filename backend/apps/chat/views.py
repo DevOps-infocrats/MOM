@@ -21,7 +21,7 @@ from apps.workspaces.audit import record_audit
 from apps.workspaces.context import active_membership_for, active_workspace_for
 from apps.workspaces.models import Team, WorkspaceMembership
 
-from .access import can_access_room, can_manage_chat, membership_for, require_message_owner, require_room_access, require_task_access, require_task_comment, task_visible
+from .access import can_access_room, can_manage_chat, membership_for, require_message_delete_window, require_message_edit_window, require_message_owner, require_room_access, require_task_access, require_task_comment, task_visible
 from .models import ChatAttachment, ChatMention, ChatMessage, ChatParticipant, ChatReadState, ChatReaction, ChatRoom, ChatSocketTicket, TaskChatMetadata
 from .serializers import RoomCreateSerializer, serialize_room, serialize_room_message, serialize_task_message, validate_mentions
 from .services import message_event, room_group, task_group, task_message_event
@@ -258,6 +258,7 @@ class MessageDetailView(APIView):
         require_message_owner(request.user, message.author, workspace)
         if message.deleted_at:
             raise serializers.ValidationError("Deleted messages cannot be edited.")
+        require_message_edit_window(message.created_at)
         body = str(request.data.get("body", "")).strip()
         if not body or len(body) > 10000:
             raise serializers.ValidationError({"body": "Enter a message up to 10,000 characters."})
@@ -276,6 +277,7 @@ class MessageDetailView(APIView):
         require_room_access(request.user, message.room)
         require_message_owner(request.user, message.author, workspace)
         if not message.deleted_at:
+            require_message_delete_window(message.created_at)
             for attachment in message.attachments.all():
                 attachment.file.delete(save=False)
             message.attachments.all().delete()
@@ -367,6 +369,7 @@ class TaskMessageDetailView(APIView):
         meta = TaskChatMetadata.objects.filter(comment=comment).first()
         if meta and meta.deleted_at:
             raise serializers.ValidationError("Deleted messages cannot be edited.")
+        require_message_edit_window(comment.created_at)
         body = str(request.data.get("body", "")).strip()
         if not body or len(body) > 10000:
             raise serializers.ValidationError({"body": "Enter a message up to 10,000 characters."})
@@ -386,8 +389,10 @@ class TaskMessageDetailView(APIView):
             raise NotFound("Task message not found.")
         require_task_comment(request.user, comment.task)
         require_message_owner(request.user, comment.author, workspace)
-        meta, _ = TaskChatMetadata.objects.get_or_create(comment=comment)
-        if not meta.deleted_at:
+        meta = TaskChatMetadata.objects.filter(comment=comment).first()
+        if not meta or not meta.deleted_at:
+            require_message_delete_window(comment.created_at)
+            meta, _ = TaskChatMetadata.objects.get_or_create(comment=comment)
             for attachment in comment.chat_attachments.all():
                 attachment.file.delete(save=False)
             comment.chat_attachments.all().delete()

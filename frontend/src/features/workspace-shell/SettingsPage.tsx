@@ -9,6 +9,9 @@ import { hierarchyApi, type WorkList } from '../hierarchy/hierarchyService'
 import { workspaceApi, type Workspace, type WorkspaceMember, type WorkspaceTeam } from '../workspaces/workspaceService'
 import WorkspaceCalendarSettings from '../workspaces/WorkspaceCalendarSettings'
 import WorkspaceStructureAccess from '../workspaces/WorkspaceStructureAccess'
+import RoleMaster from '../workspaces/RoleMaster'
+import DesignationMaster from '../workspaces/DesignationMaster'
+import { canManageWorkspaceMaster } from './masterAccess'
 import { TaskStatusManager } from './pages/TaskStatusManager'
 import StatusEditor from '../hierarchy/StatusEditor'
 import { portalSettingsApi, type EmailConfigurationInput, type OAuthConfigurationInput, type OAuthProvider, type PortalEmailConfiguration, type PortalOAuthConfiguration } from './settingsService'
@@ -16,7 +19,7 @@ import './SettingsPage.css'
 import PersonalPreferencesPage from './PersonalPreferencesPage'
 import type { PersonalPreferences } from './personalPreferences'
 
-type Section = 'personal'|'workspace'|'workflows'|'priorities'|'access'|'email'|'apps'
+type Section = 'personal'|'workspace'|'workflows'|'priorities'|'access'|'roles'|'designations'|'email'|'apps'
 type Props = {
   workspace: Workspace|null
   preferences: PersonalPreferences
@@ -28,6 +31,8 @@ const sectionItems: {key:Section;label:string;group:string;icon:typeof Settings2
   {key:'workflows',label:'Task workflows',group:'WORKSPACE',icon:Workflow},
   {key:'priorities',label:'Priority colors',group:'WORKSPACE',icon:Palette},
   {key:'access',label:'People & access',group:'WORKSPACE',icon:Users},
+  {key:'roles',label:'Roles & Privileges',group:'MASTER DATA',icon:ShieldCheck},
+  {key:'designations',label:'Designation Master',group:'MASTER DATA',icon:Users},
   {key:'email',label:'Email delivery',group:'PORTAL ADMIN',icon:Mail,adminOnly:true},
   {key:'apps',label:'OAuth applications',group:'PORTAL ADMIN',icon:KeyRound,adminOnly:true},
 ]
@@ -46,6 +51,8 @@ export default function SettingsPage({workspace,preferences,onPreferencesChange}
   const limited=workspace?.work_role==='BUSINESS_ANALYST'||workspace?.work_role==='DEVELOPER'
   const allowedSections=sectionItems.filter(item=>{
     if(item.adminOnly)return isPortalAdmin
+    if(item.key==='roles')return canManageWorkspaceMaster(workspace,'manage_roles')
+    if(item.key==='designations')return canManageWorkspaceMaster(workspace,'manage_members')
     if(!limited||item.key==='personal')return true
     if(item.key==='workspace')return workspace.effective_permissions?.manage_workspace===true
     if(item.key==='workflows'||item.key==='priorities')return workspace.effective_permissions?.manage_tasks===true
@@ -57,11 +64,11 @@ export default function SettingsPage({workspace,preferences,onPreferencesChange}
   const selectSection=(key:Section)=>setSearchParams({section:key},{replace:true})
   const active=sectionItems.find(item=>item.key===section)||sectionItems[0]
   const ActiveIcon=active.icon
-  return <div className={"settings-page"+(section==='personal'?' settings-page-personal':'')}>
+  return <div className={"settings-page"+(section==='personal'?' settings-page-personal':section==='roles'?' settings-page-roles':'')}>
     <header className="settings-page-heading"><div><span className="settings-eyebrow">MORE · CONFIGURATION</span><h1>Settings</h1><p>Manage your preferences, workspace rules, and portal connections in one place.</p></div><div className="settings-scope"><span className={isPortalAdmin?'scope-dot portal':'scope-dot'}/><span>{isPortalAdmin?'Portal Admin':'Workspace'} settings</span>{workspace&&<><i>·</i><b>{workspace.name}</b></>}</div></header>
     <div className="settings-layout">
       <aside className="settings-nav"><label className="settings-search"><Activity size={15}/><input aria-label="Search settings" placeholder="Find a setting" value={filter} onChange={event=>setFilter(event.target.value)}/></label>
-        {['PERSONAL','WORKSPACE','PORTAL ADMIN'].map(group=>{const items=visibleSections.filter(item=>item.group===group);if(!items.length)return null;return <section className="settings-nav-group" key={group}><h2>{group}</h2>{items.map(item=>{const Icon=item.icon;return <button type="button" key={item.key} className={section===item.key?'selected':''} onClick={()=>selectSection(item.key)}><Icon size={16}/><span>{item.label}</span>{section===item.key&&<ChevronRight size={14}/>}</button>})}</section>})}
+        {['PERSONAL','WORKSPACE','MASTER DATA','PORTAL ADMIN'].map(group=>{const items=visibleSections.filter(item=>item.group===group);if(!items.length)return null;return <section className="settings-nav-group" key={group}><h2>{group}</h2>{items.map(item=>{const Icon=item.icon;return <button type="button" key={item.key} className={section===item.key?'selected':''} onClick={()=>selectSection(item.key)}><Icon size={16}/><span>{item.label}</span>{section===item.key&&<ChevronRight size={14}/>}</button>})}</section>})}
         <div className="settings-nav-help"><CircleHelp size={15}/><span>Need a hand?<small>Changes are saved by section.</small></span></div>
       </aside>
       <main className="settings-panel"><header className="settings-panel-heading"><span className="settings-panel-icon"><ActiveIcon size={18}/></span><div><span>{active.group}</span><h2>{active.label}</h2></div></header>
@@ -70,6 +77,8 @@ export default function SettingsPage({workspace,preferences,onPreferencesChange}
         {section==='workflows'&&<WorkflowsSettings workspace={workspace}/>}
         {section==='priorities'&&<PrioritySettings workspace={workspace}/>}
         {section==='access'&&<AccessSettings workspace={workspace}/>}
+        {section==='roles'&&workspace&&<RoleMaster key={workspace.id} workspace={workspace}/>}
+        {section==='designations'&&workspace&&<DesignationMaster key={workspace.id} workspace={workspace}/>}
         {section==='email'&&(isPortalAdmin?<EmailSettings/>:<RestrictedSettings/>)}
         {section==='apps'&&(isPortalAdmin?<OAuthSettings/>:<RestrictedSettings/>)}
       </main>

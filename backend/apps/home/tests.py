@@ -18,6 +18,92 @@ class HomeApiTests(APITestCase):
         self.workspace = self.user.owned_workspaces.get()
         self.client.force_authenticate(self.user)
 
+    def test_checkpoint_comments_are_scoped_and_allowed_before_and_after_completion(self):
+        base = "/api/v1/home/tasks/"
+        task = self.client.post(base, {"title": "Checkpoint discussion", "checkpoint_titles": ["Prepare", "Review"]}, format="json")
+        self.assertEqual(task.status_code, 201, task.data)
+        detail = f"{base}{task.data['id']}/"
+        plan = detail + "work-items/"
+        first, second = self.client.get(plan).data["results"]
+        comments = f"{plan}{first['id']}/comments/"
+        no_comment = self.client.post(comments, {"body": "   "}, format="json")
+        self.assertEqual(no_comment.status_code, 400)
+        before = self.client.post(comments, {"body": "Before completion"}, format="json")
+        self.assertEqual(before.status_code, 201, before.data)
+        self.assertEqual(self.client.get(detail).data["progress_percent"], 0)
+        self.assertEqual(self.client.patch(plan, {"work_item_id": first["id"], "is_completed": True}, format="json").data["progress_percent"], 50)
+        after = self.client.post(comments, {"body": "After completion"}, format="json")
+        self.assertEqual(after.status_code, 201, after.data)
+        history = self.client.get(comments).data["results"]
+        self.assertEqual([row["body"] for row in history], ["Before completion", "After completion"])
+        self.assertEqual(history[0]["author_name"], self.user.full_name)
+        self.assertEqual(self.client.get(f"{plan}{second['id']}/comments/").data["results"], [])
+        self.assertEqual(self.client.get(detail).data["progress_percent"], 50)
+        other_task = HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Separate task")
+        self.assertEqual(self.client.get(f"{base}{other_task.pk}/work-items/{first['id']}/comments/").status_code, 404)
+        self.client.force_authenticate(self.other)
+        self.assertNotEqual(self.client.get(comments).status_code, 200)
+        self.assertNotEqual(self.client.post(comments, {"body": "Unauthorized"}, format="json").status_code, 201)
+
+    def test_creation_checkpoints_share_progress_and_persist_on_reopen(self):
+        url = "/api/v1/home/tasks/"
+        created = self.client.post(url, {"title": "Checkpoint plan", "checkpoint_titles": [
+            "Confirm scope", "Build", "Test", "Release",
+        ]}, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        detail = f"{url}{created.data['id']}/"
+        plan_url = detail + "work-items/"
+        items = self.client.get(plan_url).data["results"]
+        self.assertEqual([row["weight_percent"] for row in items], [25, 25, 25, 25])
+        self.assertEqual(created.data["progress_percent"], 0)
+        for row, expected in zip(items, (25, 50, 75, 100)):
+            result = self.client.patch(plan_url, {"work_item_id": row["id"], "is_completed": True}, format="json")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data["progress_percent"], expected)
+        self.assertEqual(self.client.get(detail).data["progress_percent"], 100)
+        result = self.client.patch(plan_url, {"work_item_id": items[0]["id"], "is_completed": False}, format="json")
+        self.assertEqual(result.data["progress_percent"], 75)
+        self.assertEqual(self.client.get(detail).data["progress_percent"], 75)
+        child = self.client.post(detail + "subtasks/", {"title": "Plan subtasks", "checkpoint_titles": ["One", "Two", "Three"]}, format="json")
+        self.assertEqual(child.status_code, 201, child.data)
+        child_plan = self.client.get(f"{url}{child.data['id']}/work-items/").data
+        self.assertEqual([row["weight_percent"] for row in child_plan["results"]], [34, 33, 33])
+        self.assertEqual(child_plan["planned_percent"], 100)
+        bad = self.client.post(url, {"title": "Invalid checkpoints", "checkpoint_titles": ["   "]}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        self.assertFalse(HomeTask.objects.filter(title="Invalid checkpoints").exists())
+
+    def test_starting_status_follows_person_assignment(self):
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, manager=WorkspaceMembership.objects.get(workspace=self.workspace, user=self.user))
+        url = "/api/v1/home/tasks/"
+        created = self.client.post(url, {"title": "Unstaffed", "status": "ASSIGNED"}, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["status"], "TODO")
+        self.assertEqual(next(s["name"] for s in created.data["available_statuses"] if s["code"] == "TODO"), "To do")
+        task_url = f"{url}{created.data['id']}/"
+        assigned = self.client.patch(task_url, {"assignee_ids": [str(self.other.id)]}, format="json")
+        self.assertEqual(assigned.status_code, 200, assigned.data)
+        self.assertEqual(assigned.data["status"], "ASSIGNED")
+        removed = self.client.patch(task_url, {"assignee_ids": []}, format="json")
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.assertEqual(removed.data["status"], "TODO")
+        refused = self.client.patch(task_url, {"status": "IN_PROGRESS"}, format="json")
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("Assign a person", str(refused.data["status"]))
+        self.assertEqual(self.client.patch(task_url, {"title": "Still editable", "status": "TODO"}, format="json").status_code, 200)
+        started = self.client.patch(task_url, {"assignee_ids": [str(self.other.id)], "status": "IN_PROGRESS"}, format="json")
+        self.assertEqual(started.status_code, 200, started.data)
+        removed_after_start = self.client.patch(task_url, {"assignee_ids": []}, format="json")
+        self.assertEqual(removed_after_start.status_code, 200, removed_after_start.data)
+        self.assertEqual(removed_after_start.data["status"], "IN_PROGRESS")
+        refused = self.client.patch(task_url, {"status": "DONE"}, format="json")
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("Assign a person", str(refused.data["status"]))
+        self.assertEqual(HomeTask.objects.get(pk=created.data["id"]).status, "IN_PROGRESS")
+        assigned_at_creation = self.client.post(url, {"title": "Staffed", "assignee_ids": [str(self.other.id)]}, format="json")
+        self.assertEqual(assigned_at_creation.status_code, 201, assigned_at_creation.data)
+        self.assertEqual(assigned_at_creation.data["status"], "ASSIGNED")
+
     def test_overview_is_authenticated_and_returns_counts(self):
         HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Open task")
         HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Overdue task", due_at=timezone.now() - timedelta(days=1))

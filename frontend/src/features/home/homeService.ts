@@ -1,6 +1,7 @@
 import { http } from '../../core/api/http'
 
 export type TaskStatusOption = { code: string; name: string; category: 'NOT_STARTED'|'ACTIVE'|'DONE'|'CLOSED'; color: string; position: number }
+export type TaskCreatePayload = Partial<Task> & { checkpoint_titles?: string[] }
 export type Task = { visible_collaboration_team_ids?: string[]; id: string; owner_id?: string; workspace_id?:string; workspace_name?:string; workspace_time_zone?:string; assignee_details?:{id:string;name:string}[]; team_id?:string|null; team_name?:string|null; accountable_person_id?:string|null; accountable_person_name?:string|null; accountability_source?:'NONE'|'MANAGER'|'MANUAL'; accountability_mode_changed?:boolean; created_at?: string; updated_at?: string; title: string; description: string; status: string; available_statuses?: TaskStatusOption[]; completed_at?: string|null; priority: 'URGENT'|'HIGH'|'NORMAL'|'LOW'; task_type?: 'TASK'|'MILESTONE'|'FORM_RESPONSE'|'MEETING_NOTE'; time_estimate_minutes?: number|null; tags?: string[]; checklist?: {text:string;done:boolean}[]; dependency_ids?: string[]; dependency_edges?:TaskDependencyEdge[]; dependency_buffer_minutes?: number; is_blocked?: boolean; is_waiting_buffer?:boolean; readiness_state?:'WAITING_DEPENDENCY'|'WAITING_BUFFER'|'CONFLICT'|'READY'; ready_at?: string|null; forecast_start_at?:string|null; forecast_end_at?: string|null; work_list?: string|null; work_group?: string|null; list_ids?: string[]; due_at: string|null; planned_start_date?: string|null; planned_start_at?: string|null; planned_duration_minutes?: number|null; progress_percent?: number; parent: string|null; assignee_ids: string[]; assignee_allocations?: {user_id:string;allocation_percent:number}[]; agent_assignee_ids?:string[]; agent_assignee_allocations?:{agent_id:string;allocation_percent:number}[]; assigned_agents?:{id:string;name:string;kind:string;state:string;allocation_percent:number}[]; reviewer_ids?: string[]; review_policy?: 'NONE'|'ANY'|'ALL'|'QUORUM'; review_quorum?: number; subtasks: Task[] }
 export type TaskDependencyEdge = { id:string; predecessor_id:string; predecessor_title?:string; relation_type:'FS'; release_condition:'COMPLETE'|'APPROVED'|'DEPLOYED'; buffer_override_minutes:number|null; position:number }
 export type TaskDeploymentAttempt = { id:string; outcome:'SUCCEEDED'|'FAILED'; environment:string; version:string; note:string; actor_id:string; attempted_at:string }
@@ -21,6 +22,8 @@ export type Comment = { id: string; task: string; author: string; assignee: stri
 export type TaskCheckpoint = { id:string; sequence:number; target_percent:number; title:string; target_at:string|null; state:"UPCOMING"|"IN_PROGRESS"|"SUBMITTED"|"ACCEPTED"|"CHANGES_REQUESTED"; created_at:string }
 export type TaskWorkItem = { id:string; sequence:number; title:string; weight_percent:number; target_at:string|null; is_completed:boolean; completed_at:string|null; completed_by_id:string|null; created_at:string; updated_at:string }
 export type TaskWorkPlan = { results:TaskWorkItem[]; planned_percent:number; progress_percent:number }
+export type TaskWorkItemComment = { id: string; body: string; author_name: string; created_at: string }
+export type TaskWorkItemComments = { results: TaskWorkItemComment[]; can_comment: boolean }
 export type TaskWorkItemResult = { work_item:TaskWorkItem; planned_percent:number; progress_percent:number }
 export type TaskTimeEntry = { id:string; user_id:string; duration_minutes:number; note:string; is_billable?:boolean; tags?:string[]; started_at:string; created_at:string }
 export type TaskTimer = { id:string; task_id:string; user_id:string; started_at:string; note:string; is_billable?:boolean; tags?:string[] }
@@ -54,7 +57,7 @@ export const homeApi = {
   deleteStatus: async (id:string) => http.delete(`/home/task-statuses/${id}/`),
   tasksForWorkspace: async (workspaceId:string) => rows<Task>((await http.get('/home/tasks/', {headers:{'X-Workspace-ID':workspaceId}})).data),
   statusesForWorkspace: async (workspaceId:string) => rows<TaskStatus>((await http.get('/home/task-statuses/', {headers:{'X-Workspace-ID':workspaceId}})).data),
-  saveTask: async (task: Partial<Task>, workspaceId?:string) => (await http.post('/home/tasks/', task, workspaceId?{headers:{'X-Workspace-ID':workspaceId}}:{})).data as Task,
+  saveTask: async (task: TaskCreatePayload, workspaceId?:string) => (await http.post('/home/tasks/', task, workspaceId?{headers:{'X-Workspace-ID':workspaceId}}:{})).data as Task,
   updateTask: async (task: Task, workspaceId?:string) => { const {assigned_agents,accountability_mode_changed,...payload}=task; if(!accountability_mode_changed){delete payload.accountable_person_id;delete payload.accountability_source} return (await http.patch(`/home/tasks/${task.id}/`, {...payload,agent_assignee_ids:task.agent_assignee_ids??assigned_agents?.map(agent=>agent.id)??[]},workspaceId?{headers:{'X-Workspace-ID':workspaceId}}:{})).data as Task },
   taskActivity: async (id:string, workspaceId:string) => (await http.get(`/home/tasks/${id}/activity/`, {headers:{'X-Workspace-ID':workspaceId}})).data as { id:string; label:string; details:string; actor_name:string; created_at:string }[],
   updateTaskStatus: async (id:string,status:string,workspaceId?:string) => (await http.patch(`/home/tasks/${id}/`,{status},workspaceId?{headers:{'X-Workspace-ID':workspaceId}}:{})).data as Task,
@@ -73,10 +76,12 @@ export const homeApi = {
   checkpoints: async (id:string) => rows<TaskCheckpoint>((await http.get(`/home/tasks/${id}/checkpoints/`)).data),
   addCheckpoint: async (id:string, checkpoint:Partial<TaskCheckpoint>) => (await http.post(`/home/tasks/${id}/checkpoints/`,checkpoint)).data as TaskCheckpoint,
   updateCheckpoint: async (id:string, checkpointId:string, change:Partial<Pick<TaskCheckpoint,"target_at">>) => (await http.patch(`/home/tasks/${id}/checkpoints/`,{checkpoint_id:checkpointId,...change})).data as TaskCheckpoint,
-  workItems: async (id:string) => (await http.get(`/home/tasks/${id}/work-items/`)).data as TaskWorkPlan,
+  workItems: async (id:string, workspaceId?:string) => (await http.get(`/home/tasks/${id}/work-items/`, workspaceId ? { headers: { 'X-Workspace-ID': workspaceId } } : undefined)).data as TaskWorkPlan,
   generateWorkPlan: async (id:string, input:{slice_percent:number;start_date?:string;end_date?:string}) => (await http.post(`/home/tasks/${id}/work-plan/generate/`,input)).data as TaskWorkPlan,
   addWorkItem: async (id:string, item:Pick<TaskWorkItem,'sequence'|'title'|'weight_percent'|'target_at'>) => (await http.post(`/home/tasks/${id}/work-items/`,item)).data as TaskWorkItemResult,
-  updateWorkItem: async (id:string, workItemId:string, change:Partial<Pick<TaskWorkItem,'title'|'weight_percent'|'target_at'|'is_completed'>>) => (await http.patch(`/home/tasks/${id}/work-items/`,{work_item_id:workItemId,...change})).data as TaskWorkItemResult,
+  workItemComments: async (taskId:string, itemId:string, workspaceId:string) => (await http.get(`/home/tasks/${taskId}/work-items/${itemId}/comments/`, { headers: { 'X-Workspace-ID': workspaceId } })).data as TaskWorkItemComments,
+  addWorkItemComment: async (taskId:string, itemId:string, body:string, workspaceId:string) => (await http.post(`/home/tasks/${taskId}/work-items/${itemId}/comments/`, { body }, { headers: { 'X-Workspace-ID': workspaceId } })).data as TaskWorkItemComment,
+  updateWorkItem: async (id:string, workItemId:string, change:Partial<Pick<TaskWorkItem,'title'|'weight_percent'|'target_at'|'is_completed'>>, workspaceId?:string) => (await http.patch(`/home/tasks/${id}/work-items/`,{work_item_id:workItemId,...change},workspaceId ? { headers: { 'X-Workspace-ID': workspaceId } } : undefined)).data as TaskWorkItemResult,
   timeEntries: async (id:string) => rows<TaskTimeEntry>((await http.get(`/home/tasks/${id}/time-entries/`)).data),
   addTimeEntry: async (id:string, entry:{duration_minutes:number;note:string;is_billable:boolean;tags:string[];started_at?:string}) => (await http.post(`/home/tasks/${id}/time-entries/`,entry)).data as TaskTimeEntry,
   taskTimer: async (id:string) => (await http.get(`/home/tasks/${id}/timer/`)).data as TaskTimer|null,
@@ -93,7 +98,7 @@ export const homeApi = {
   reviews: async (id:string) => rows<TaskReviewCycle>((await http.get(`/home/tasks/${id}/reviews/`)).data),
   requestReview: async (id:string) => (await http.post(`/home/tasks/${id}/reviews/`,{})).data as TaskReviewCycle,
   reviewDecision: async (id:string,cycleId:string, decision:'APPROVE'|'CHANGES_REQUESTED', note='') => (await http.post(`/home/tasks/${id}/review-cycles/${cycleId}/decision/`,{decision,note})).data as TaskReviewCycle,
-  addSubtask: async (id:string,title:string) => (await http.post(`/home/tasks/${id}/subtasks/`,{title,status:'TODO',priority:'NORMAL'})).data as Task,
+  addSubtask: async (id:string,task:string|TaskCreatePayload,workspaceId?:string) => (await http.post(`/home/tasks/${id}/subtasks/`,typeof task==='string'?{title:task,status:'TODO',priority:'NORMAL'}:task,workspaceId?{headers:{'X-Workspace-ID':workspaceId}}:{})).data as Task,
   inbox: async (state: string) => rows<InboxItem>((await http.get('/home/inbox/', { params: state ? {state} : {} })).data),
   moveInbox: async (id: string,state: InboxItem['state']) => http.post(`/home/inbox/${id}/state/`,{state}),
   setInboxRead: async (id:string,is_read:boolean) => http.post(`/home/inbox/${id}/read/`,{is_read}),

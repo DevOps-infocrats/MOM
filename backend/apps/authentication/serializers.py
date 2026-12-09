@@ -1,3 +1,5 @@
+import re
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -9,10 +11,11 @@ User = get_user_model()
 
 class UserProfileSerializer(serializers.ModelSerializer):
     permissions = serializers.SerializerMethodField()
+    verified_login_phone = serializers.CharField(source='verified_login_phone.number', read_only=True, default='', allow_null=True)
 
     class Meta:
         model = User
-        fields = ("id", "email", "full_name", "first_name", "last_name", "phone_number", "role", "avatar_url", "permissions", "created_at")
+        fields = ("id", "email", "full_name", "first_name", "last_name", "phone_number", "verified_login_phone", "role", "avatar_url", "permissions", "created_at")
         read_only_fields = fields
 
     def get_permissions(self, user):
@@ -22,8 +25,22 @@ class UserProfileSerializer(serializers.ModelSerializer):
         return base
 
 
-class UserDisplayNameSerializer(serializers.Serializer):
-    full_name = serializers.CharField(max_length=180, allow_blank=False)
+class UserProfileUpdateSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=180, allow_blank=False, required=False)
+    phone_number = serializers.CharField(max_length=32, allow_blank=True, required=False)
+
+    def validate_phone_number(self, value):
+        number = re.sub(r"[ ()-]", "", value)
+        if number and not re.fullmatch(r"(?:[0-9]{10}|\+[1-9][0-9]{7,14})", number):
+            raise serializers.ValidationError("Enter a 10-digit number or include a country code, such as +91.")
+        if value and not number:
+            raise serializers.ValidationError("Enter a valid phone number.")
+        return number
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Enter a display name or phone number to update.")
+        return attrs
 
 
 class LoginSerializer(TokenObtainPairSerializer):

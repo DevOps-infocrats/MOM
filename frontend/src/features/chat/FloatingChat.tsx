@@ -1,3 +1,4 @@
+import { readTaskTags } from './taskTags'
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowUpRight, Hash, Maximize2, MessageSquare, Minimize2, Minus, MoveUpLeft, Plus, Search, Users } from 'lucide-react'
@@ -121,7 +122,7 @@ export default function FloatingChat({ workspaceId, currentUserId }: { workspace
         <ul className="floating-inbox-list" aria-label={newChat ? 'Workspace members' : 'Conversations'}>
           {!newChat && visibleRooms.map(item => <li key={item.id}><button type="button" className="floating-inbox-row" onClick={() => openRoom(item.id)}>
             <span className="floating-inbox-avatar" aria-hidden="true">{item.kind === 'CHANNEL' ? <Hash size={18}/> : item.kind === 'GROUP' || item.kind === 'TEAM' ? <Users size={17}/> : initials(item.name)}</span>
-            <span className="floating-inbox-summary"><b>{item.name}</b><small>{item.last_message?.deleted_at ? 'Message deleted' : item.last_message?.body || (item.last_message?.attachments.length ? 'Attachment' : 'No messages yet')}</small></span>
+            <span className="floating-inbox-summary"><b>{item.name}</b><small>{item.last_message?.deleted_at ? 'Message deleted' : readTaskTags(item.last_message?.body || '').text || (item.last_message?.attachments.length ? 'Attachment' : 'No messages yet')}</small></span>
             <span className="floating-inbox-meta">{item.last_message && <time dateTime={item.last_message.created_at}>{inboxTime(item.last_message.created_at)}</time>}
               {item.unread_count > 0 && <span className="floating-inbox-unread" aria-label={item.unread_count + ' unread messages'}>{item.unread_count > 99 ? '99+' : item.unread_count}</span>}</span>
           </button></li>)}

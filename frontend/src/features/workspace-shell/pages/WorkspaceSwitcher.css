@@ -1,0 +1,110 @@
+.workspace-switcher {
+  position: relative;
+  min-width: 0;
+  width: fit-content;
+  max-width: 100%;
+  color: #303650;
+}
+.workspace-switcher .workspace-switcher-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 38px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.workspace-switcher .workspace-switcher-trigger:hover,
+.workspace-switcher .workspace-switcher-trigger[aria-expanded="true"] { background: #f6f3ff; border-color: #e8e0fb; }
+.workspace-switcher .workspace-switcher-trigger:disabled { cursor: default; opacity: .65; }
+.workspace-switcher-mark {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 7px;
+  background: #ede7ff;
+  color: #593bb1;
+  font-size: 12px;
+  font-weight: 750;
+}
+.workspace-switcher-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-switcher-chevron { flex: none; color: #626881; transition: transform .15s ease; }
+.workspace-switcher-trigger[aria-expanded="true"] .workspace-switcher-chevron { transform: rotate(180deg); }
+.workspace-switcher-panel {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  top: calc(100% + 8px);
+  box-sizing: border-box;
+  width: min(314px, calc(100vw - 90px));
+  padding: 7px;
+  border: 1px solid #dfe4ef;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 12px 34px #17244826;
+}
+.workspace-switcher-panel h2 {
+  margin: 0;
+  padding: 8px 9px 5px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 750;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: #59657c;
+}
+.workspace-switcher-panel ul {
+  margin: 0;
+  padding: 3px;
+  list-style: none;
+  max-height: min(310px, 47vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.workspace-switcher-panel :is(.workspace-switcher-option,.workspace-switcher-add) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+.workspace-switcher-panel .workspace-switcher-option[aria-current="true"] { background: #f3efff; color: #4d359c; }
+.workspace-switcher-panel :is(.workspace-switcher-option,.workspace-switcher-add):hover { background: #eee9fc; }
+.workspace-switcher-check { margin-inline-start: auto; flex: none; }
+.workspace-switcher-footer { margin: 5px 2px 0; padding: 4px 2px 0; border-top: 1px solid #e4e8f1; }
+.workspace-switcher-panel .workspace-switcher-add { color: #5638b3; }
+.workspace-switcher-empty { margin: 7px 9px 11px; color: #59657c; font-size: 13px; }
+.workboard-app.dark .workspace-switcher { color: #eef0fb; }
+.workboard-app.dark .workspace-switcher-trigger:hover,
+.workboard-app.dark .workspace-switcher-trigger[aria-expanded="true"] { background: #343049; border-color: #4a4263; }
+.workboard-app.dark .workspace-switcher-panel { background: #252938; border-color: #454c64; }
+.workboard-app.dark .workspace-switcher-panel :is(h2,.workspace-switcher-empty,.workspace-switcher-chevron) { color: #c2c9df; }
+.workboard-app.dark .workspace-switcher-mark { background: #47376a; color: #ebdfff; }
+.workboard-app.dark .workspace-switcher-panel :is(.workspace-switcher-option,.workspace-switcher-add):hover,
+.workboard-app.dark .workspace-switcher-panel .workspace-switcher-option[aria-current="true"] { background: #3a3355; color: #f4eeff; }
+.workboard-app.dark .workspace-switcher-footer { border-color: #454c64; }
+.workboard-app.dark .workspace-switcher-panel .workspace-switcher-add { color: #d9caff; }
+@media (max-width: 640px) {
+  .workspace-switcher .workspace-switcher-trigger { gap: 5px; padding-inline: 4px; }
+  .workspace-switcher-trigger > .workspace-switcher-mark { width: 21px; height: 21px; }
+}

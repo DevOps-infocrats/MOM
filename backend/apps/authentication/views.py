@@ -22,7 +22,7 @@ from .serializers import (
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     RegisterSerializer,
-    UserDisplayNameSerializer,
+    UserProfileUpdateSerializer,
     UserProfileSerializer,
 )
 from .services.member_setup import generate_temporary_password, send_member_setup_email
@@ -58,11 +58,12 @@ class MeView(generics.RetrieveAPIView):
         return self.request.user
 
     def patch(self, request):
-        name = UserDisplayNameSerializer(data=request.data)
-        name.is_valid(raise_exception=True)
+        changes = UserProfileUpdateSerializer(data=request.data)
+        changes.is_valid(raise_exception=True)
         user = self.get_object()
-        user.full_name = name.validated_data["full_name"]
-        user.save(update_fields=("full_name", "updated_at"))
+        for field, value in changes.validated_data.items():
+            setattr(user, field, value)
+        user.save(update_fields=(*changes.validated_data, "updated_at"))
         return Response(self.get_serializer(user).data)
 
 

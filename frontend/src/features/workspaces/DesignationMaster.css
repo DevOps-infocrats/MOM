@@ -1,0 +1,20 @@
+.designation-master{display:grid;gap:1rem;max-width:56rem;padding:1.1rem;border:1px solid #d8e0eb;border-radius:12px;background:var(--surface,#fff);color:var(--text,#18273d)}
+.designation-master h2,.designation-master p{margin:0}
+.designation-master header p,.designation-help,.designation-field small,.designation-list small{font-size:.83rem;color:#53647d}
+.designation-master header p{margin-top:.35rem}
+.designation-form,.designation-row-actions{display:flex;flex-wrap:wrap;align-items:end;gap:.55rem}
+.designation-form label,.designation-field{display:grid;gap:.35rem;min-width:0;flex:1 1 13rem;font-size:.86rem}
+.designation-master input,.designation-field select,.designation-master button,.member-designation-editor button{font:inherit;padding:.5rem .65rem;border:1px solid #d2dbe9;border-radius:8px;background:var(--surface,#fff);color:inherit}
+.designation-master button,.member-designation-editor button{cursor:pointer;font-weight:600}
+.designation-master .designation-primary{background:#3f56b8;color:#fff;border-color:#3f56b8}
+.designation-master button:disabled,.member-designation-editor button:disabled{opacity:.62;cursor:not-allowed}
+.designation-list{list-style:none;display:grid;gap:.5rem;margin:0;padding:0}
+.designation-list li{min-width:0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.65rem;border:1px solid #d8e0eb;border-radius:9px;padding:.65rem .8rem}
+.designation-list li strong,.designation-list li small{display:block;overflow-wrap:anywhere}
+.designation-list form{width:100%}
+.designation-empty,.designation-error{padding:.55rem .75rem;border-radius:7px;background:#f0f4fa}
+.designation-error{color:#822b29;background:#ffefef}
+.member-designation-editor{display:flex;align-items:end;flex-wrap:wrap;gap:.4rem}
+.workboard-app.dark .designation-master{background:#222c3d;color:#eef2fa;border-color:#424f65}
+.workboard-app.dark .designation-master header p,.workboard-app.dark .designation-help,.workboard-app.dark .designation-field small,.workboard-app.dark .designation-list small{color:#bcc9dc}
+.workboard-app.dark .designation-master button:not(.designation-primary),.workboard-app.dark .designation-field select,.workboard-app.dark .designation-master input,.workboard-app.dark .designation-list li{background:#273349;border-color:#47576f}

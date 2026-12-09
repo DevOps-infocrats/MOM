@@ -13,7 +13,7 @@ vi.mock('../home/homeService', () => ({
 }))
 vi.mock('./workspaceService', () => ({
   workspaceApi: {
-    members: vi.fn(), agents: vi.fn(), roles: vi.fn(), updateRole: vi.fn(), updateMember: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
+    designations: vi.fn(), emailInvitation: vi.fn(), addMemberManually: vi.fn(), members: vi.fn(), agents: vi.fn(), roles: vi.fn(), updateRole: vi.fn(), updateMember: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
     teamBookmarks: vi.fn(), teamActivity: vi.fn(), invitations: vi.fn(),
     presence: vi.fn(), memberTaskPriorities: vi.fn(), memberActivity: vi.fn(), timeOff: vi.fn(),
   },
@@ -45,7 +45,34 @@ function renderTeams({ actingWorkspace = workspace, ...props }: { onCreateTask?:
 }
 
 describe('Teams page scope', () => {
+  it('offers Create team and Add member even in an empty workspace', async () => {
+    vi.mocked(workspaceApi.teams).mockResolvedValue([])
+    renderTeams()
+    expect(screen.getByRole('button',{name:'Create team'})).toBeVisible()
+    await userEvent.setup().click(screen.getByRole('button',{name:'Add member'}))
+    expect(await screen.findByRole('dialog',{name:'Add member manually'})).toBeVisible()
+    expect(screen.queryByRole('button',{name:/Add in team/})).not.toBeInTheDocument()
+    expect(await screen.findByLabelText(/full name/i)).toBeVisible()
+    const wizard=within(screen.getByRole('dialog',{name:'Add member manually'}))
+    await userEvent.setup().click(wizard.getByRole('button',{name:'Role & designation'}))
+    expect(wizard.getByRole('combobox',{name:'Designation'})).toBeVisible()
+    const user=userEvent.setup()
+    await user.click(wizard.getByRole('button',{name:'Reporting'}))
+    await user.click(wizard.getByRole('button',{name:'Add member'}))
+    expect(wizard.getByRole('alert')).toHaveTextContent('Enter a name, email and mobile number.')
+    expect(wizard.getByLabelText('Full name')).toBeVisible()
+    expect(workspaceApi.addMemberManually).not.toHaveBeenCalled()
+  })
+
+  it('keeps management actions hidden for a workspace member without access', () => {
+    renderTeams({actingWorkspace:{ ...workspace, role:'MEMBER' }})
+    expect(screen.queryByRole('button',{name:'Create team'})).not.toBeInTheDocument()
+    expect(screen.queryByRole('button',{name:'Add member'})).not.toBeInTheDocument()
+  })
+
   beforeEach(() => {
+    if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+    if (!HTMLDialogElement.prototype.close) HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
     vi.mocked(workspaceApi.members).mockResolvedValue([member])
     vi.clearAllMocks()
     vi.mocked(workspaceApi.roles).mockResolvedValue([])
@@ -86,12 +113,14 @@ describe('Teams page scope', () => {
     expect(workspaceApi.invitations).toHaveBeenCalledWith(workspace.id, team.id)
   })
 
-  it('uses workspace-wide task counts in All People after visiting a team', async () => {
+  it('uses workspace-wide task counts in All Members after visiting a team', async () => {
     const user = userEvent.setup()
     renderTeams()
+    const nav = within(await screen.findByRole('complementary'))
+    expect(nav.getAllByRole('button')[1]).toHaveAccessibleName(/^All Members/)
     const teamCard = await waitFor(() => screen.getAllByRole('button', { name: /Design Team/ }).find(button => button.classList.contains('teams-team-card'))!)
     await user.click(teamCard)
-    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(screen.getByRole('button', { name: /All Members/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /2 tasks/ })).toBeInTheDocument())
     expect(screen.getByRole('button', { name: /2 open/ })).toBeInTheDocument()
   }, 15000)
@@ -120,6 +149,99 @@ describe('Teams page scope', () => {
     await user.click(screen.getByRole('button', { name: 'Add subteam to Design Team' }))
     expect(screen.getByRole('dialog', { name: 'Create a team' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Parent team' })).toHaveValue(team.id)
+  }, 15000)
+
+  it('stages required onboarding details with an existing privilege role and previews the reporting chain', async () => {
+    const lead={...member,id:'lead-member',user_id:'lead-user',email:'lead@example.test',full_name:'Direct Lead',manager_id:member.user_id}
+    const custom={id:'role-qa',workspace:workspace.id,name:'Engineer',description:'Assigned tasks',parent:null,parent_name:null,permissions:{comment_tasks:true},created_at:'',updated_at:''}
+    vi.mocked(workspaceApi.members).mockResolvedValue([member,lead])
+    vi.mocked(workspaceApi.roles).mockResolvedValue([custom])
+    vi.mocked(workspaceApi.designations).mockResolvedValue([{id:'designation-qa',name:'Engineer',is_active:true,created_at:'',updated_at:''}])
+    vi.mocked(workspaceApi.emailInvitation).mockResolvedValue({id:'invite',email:'new@example.test',role:'MEMBER',created_at:'',expires_at:'',revoked_at:null,accepted_at:null,delivery_state:'PREVIEW'})
+    const user=userEvent.setup()
+    renderTeams()
+    await user.click(await screen.findByRole('button',{name:'Open Design Team'}))
+    await user.click(await screen.findByRole('button',{name:'Manage team members'}))
+    await user.selectOptions(screen.getByRole('combobox',{name:'Team to add member to'}),team.id)
+    await user.click(screen.getByRole('button',{name:'Invite by email'}))
+    const invite=within(screen.getByRole('dialog',{name:'Invite by email'}))
+    expect(invite.getByRole('button',{name:'Send invitation'})).toBeDisabled()
+    await user.type(invite.getByLabelText('Full name'),'Aditi New Hire')
+    await user.type(invite.getByLabelText('Email address'),'new@example.test')
+    await user.type(invite.getByLabelText('Mobile number'),'+91 98765 00004')
+    await within(invite.getByRole('combobox',{name:'Designation'})).findByRole('option',{name:'Engineer'})
+    await user.selectOptions(invite.getByRole('combobox',{name:'Designation'}),'designation-qa')
+    await user.selectOptions(invite.getByRole('combobox',{name:/Role and privileges/}),'role-qa')
+    await user.selectOptions(invite.getByRole('combobox',{name:/Direct reporting manager/}),'lead-user')
+    expect(invite.getByText(/Reporting chain: Direct Lead.*Team Member/)).toBeInTheDocument()
+    await user.click(invite.getByRole('button',{name:'Send invitation'}))
+    await waitFor(()=>expect(workspaceApi.emailInvitation).toHaveBeenCalledWith(workspace.id,'new@example.test','MEMBER',team.id,
+      {full_name:'Aditi New Hire',mobile:'+91 98765 00004',designation:'Engineer',designation_id:'designation-qa',custom_role_id:'role-qa',manager_user_id:'lead-user'}))
+  }, 15000)
+
+  it('manually links the selected team, catalog designation, privilege role and direct manager', async () => {
+    const director = {...member, job_title:'Director', employee_id:'DIRECTOR-1'}
+    const lead = {...member,id:'lead-member',user_id:'lead-user',email:'lead@example.test',full_name:'Direct Lead',manager_id:director.user_id,employee_id:'MANAGER-2',job_title:'Lead'}
+    vi.mocked(workspaceApi.members).mockResolvedValue([director,lead])
+    vi.mocked(workspaceApi.roles).mockResolvedValue([{id:'role-qa',workspace:workspace.id,name:'QA access',description:'',parent:null,parent_name:null,permissions:{comment_tasks:true},created_at:'',updated_at:''}])
+    vi.mocked(workspaceApi.designations).mockResolvedValue([{id:'designation-qa',name:'Engineer',is_active:true,created_at:'',updated_at:''}])
+    vi.mocked(workspaceApi.addMemberManually).mockResolvedValue({member,team_member:null,account_created:true,password_setup_email_sent:false})
+    const user=userEvent.setup()
+    renderTeams()
+    await user.click(screen.getByRole('button',{name:'Add member'}))
+    const wizard=within(await screen.findByRole('dialog',{name:'Add member manually'}))
+    await user.type(wizard.getByLabelText('Full name'),'New Engineer')
+    await user.type(wizard.getByLabelText('Email address'),'new@example.test')
+    await user.type(wizard.getByLabelText('Mobile number'),'+91 98765 00004')
+    expect(wizard.getByRole('combobox',{name:/^Team/})).toHaveValue('')
+    await user.selectOptions(wizard.getByRole('combobox',{name:/^Team/}),team.id)
+    await user.click(wizard.getByRole('button',{name:'Next'}))
+    const designation=wizard.getByRole('combobox',{name:'Designation'})
+    await within(designation).findByRole('option',{name:'Engineer'})
+    await user.selectOptions(designation,'designation-qa')
+    await user.selectOptions(wizard.getByRole('combobox',{name:/Privilege role/}),'role-qa')
+    await user.click(wizard.getByRole('button',{name:'Next'}))
+    const managerSearch = wizard.getByRole('searchbox',{name:'Find a reporting manager'})
+    await user.type(managerSearch,'no-such-manager')
+    expect(wizard.getByText('No active members match this search.')).toBeVisible()
+    await user.clear(managerSearch)
+    await user.type(managerSearch,'MANAGER-2')
+    const matches = within(wizard.getByRole('list',{name:'Matching reporting managers'}))
+    await user.click(matches.getByRole('button',{name:/MANAGER-2/i}))
+    expect(wizard.getByRole('combobox',{name:'Reporting manager'})).toHaveValue('lead-user')
+    expect(wizard.getByLabelText('Manager designation')).toHaveValue('Lead')
+    expect(wizard.getByText('R1')).toBeVisible()
+    expect(wizard.getByText('R2')).toBeVisible()
+    expect(workspaceApi.addMemberManually).not.toHaveBeenCalled()
+    await user.click(wizard.getByRole('button',{name:'Add member'}))
+    await waitFor(()=>expect(workspaceApi.addMemberManually).toHaveBeenCalledWith(workspace.id,expect.objectContaining({
+      full_name:'New Engineer',email:'new@example.test',team_id:team.id,job_title:'Engineer',
+      designation_id:'designation-qa',manager_user_id:'lead-user',custom_role_id:'role-qa',
+    })))
+  }, 20000)
+
+  it('locks Add member to the open team and submits its team ID', async () => {
+    vi.mocked(workspaceApi.designations).mockResolvedValue([{id:'designation-qa',name:'Engineer',is_active:true,created_at:'',updated_at:''}])
+    vi.mocked(workspaceApi.addMemberManually).mockResolvedValue({member,team_member:null,account_created:false,password_setup_email_sent:false})
+    const user = userEvent.setup()
+    renderTeams()
+    await user.click(await screen.findByRole('button', { name: 'Open Design Team' }))
+    await user.click(screen.getByRole('button', { name: 'Add member' }))
+    const wizard = within(await screen.findByRole('dialog', { name: 'Add member manually' }))
+    expect(wizard.getByRole('textbox', { name: 'Team' })).toHaveValue(team.name)
+    expect(wizard.getByRole('textbox', { name: 'Team' })).toHaveAttribute('readonly')
+    expect(wizard.queryByRole('combobox', { name: /^Team/ })).not.toBeInTheDocument()
+    await user.type(wizard.getByLabelText('Full name'), 'New Engineer')
+    await user.type(wizard.getByLabelText('Email address'), 'new@example.test')
+    await user.type(wizard.getByLabelText('Mobile number'), '+91 98765 00004')
+    await user.click(wizard.getByRole('button', { name: 'Next' }))
+    const designation = wizard.getByRole('combobox', { name: 'Designation' })
+    await within(designation).findByRole('option', { name: 'Engineer' })
+    await user.selectOptions(designation, 'designation-qa')
+    await user.click(wizard.getByRole('button', { name: 'Next' }))
+    await user.click(wizard.getByRole('button', { name: 'Add member' }))
+    await waitFor(() => expect(workspaceApi.addMemberManually).toHaveBeenCalledWith(workspace.id,
+      expect.objectContaining({ email: 'new@example.test', team_id: team.id })))
   }, 15000)
 
   it('finds a child even when its parent was collapsed and keeps context only in hierarchy view', async () => {
@@ -154,7 +276,7 @@ describe('Teams page scope', () => {
   it('closes the member inspector with Escape or its backdrop', async () => {
     const user = userEvent.setup()
     renderTeams()
-    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(screen.getByRole('button', { name: /All Members/ }))
     await user.click(await screen.findByRole('button', { name: /Team Member/ }))
     expect(await screen.findByRole('heading', { name: 'Team Member' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
@@ -174,7 +296,7 @@ describe('Teams page scope', () => {
     renderTeams()
     const card = await waitFor(() => screen.getAllByRole('button', { name: /Design Team/ }).find(button => button.classList.contains('teams-team-card'))!)
     await user.click(card)
-    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(screen.getByRole('button', { name: /All Members/ }))
     await user.click(await screen.findByRole('button', { name: /Team Member/ }))
     await user.selectOptions(screen.getByRole('combobox', { name: 'Workspace reporting manager' }), manager.user_id)
     expect(workspaceApi.updateMember).not.toHaveBeenCalled()
@@ -187,7 +309,7 @@ describe('Teams page scope', () => {
     vi.mocked(workspaceApi.members).mockResolvedValue([{ ...member, permission_overrides: { manage_teams: true } }])
     const user = userEvent.setup()
     renderTeams({ actingWorkspace: { ...workspace, role: 'MEMBER' } })
-    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(screen.getByRole('button', { name: /All Members/ }))
     await user.click(await screen.findByRole('button', { name: /Team Member/ }))
     expect(screen.getByRole('combobox', { name: 'Workspace reporting manager' })).toBeDisabled()
   })
@@ -227,7 +349,7 @@ describe('Teams page scope', () => {
     vi.mocked(workspaceApi.agents).mockResolvedValue([agent])
     const user = userEvent.setup()
     renderTeams()
-    await user.click(screen.getByRole('button', { name: /All People/ }))
+    await user.click(screen.getByRole('button', { name: /All Members/ }))
     expect(await screen.findByRole('button', { name: /Scout/ })).toBeInTheDocument()
     const accountFilter = screen.getByRole('combobox', { name: 'Filter by account type' })
     await user.selectOptions(accountFilter, 'HUMAN')

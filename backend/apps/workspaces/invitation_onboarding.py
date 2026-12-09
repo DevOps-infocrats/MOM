@@ -19,7 +19,8 @@ from rest_framework.throttling import SimpleRateThrottle
 
 from apps.portal_settings.services import email_configuration, send_portal_email
 from .audit import record_audit
-from .models import TeamMembership, Workspace, WorkspaceInvitation, WorkspaceMembership
+from .designation_catalog import designation_label
+from .models import TeamMembership, Workspace, WorkspaceInvitation, WorkspaceMembership, WorkspaceRole
 from .serializers import WorkspaceInvitationSerializer
 
 
@@ -37,10 +38,47 @@ class InvitationSendThrottle(SimpleRateThrottle):
         return f"workboard:invite-send:{request.user.pk}"
 
 
+class StagedProfileSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=180)
+    mobile = serializers.RegexField(r"^\+?[0-9 ()-]{7,25}$", max_length=25)
+    designation = serializers.CharField(max_length=120, required=False)
+    designation_id = serializers.UUIDField(required=False, allow_null=True)
+    manager_user_id = serializers.UUIDField(required=False, allow_null=True)
+    custom_role_id = serializers.UUIDField(required=False, allow_null=True)
+
+    def validate_mobile(self, value):
+        if not 7 <= sum(ch.isdigit() for ch in value) <= 15:
+            raise serializers.ValidationError("Enter a mobile number with 7 to 15 digits.")
+        return value
+
+
+def configured_profile(workspace, actor, profile, email, role):
+    manager, access_role = None, None
+    if profile.get("manager_user_id"):
+        manager = workspace.memberships.filter(
+            user_id=profile["manager_user_id"], state=WorkspaceMembership.State.ACTIVE, user__is_active=True,
+        ).select_related("user").first()
+        if not manager or manager.user.email.casefold() == email.casefold():
+            raise ValidationError({"manager_user_id": "Choose a different active manager in this workspace."})
+    if profile.get("custom_role_id"):
+        if not actor or not actor.user.is_active or not actor.has_permission("manage_roles"):
+            raise PermissionDenied("Only someone who can manage workspace roles can grant these privileges.")
+        access_role = workspace.roles.filter(pk=profile["custom_role_id"]).first()
+        if not access_role or role != WorkspaceMembership.Role.MEMBER:
+            raise ValidationError({"custom_role_id": "Choose an available role for a workspace Member."})
+        if access_role.preset == WorkspaceRole.Preset.DEVELOPER:
+            if not settings.ENABLE_DEVELOPER_WORKSPACE_ROLE:
+                raise ValidationError({"custom_role_id": "The Developer role is not available yet."})
+            employee = get_user_model().objects.filter(email__iexact=email).first()
+            if employee and (employee.is_staff or employee.is_superuser or employee.role == employee.Role.ADMIN):
+                raise ValidationError({"custom_role_id": "The Developer preset cannot be assigned to a portal admin."})
+    return manager, access_role
+
+
 class InvitationProfileSerializer(serializers.Serializer):
-    first_name = serializers.CharField(max_length=90)
-    last_name = serializers.CharField(max_length=89)
-    phone_number = serializers.RegexField(r"^\+?[0-9 ()-]{7,25}$", max_length=25)
+    first_name = serializers.CharField(max_length=90, required=False)
+    last_name = serializers.CharField(max_length=89, required=False)
+    phone_number = serializers.RegexField(r"^\+?[0-9 ()-]{7,25}$", max_length=25, required=False)
     password = serializers.CharField(write_only=True, min_length=10, max_length=128, trim_whitespace=False)
     password_confirm = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
 
@@ -69,11 +107,30 @@ def check_open_invitation(invitation):
 def accept_membership(request, invitation, user):
     if not user.is_active or user.password_setup_required:
         raise PermissionDenied("Complete your account setup before joining the workspace.")
-    membership, _ = WorkspaceMembership.objects.get_or_create(
+    profile = invitation.profile
+    manager, access_role = None, None
+    if profile:
+        actor = invitation.workspace.memberships.filter(
+            user_id=invitation.invited_by_id, state=WorkspaceMembership.State.ACTIVE,
+        ).select_related("user").first()
+        if (not actor or not actor.user.is_active or not actor.has_permission("manage_members")
+                or (invitation.team_id and not actor.has_permission("manage_teams"))
+                or (invitation.role == WorkspaceMembership.Role.ADMIN and actor.role != WorkspaceMembership.Role.OWNER)):
+            raise PermissionDenied("This invitation can no longer grant access. Ask for a new invitation.")
+        manager, access_role = configured_profile(invitation.workspace, actor, profile, invitation.email, invitation.role)
+    membership, created = WorkspaceMembership.objects.get_or_create(
         workspace=invitation.workspace,
         user=user,
-        defaults={"role": invitation.role, "phone_number": user.phone_number},
+        defaults={"role": invitation.role, "phone_number": profile.get("mobile", user.phone_number),
+                  "job_title": profile.get("designation", ""), "custom_role": access_role},
     )
+    if profile and not created:
+        raise ValidationError({"detail": "This person already joined the workspace. Update their details from the member profile."})
+    if manager:
+        # Use the same mixed person/agent cycle guard, locking, and reporting history as the editor.
+        from .views import _set_workspace_reporting_manager
+        _set_workspace_reporting_manager(invitation.workspace, "human", str(user.pk), "human", str(manager.user_id), changed_by=invitation.invited_by)
+        membership.refresh_from_db()
     if membership.state != WorkspaceMembership.State.ACTIVE:
         raise PermissionDenied("Ask your workspace admin to restore your access.")
     if invitation.team_id:
@@ -142,6 +199,20 @@ class InvitationOnboardingMixin:
         if role == "ADMIN" and actor.role != "OWNER":
             raise PermissionDenied("Only the workspace owner can invite an admin.")
         team_id = serializers.UUIDField(allow_null=True).run_validation(request.data.get("team_id"))
+        profile = {}
+        if "profile" in request.data:
+            form = StagedProfileSerializer(data=request.data["profile"])
+            form.is_valid(raise_exception=True)
+            profile = dict(form.validated_data)
+            for key in ("manager_user_id", "custom_role_id"):
+                if profile.get(key):
+                    profile[key] = str(profile[key])
+        if profile:
+            designation_id = profile.pop("designation_id", None)
+            if designation_id:
+                profile["designation"] = designation_label(workspace, designation_id)
+            if not profile.get("designation"):
+                raise ValidationError({"designation": "Choose a designation."})
         with transaction.atomic():
             Workspace.objects.select_for_update().get(pk=workspace.pk)
             team = workspace.teams.filter(pk=team_id).first() if team_id else None
@@ -157,9 +228,10 @@ class InvitationOnboardingMixin:
             prior = workspace.invitations.filter(email__iexact=email, accepted_at__isnull=True, revoked_at__isnull=True)
             if prior.filter(expires_at__gt=now).exists():
                 raise ValidationError({"email": "An invitation is already pending for this email. Use Resend or Revoke in People."})
+            configured_profile(workspace, actor, profile, email, role)
             raw = secrets.token_urlsafe(32)
             invitation = WorkspaceInvitation.objects.create(
-                workspace=workspace, email=email, role=role, team=team, team_name=team.name if team else "",
+                workspace=workspace, email=email, role=role, team=team, team_name=team.name if team else "", profile=profile,
                 onboarding=True, invited_by=request.user, token_hash=token_hash(raw),
                 expires_at=now + timedelta(days=7), delivery_state="PENDING", last_delivery_attempt_at=now,
             )
@@ -204,7 +276,7 @@ class InvitationOnboardingMixin:
             existing = User.objects.filter(email__iexact=invitation.email).exists()
             if request.data.get("preview") is True:
                 response = Response({"email": invitation.email, "workspace": invitation.workspace.name,
-                                     "team": invitation.team_name, "sign_in_required": existing})
+                                     "team": invitation.team_name, "sign_in_required": existing, "profile_staged": bool(invitation.profile)})
                 response["Cache-Control"] = "no-store"
                 return response
             if existing:
@@ -212,8 +284,18 @@ class InvitationOnboardingMixin:
             form = InvitationProfileSerializer(data=request.data)
             form.is_valid(raise_exception=True)
             details = form.validated_data
-            full_name = f"{details['first_name']} {details['last_name']}"
-            candidate = User(email=invitation.email, full_name=full_name, first_name=details["first_name"], last_name=details["last_name"])
+            if invitation.profile:
+                full_name = invitation.profile["full_name"]
+                first_name, _, last_name = full_name.partition(" ")
+                first_name, last_name = first_name[:150], last_name[:150]
+                phone_number = invitation.profile["mobile"]
+            else:
+                absent = [key for key in ("first_name", "last_name", "phone_number") if not details.get(key)]
+                if absent:
+                    raise ValidationError({key: "This field is required." for key in absent})
+                first_name, last_name, phone_number = details["first_name"], details["last_name"], details["phone_number"]
+                full_name = f"{first_name} {last_name}"
+            candidate = User(email=invitation.email, full_name=full_name, first_name=first_name, last_name=last_name)
             try:
                 validate_password(details["password"], user=candidate)
             except DjangoValidationError as exc:
@@ -221,7 +303,7 @@ class InvitationOnboardingMixin:
             try:
                 with transaction.atomic():
                     user = User.objects.create_user(email=invitation.email, password=details["password"], full_name=full_name,
-                                                    first_name=details["first_name"], last_name=details["last_name"], phone_number=details["phone_number"])
+                                                    first_name=first_name, last_name=last_name, phone_number=phone_number)
             except IntegrityError as exc:
                 raise ValidationError({"detail": "This account now exists. Reopen the invite and sign in."}) from exc
             membership = accept_membership(request, invitation, user)

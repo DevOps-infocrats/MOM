@@ -167,3 +167,38 @@
   .overview-task-data-table .overview-task-open { overflow-wrap:anywhere; white-space:normal; }
   .overview-task-view-toolbar select,.overview-task-view-actions select,.overview-task-view-actions .overview-task-create { min-height:42px; }
 }
+
+/* Keep the chevron and child count on one baseline, including on narrow tables. */
+.overview-task-data-table :is(.overview-task-expand,.overview-task-expand-spacer) {
+  box-sizing:border-box;
+  inline-size:44px;
+  min-inline-size:44px;
+  flex:0 0 44px;
+}
+.overview-task-data-table .overview-task-expand {
+  gap:3px;
+  block-size:28px;
+  justify-content:flex-start;
+  padding-inline:3px;
+  color:var(--ov-muted,#536079);
+}
+.overview-task-expand > svg { flex:none; }
+.overview-task-expand[aria-expanded="false"] > svg { transform:rotate(-90deg); }
+.overview-subtask-count {
+  display:inline-grid;
+  place-items:center;
+  min-inline-size:16px;
+  block-size:16px;
+  padding-inline:3px;
+  box-sizing:border-box;
+  border-radius:5px;
+  background:#e9edf4;
+  color:#495670;
+  font-size:10px;
+  font-weight:650;
+  line-height:1;
+  font-variant-numeric:tabular-nums;
+}
+.workboard-app.dark .overview-task-expand { color:#bac6dc; }
+.workboard-app.dark .overview-task-expand:hover { background:#363258; color:#e0d8ff; }
+.workboard-app.dark .overview-subtask-count { background:#343f53; color:#dae2f2; }

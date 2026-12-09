@@ -44,6 +44,59 @@ class WorkspaceApiTests(APITestCase):
         self.assertEqual(audit.status_code, 200)
         self.assertEqual(audit.data[0]["action"], "workspace.created")
 
+    def test_member_details_edit_is_workspace_scoped_and_cannot_change_login(self):
+        from apps.authentication.models import VerifiedLoginPhone
+
+        login_phone = VerifiedLoginPhone.objects.create(user=self.member, number="+919999999999")
+        member = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.member, employee_id="OLD-1", department="Engineering", job_title="Developer")
+        other = self.workspace.memberships.get(user=self.owner)
+        other.employee_id = "USED-1"
+        other.save(update_fields=["employee_id"])
+        url = f"/api/v1/workspaces/{self.workspace.id}/members/{member.id}/"
+        self.client.force_authenticate(self.member)
+        self.assertEqual(self.client.patch(url, {"department": "Forbidden"}, format="json").status_code, 403)
+        self.client.force_authenticate(self.owner)
+        for payload in ({"employee_id": "used-1"}, {"phone_number": "bad"}):
+            self.assertEqual(self.client.patch(url, payload, format="json").status_code, 400)
+        response = self.client.patch(url, {
+            "employee_id": "  new-1  ", "phone_number": "+91 98765 43210",
+            "email": "wrong@example.test", "full_name": "Not allowed",
+        }, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        member.refresh_from_db()
+        self.member.refresh_from_db()
+        login_phone.refresh_from_db()
+        self.assertEqual(member.employee_id, "NEW-1")
+        self.assertEqual(member.phone_number, "+91 98765 43210")
+        self.assertEqual(member.department, "Engineering")
+        self.assertEqual(member.job_title, "Developer")
+        self.assertEqual(self.member.email, "member@example.test")
+        self.assertEqual(self.member.full_name, "Member")
+        self.assertEqual(login_phone.number, "+919999999999")
+
+    def test_manual_add_assigns_only_the_requested_team(self):
+        from unittest.mock import patch
+
+        self.client.force_authenticate(self.owner)
+        team = Team.objects.create(workspace=self.workspace, name="Design")
+        other_team = Team.objects.create(workspace=self.workspace, name="Research")
+        url = f"/api/v1/workspaces/{self.workspace.id}/members/manual/"
+        with patch("apps.workspaces.views.send_member_setup_email", return_value=True) as send:
+            scoped = self.client.post(url, {
+                "full_name": "Scoped Member", "email": "scoped@example.test", "team_id": str(team.id),
+            }, format="json")
+            unscoped = self.client.post(url, {
+                "full_name": "Global Member", "email": "global@example.test",
+            }, format="json")
+        self.assertEqual(scoped.status_code, 201, scoped.data)
+        self.assertEqual(unscoped.status_code, 201, unscoped.data)
+        self.assertTrue(scoped.data["password_setup_email_sent"])
+        self.assertEqual(send.call_count, 2)
+        member = WorkspaceMembership.objects.get(workspace=self.workspace, user__email="scoped@example.test")
+        self.assertTrue(TeamMembership.objects.filter(team=team, membership=member).exists())
+        self.assertFalse(TeamMembership.objects.filter(team=other_team, membership=member).exists())
+        self.assertFalse(TeamMembership.objects.filter(team__workspace=self.workspace, membership__user__email="global@example.test").exists())
+
     def test_non_admin_member_cannot_change_workspace_settings(self):
         WorkspaceMembership.objects.create(workspace=self.workspace, user=self.member, role=WorkspaceMembership.Role.MEMBER)
         self.client.force_authenticate(self.member)

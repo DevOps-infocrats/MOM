@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, Building2, CalendarDays, Check, LockKeyhole, Mail, Save, Settings2, UserRound } from 'lucide-react'
+import SmsCodeForm from '../../auth/components/SmsCodeForm'
+import { getApiError } from '../../../core/api/http'
 import { useAuth } from '../../auth/context/AuthContext'
 import type { UserProfile } from '../../auth/types/auth'
 import type { Workspace } from '../../workspaces/workspaceService'
@@ -11,14 +13,16 @@ const roleLabel = { OWNER: 'Workspace owner', ADMIN: 'Workspace admin', MEMBER: 
 const operationalRoleLabel = { MANAGEMENT: 'Management', BUSINESS_ANALYST: 'Business Analyst', DEVELOPER: 'Developer' }
 
 export default function WorkspaceProfilePage({workspace,initials}:{workspace:Workspace|null;initials:string}){
-  const {user,saveDisplayName}=useAuth()
-  return user ? <ProfileContent key={user.id} user={user} save={saveDisplayName} workspace={workspace} initials={initials}/> : <p role="status">Loading your profile.</p>
+  const {user,saveDisplayName,saveProfilePhone,setVerifiedLoginPhone}=useAuth()
+  return user ? <ProfileContent key={user.id} user={user} save={saveDisplayName} savePhone={saveProfilePhone} onVerifiedPhone={setVerifiedLoginPhone} workspace={workspace} initials={initials}/> : <p role="status">Loading your profile.</p>
 }
 
-function ProfileContent({user,save,workspace,initials}:{user:UserProfile;save:(name:string)=>Promise<void>;workspace:Workspace|null;initials:string}){
+function ProfileContent({user,save,savePhone,onVerifiedPhone,workspace,initials}:{user:UserProfile;save:(name:string)=>Promise<void>;savePhone:(phone:string)=>Promise<void>;onVerifiedPhone?:(phone:string)=>void;workspace:Workspace|null;initials:string}){
   const inputId=useId(),[name,setName]=useState(user.full_name),[busy,setBusy]=useState(false)
   const [feedback,setFeedback]=useState<{type:'success'|'error';message:string}|null>(null)
   useEffect(()=>setName(user.full_name),[user.full_name])
+  const [verifiedPhone,setVerifiedPhone]=useState(user.verified_login_phone ?? '')
+  const [editPhone,setEditPhone]=useState(false)
   const changed=name.trim()!==user.full_name
   const joined=new Date(user.created_at)
   const joinedLabel=Number.isFinite(joined.getTime())?new Intl.DateTimeFormat(undefined,{month:'long',day:'numeric',year:'numeric'}).format(joined):null
@@ -47,18 +51,24 @@ function ProfileContent({user,save,workspace,initials}:{user:UserProfile;save:(n
         }}>
           <label htmlFor={inputId}>Display name</label>
           <input id={inputId} autoComplete="name" maxLength={180} required value={name} disabled={busy} onChange={event=>{setName(event.target.value);setFeedback(null)}}/>
-          {user.phone_number&&<dl className="workspace-profile-meta"><div><dt>Phone number on file</dt><dd>{user.phone_number}</dd></div></dl>}
           <footer>
             <div>{changed&&<button type="button" disabled={busy} onClick={()=>{setName(user.full_name);setFeedback(null)}}>Discard changes</button>}<button type="submit" className="home-primary" disabled={busy||!changed||!name.trim()}><Save size={15} aria-hidden="true"/>{busy?'Saving…':'Save profile'}</button></div>
             {feedback&&<p className={'workspace-profile-feedback '+feedback.type} role={feedback.type==='error'?'alert':'status'}>{feedback.type==='success'&&<Check size={16} aria-hidden="true"/>}{feedback.message}</p>}
           </footer>
         </form>
+        <ProfilePhone number={user.phone_number ?? ''} save={savePhone} />
       </section>
       <aside className="workspace-profile-aside" aria-label="Account and workspace details">
         <section className="workspace-profile-card">
           <header><LockKeyhole size={19} aria-hidden="true"/><div><h2>Sign-in details</h2><p>Your account identity</p></div></header>
           <dl className="workspace-profile-meta"><div><dt>Sign-in email</dt><dd>{user.email}</dd></div>{user.permissions.includes('admin:access')&&<div><dt>Portal access</dt><dd>Portal administrator</dd></div>}</dl>
           <p className="workspace-profile-note">To change your sign-in email, contact your portal administrator.</p>
+          <>
+            <h3>SMS sign-in</h3>
+            <p role="status">{verifiedPhone ? 'Verified sign-in number: ' + verifiedPhone : 'Verify a mobile number to use SMS sign-in.'}</p>
+            {editPhone ? <SmsCodeForm enroll onEnrolled={phone => { setVerifiedPhone(phone); onVerifiedPhone?.(phone); setEditPhone(false) }} /> :
+              <button className="home-primary" type="button" onClick={() => setEditPhone(true)}>{verifiedPhone ? 'Change sign-in mobile' : 'Verify mobile number'}</button>}
+          </>
         </section>
         <section className="workspace-profile-card">
           <header><Building2 size={19} aria-hidden="true"/><div><h2>Current workspace</h2><p>Your access in this workspace</p></div></header>
@@ -67,5 +77,33 @@ function ProfileContent({user,save,workspace,initials}:{user:UserProfile;save:(n
         </section>
       </aside>
     </div>
+  </div>
+}
+
+function ProfilePhone({number,save}:{number:string;save:(phone:string)=>Promise<void>}){
+  const id=useId()
+  const [editing,setEditing]=useState(false),[draft,setDraft]=useState(number),[busy,setBusy]=useState(false)
+  const [error,setError]=useState(''),[saved,setSaved]=useState(false)
+  return <div className="workspace-profile-phone">
+    {!editing ? <>
+      <div className="workspace-profile-phone-row">
+        <dl className="workspace-profile-meta"><div><dt>Phone number on file</dt><dd>{number || 'No number added'}</dd></div></dl>
+        <button className="workspace-profile-card-link" type="button" onClick={()=>{setDraft(number);setSaved(false);setError('');setEditing(true)}}>{number ? 'Edit phone number' : 'Add phone number'}</button>
+      </div>
+      {saved&&<p className="workspace-profile-feedback success" role="status"><Check size={16} aria-hidden="true"/>Phone number saved.</p>}
+    </> : <form aria-label="Edit profile phone number" onSubmit={async event=>{
+      event.preventDefault()
+      if(busy || draft.trim()===number)return
+      setBusy(true);setError('')
+      try{await save(draft.trim());setEditing(false);setSaved(true)}
+      catch(reason){setError(getApiError(reason,'Could not save your phone number. Try again.'))}
+      finally{setBusy(false)}
+    }}>
+      <label htmlFor={id}>Phone number on file</label>
+      <input id={id} type="tel" autoComplete="tel" maxLength={32} value={draft} disabled={busy} autoFocus aria-invalid={!!error} aria-describedby={id+'-note'} onChange={event=>{setDraft(event.target.value);setError('')}} />
+      <p className="workspace-profile-note" id={id+'-note'}>This is your profile number. To change the number you use to sign in, verify it under SMS sign-in.</p>
+      {error&&<p className="workspace-profile-feedback error" role="alert">{error}</p>}
+      <footer><div><button type="button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="home-primary" disabled={busy || draft.trim()===number}>{busy?'Saving…':'Save number'}</button></div></footer>
+    </form>}
   </div>
 }

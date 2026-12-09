@@ -55,3 +55,23 @@
 
 .workboard-app.dark .settings-page .settings-inline-state { background:var(--sett-control); color:var(--sett-muted); }
 .workboard-app.dark .settings-page .settings-inline-error { background:#3b293a; color:#ffc1d5; }
+
+/* Keep the full-width permissions editor aligned with the Workboard sidebar. */
+.settings-page.settings-page-roles {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  box-sizing: border-box;
+  padding: 14px clamp(12px, 1.2vw, 24px) 34px;
+}
+.settings-page-roles .settings-page-heading { margin-bottom: 14px; }
+.settings-page-roles .settings-layout {
+  grid-template-columns: clamp(180px, 15vw, 222px) minmax(0, 1fr);
+  gap: 12px;
+}
+.settings-page-roles .settings-panel { min-width: 0; }
+.workboard-app .home-content:has(.settings-page-roles) { padding-top: 8px; }
+@media (max-width: 760px) {
+  .settings-page-roles .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-page-roles .settings-nav { position: static; max-height: none; }
+}

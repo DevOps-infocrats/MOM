@@ -1,3 +1,4 @@
+import { readTaskTags } from './taskTags'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AtSign, Hash, MessageSquare, Plus, Search, Send, Users, X } from 'lucide-react'
@@ -122,7 +123,7 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
     const Icon = icon
     if (isFiltering && !list.length) return null
     return <section className="chat-room-group"><header><span>{title}</span>{(kind !== 'TEAM' && (kind !== 'CHANNEL' || canCreateChannel)) && <button aria-label={kind === 'CHANNEL' ? 'Create channel' : 'Start direct message'} title={kind === 'CHANNEL' ? 'Create channel' : 'Start direct message'} onClick={() => createOpen(kind === 'CHANNEL' ? 'CHANNEL' : 'DIRECT')}><Plus size={14}/></button>}</header>
-      {list.map(room => <button key={room.id} className={`chat-room-link ${selectedRoomId === room.id ? 'selected' : ''}`} onClick={() => selectRoom(room.id)}><span className="chat-room-row-icon" aria-hidden="true"><Icon size={15}/></span><span className="chat-room-preview"><strong>{room.name}</strong><small>{room.last_message?.deleted_at ? 'Message deleted' : room.last_message?.body || (room.last_message?.attachments.length ? 'Attachment' : 'No messages yet')}</small></span>{room.unread_count > 0 && <b aria-label={room.unread_count + ' unread messages'}>{room.unread_count > 99 ? '99+' : room.unread_count}</b>}</button>)}
+      {list.map(room => <button key={room.id} className={`chat-room-link ${selectedRoomId === room.id ? 'selected' : ''}`} onClick={() => selectRoom(room.id)}><span className="chat-room-row-icon" aria-hidden="true"><Icon size={15}/></span><span className="chat-room-preview"><strong>{room.name}</strong><small>{room.last_message?.deleted_at ? 'Message deleted' : readTaskTags(room.last_message?.body || '').text || (room.last_message?.attachments.length ? 'Attachment' : 'No messages yet')}</small></span>{room.unread_count > 0 && <b aria-label={room.unread_count + ' unread messages'}>{room.unread_count > 99 ? '99+' : room.unread_count}</b>}</button>)}
       {!list.length && <small className="chat-room-empty">{kind === 'TEAM' ? 'No team rooms yet' : kind === 'CHANNEL' ? 'No channels yet' : 'No conversations yet'}</small>}
     </section>
   }
@@ -136,7 +137,7 @@ export default function ChatWorkspacePage({ workspaceId, currentUserId }: Props)
         <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>Unread</button>
         <button type="button" aria-pressed={searchMode === 'messages'} onClick={switchSearch}>Search messages</button>
       </div>
-      {searchMode === 'messages' && searchText.trim().length >= 2 && <div className="chat-search-results">{search.isLoading && <small>Searching…</small>}{search.data?.map((result, index) => <button key={`${result.kind}-${result.message.id}-${index}`} onClick={() => openSearchResult(result)}><Search size={14}/><span><b>{result.message.author_name}</b><small>{result.kind === 'task' ? `Task · ${result.task_title}` : result.room?.name}</small><p>{result.message.body}</p></span></button>)}{!search.isLoading && !search.data?.length && <small>No matching messages</small>}</div>}
+      {searchMode === 'messages' && searchText.trim().length >= 2 && <div className="chat-search-results">{search.isLoading && <small>Searching…</small>}{search.data?.map((result, index) => <button key={`${result.kind}-${result.message.id}-${index}`} onClick={() => openSearchResult(result)}><Search size={14}/><span><b>{result.message.author_name}</b><small>{result.kind === 'task' ? `Task · ${result.task_title}` : result.room?.name}</small><p>{readTaskTags(result.message.body).text}</p></span></button>)}{!search.isLoading && !search.data?.length && <small>No matching messages</small>}</div>}
       <div className="chat-room-list" aria-label="Conversations">
         {rooms.isLoading && <div className="chat-sidebar-state">Loading conversations…</div>}
         {rooms.isError && <div className="chat-sidebar-state" role="alert">Conversations could not be loaded. <button onClick={() => void rooms.refetch()}>Retry</button></div>}

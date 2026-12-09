@@ -8,7 +8,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from .models import AuditEvent, Team, WorkspaceInvitation
+from .models import AuditEvent, Team, WorkspaceInvitation, WorkspaceMembership, WorkspaceReportingManagerHistory, WorkspaceRole
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend", FRONTEND_URL="https://portal.example.test")
@@ -33,6 +33,74 @@ class InvitationOnboardingTests(APITestCase):
 
     def token(self):
         return mail.outbox[-1].body.partition("#invite=")[2].splitlines()[0]
+
+    def staged(self, *, manager=None, role=None, email="new-staged@example.test", mobile="+91 98765 00004"):
+        return self.client.post(f"{self.endpoint}/member-invitations/", {
+            "email": email, "role": "MEMBER", "team_id": str(self.team.id),
+            "profile": {"full_name": "Aditi New Hire", "mobile": mobile, "designation": "Engineer",
+                        "manager_user_id": str(manager.id) if manager else None,
+                        "custom_role_id": str(role.id) if role else None},
+        }, format="json")
+
+    def password_only(self, token):
+        return self.join(token, password=self.profile["password"], password_confirm=self.profile["password_confirm"])
+
+    def test_staged_profile_applies_once_and_keeps_parent_chain(self):
+        User = get_user_model()
+        lead = User.objects.create_user("lead@example.test", full_name="Lead")
+        owner_membership = self.workspace.memberships.get(user=self.owner)
+        lead_membership = WorkspaceMembership.objects.create(workspace=self.workspace, user=lead, manager=owner_membership)
+        project_role = WorkspaceRole.objects.create(workspace=self.workspace, name="Engineer", permissions={"comment_tasks": True})
+        response = self.staged(manager=lead, role=project_role)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertNotIn("profile", response.data)
+        self.assertEqual(self.team.members.count(), 0)
+        self.assertFalse(User.objects.filter(email="new-staged@example.test").exists())
+        token = self.token()
+        self.assertNotIn("98765", mail.outbox[-1].body)
+        self.assertTrue(self.join(token, preview=True).data["profile_staged"])
+        result = self.password_only(token)
+        self.assertEqual(result.status_code, 201, result.data)
+        user = User.objects.get(email="new-staged@example.test")
+        self.assertEqual(user.full_name, "Aditi New Hire")
+        self.assertEqual(user.phone_number, "+91 98765 00004")
+        new = self.team.members.get(user=user)
+        self.assertEqual((new.job_title, new.phone_number, new.custom_role_id), ("Engineer", "+91 98765 00004", project_role.id))
+        self.assertEqual((new.manager_id, new.manager.manager_id), (lead_membership.id, owner_membership.id))
+        self.assertTrue(WorkspaceReportingManagerHistory.objects.filter(workspace=self.workspace, employee_membership=new, manager_membership=lead_membership).exists())
+        self.assertEqual(self.password_only(token).status_code, 404)
+
+    def test_staged_manager_is_rechecked_transactionally_on_join(self):
+        User = get_user_model()
+        outside = User.objects.create_user("outside@example.test", full_name="Outsider")
+        self.assertEqual(self.staged(manager=outside).status_code, 400)
+        self.assertFalse(hasattr(mail, "outbox") and mail.outbox)
+        self.assertEqual(self.staged(mobile="(-------)").status_code, 400)
+        lead = WorkspaceMembership.objects.create(workspace=self.workspace, user=outside)
+        queued = self.staged(manager=outside)
+        self.assertEqual(queued.status_code, 201, queued.data)
+        lead.state = WorkspaceMembership.State.SUSPENDED
+        lead.save(update_fields=["state"])
+        accepted = self.password_only(self.token())
+        self.assertEqual(accepted.status_code, 400, accepted.data)
+        self.assertFalse(User.objects.filter(email="new-staged@example.test").exists())
+        self.assertFalse(self.team.members.exists())
+        self.assertIsNone(WorkspaceInvitation.objects.get(pk=queued.data["id"]).accepted_at)
+
+    def test_existing_account_keeps_password_and_identity_with_workspace_profile(self):
+        User = get_user_model()
+        user = User.objects.create_user("staged-existing@example.test", "Existing-Pass-3492!", full_name="Actual Name", phone_number="+15550123456")
+        created = self.staged(email=user.email, manager=self.owner)
+        self.assertEqual(created.status_code, 201, created.data)
+        token = self.token()
+        self.client.force_authenticate(user)
+        accepted = self.client.post("/api/v1/workspaces/accept-invitation/", {"token": token}, format="json")
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        user.refresh_from_db()
+        self.assertEqual((user.full_name, user.phone_number), ("Actual Name", "+15550123456"))
+        self.assertTrue(user.check_password("Existing-Pass-3492!"))
+        member = self.team.members.get(user=user)
+        self.assertEqual((member.job_title, member.phone_number, member.manager.user_id), ("Engineer", "+91 98765 00004", self.owner.id))
 
     def test_email_link_creates_account_and_adds_team_only_on_acceptance(self):
         response = self.send(team=self.team)

@@ -184,3 +184,28 @@
   background: #272c3b; border-color: #495269; color: #eff1f8;
 }
 .workboard-app.dark:has(.workspace-task-page) .workspace-switch select { color: #eff1f8; color-scheme: dark; }
+
+.task-create-assignees > summary > span { min-width:0; overflow-wrap:anywhere; }
+.task-create-field .task-create-helper { overflow-wrap:anywhere; }
+
+.task-create-identity {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,2fr);
+  align-items:start;
+  gap:14px 16px;
+  min-width:0;
+}
+.task-create-identity .task-create-field > span { line-height:18px; }
+@media (max-width:540px) {
+  .task-create-identity { grid-template-columns:minmax(0,1fr); gap:11px; }
+}
+
+.task-create-estimate-note { margin-block-start:-7px; line-height:1.4; }
+
+.task-create-checkpoints{display:grid;gap:7px;min-width:0;padding:10px;border:1px solid #95a1c34a;border-radius:9px}
+.task-create-checkpoints-heading,.task-create-checkpoint-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.task-create-checkpoints-heading strong{font-size:13px}
+.task-create-checkpoints-heading small{font-weight:400;opacity:.8}
+.task-create-checkpoints p{font-size:12px;line-height:1.4;margin:0;opacity:.84}
+.task-create-checkpoints button{display:inline-flex;align-items:center;gap:5px;min-height:32px;flex:none;border:1px solid #95a1c34a;border-radius:7px;padding:4px 8px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
+.task-create-checkpoint-row input{flex:1;min-width:0;padding:7px 9px;border:1px solid #95a1c380;border-radius:7px;background:transparent;color:inherit;font:inherit}

@@ -23,17 +23,18 @@ from apps.hierarchy.access import can_access_scope
 from apps.hierarchy.statuses import is_completed
 from .access import can_edit_meeting, require_task_edit, visible_meetings, visible_task_filter
 from .models import HomeComment, HomeInboxItem, HomeMeeting, HomeMeetingAttendee, HomeMeetingAgendaItem, HomeMeetingDecision, HomeMeetingActionItem, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, HomeOverviewPreference, HomeTaskViewPreference
-from .serializers import CommentReadSerializer, CommentSerializer, InboxSerializer, InboxStateSerializer, MeetingSerializer, MeetingAgendaItemSerializer, MeetingDecisionSerializer, MeetingActionItemSerializer, PostSerializer, TaskSerializer, TaskStatusSerializer, TaskCheckpointSerializer, TaskWorkItemSerializer, TaskWorkPlanGenerateSerializer, TaskTimeEntrySerializer, TaskTimerSerializer, TaskTimerStartSerializer, TaskFieldDefinitionSerializer, TaskProgressUpdateSerializer, TaskReviewCycleSerializer, TaskReviewDecisionInputSerializer, TaskDeploymentAttemptInputSerializer, TaskDeploymentAttemptSerializer, TaskScheduleRevisionSerializer, HomeOverviewPreferenceSerializer, HomeTaskViewPreferenceSerializer, require_task_progress_ready
+from .serializers import CommentReadSerializer, CommentSerializer, InboxSerializer, InboxStateSerializer, MeetingSerializer, MeetingAgendaItemSerializer, MeetingDecisionSerializer, MeetingActionItemSerializer, PostSerializer, TaskSerializer, TaskStatusSerializer, TaskCheckpointSerializer, TaskWorkItemSerializer, TaskWorkItemCommentSerializer, TaskWorkPlanGenerateSerializer, TaskTimeEntrySerializer, TaskTimerSerializer, TaskTimerStartSerializer, TaskFieldDefinitionSerializer, TaskProgressUpdateSerializer, TaskReviewCycleSerializer, TaskReviewDecisionInputSerializer, TaskDeploymentAttemptInputSerializer, TaskDeploymentAttemptSerializer, TaskScheduleRevisionSerializer, HomeOverviewPreferenceSerializer, HomeTaskViewPreferenceSerializer, require_task_progress_ready
 from .models import HomeTaskTeamShare
 from .schedule_history import record_downstream_schedule_revisions, record_schedule_revision
 from .statuses import task_status_options
 from .scheduling import add_working_minutes, workday_start_on_or_after
+from .task_brd import TaskBrdMixin
 
 class OwnedViewSet(viewsets.ModelViewSet):
     permission_classes = (IsAuthenticated,)
 
 
-class TaskViewSet(OwnedViewSet):
+class TaskViewSet(TaskBrdMixin, OwnedViewSet):
     serializer_class = TaskSerializer
 
     @staticmethod
@@ -223,6 +224,8 @@ class TaskViewSet(OwnedViewSet):
             "task.created": "Task created", "task.subtask_created": "Subtask created",
             "task.assignments_changed": "Assignment updated", "task.accountability_changed": "Accountability updated",
             "task.status_changed": "Status changed", "task.progress_updated": "Progress recorded",
+            "task.brd_attached": "BRD attached", "task.brd_replaced": "BRD replaced",
+            "task.brd_version_added": "BRD version added",
         }
         events = task.workspace.audit_events.select_related("actor").filter(
             Q(entity_id=str(task.id))
@@ -431,6 +434,29 @@ class TaskViewSet(OwnedViewSet):
             record_audit(request, task.workspace, action_name, "task_work_item", item.id, {"sequence": item.sequence, "weight_percent": item.weight_percent, "is_completed": item.is_completed, "progress_percent": task.progress_percent})
             total_weight = sum(row.weight_percent for row in task.work_items.all())
             return Response({"work_item": TaskWorkItemSerializer(item).data, "planned_percent": total_weight, "progress_percent": task.progress_percent}, status=status.HTTP_201_CREATED if request.method == "POST" else status.HTTP_200_OK)
+
+    @action(detail=True, methods=("get", "post"), url_path=r"work-items/(?P<work_item_id>[^/.]+)/comments")
+    def work_item_comments(self, request, pk=None, work_item_id=None):
+        from apps.chat.access import require_task_comment
+
+        task = self.get_object()
+        item_id = serializers.UUIDField().run_validation(work_item_id)
+        item = get_object_or_404(task.work_items, pk=item_id)
+        if request.method == "POST":
+            require_task_comment(request.user, task)
+            serializer = TaskWorkItemCommentSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            comment = serializer.save(work_item=item, author=request.user)
+            record_audit(request, task.workspace, "task.work_item_comment_added", "task_work_item", item.id, {"comment_id": str(comment.id)})
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+        can_comment = True
+        try:
+            require_task_comment(request.user, task)
+        except PermissionDenied:
+            can_comment = False
+        rows = item.comments.select_related("author")
+        return Response({"results": TaskWorkItemCommentSerializer(rows, many=True).data, "can_comment": can_comment})
 
     @action(detail=True, methods=("post",), url_path="work-plan/generate")
     def generate_work_plan(self, request, pk=None):
@@ -655,9 +681,15 @@ class TaskViewSet(OwnedViewSet):
     def subtasks(self, request, pk=None):
         parent = self.get_object()
         require_task_edit(request, parent)
-        serializer = self.get_serializer(data={**request.data, "parent": str(parent.id)})
+        serializer = self.get_serializer(data={
+            **request.data,
+            "parent": str(parent.id),
+            "work_list": str(parent.work_list_id) if parent.work_list_id else None,
+            "work_group": str(parent.work_group_id) if parent.work_group_id else None,
+        })
         serializer.is_valid(raise_exception=True)
-        child = serializer.save(owner=request.user, workspace=parent.workspace, work_list=parent.work_list, work_group=parent.work_group)
+        self.perform_create(serializer)
+        child = serializer.instance
         record_audit(request, parent.workspace, "task.subtask_created", "task", child.id, {"parent_id": str(parent.id)})
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
@@ -1145,9 +1177,13 @@ class CommentViewSet(OwnedViewSet):
         task_message_event(comment)
 
     def perform_update(self, serializer):
-        from apps.chat.access import require_message_owner, require_task_comment
+        from apps.chat.access import require_message_edit_window, require_message_owner, require_task_comment
+        from apps.chat.models import TaskChatMetadata
         require_task_comment(self.request.user, serializer.instance.task)
         require_message_owner(self.request.user, serializer.instance.author, serializer.instance.task.workspace)
+        if TaskChatMetadata.objects.filter(comment=serializer.instance, deleted_at__isnull=False).exists():
+            raise ValidationError("Deleted messages cannot be edited.")
+        require_message_edit_window(serializer.instance.created_at)
         if serializer.validated_data.get("task") and serializer.validated_data["task"].id != serializer.instance.task_id:
             raise ValidationError("A task conversation message cannot be moved to another task.")
         comment = serializer.save()
@@ -1156,13 +1192,15 @@ class CommentViewSet(OwnedViewSet):
         task_message_event(comment, "message.updated")
 
     def perform_destroy(self, instance):
-        from apps.chat.access import require_message_owner, require_task_access
+        from apps.chat.access import require_message_delete_window, require_message_owner, require_task_access
         from apps.chat.models import TaskChatMetadata
         require_task_access(self.request.user, instance.task)
         require_message_owner(self.request.user, instance.author, instance.task.workspace)
-        record_audit(self.request, instance.task.workspace, "comment.deleted", "comment", instance.id)
-        metadata, _ = TaskChatMetadata.objects.get_or_create(comment=instance)
-        if not metadata.deleted_at:
+        metadata = TaskChatMetadata.objects.filter(comment=instance).first()
+        if not metadata or not metadata.deleted_at:
+            require_message_delete_window(instance.created_at)
+            metadata, _ = TaskChatMetadata.objects.get_or_create(comment=instance)
+            record_audit(self.request, instance.task.workspace, "comment.deleted", "comment", instance.id)
             metadata.deleted_at = timezone.now()
             metadata.save(update_fields=("deleted_at",))
             instance.body = ""

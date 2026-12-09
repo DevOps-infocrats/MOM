@@ -1,15 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { clearTokens } from '../../../core/api/tokenStore'
-import { restoreUser, signIn, signOut, signUp, updateDisplayName } from '../services/authService'
+import { restoreUser, signIn, signInWithOtp, signOut, signUp, updateDisplayName, updateProfilePhone } from '../services/authService'
 import type { UserProfile } from '../types/auth'
 
 type AuthContextValue = {
   user: UserProfile | null
   loading: boolean
   login: (email: string, password: string, remember: boolean) => Promise<void>
+  loginWithOtp: (challengeId: string, code: string) => Promise<void>
   register: (email: string, name: string, password: string, confirmation: string) => Promise<void>
   logout: () => Promise<void>
   saveDisplayName: (name: string) => Promise<void>
+  saveProfilePhone: (phone: string) => Promise<void>
+  setVerifiedLoginPhone?: (phone: string) => void
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -30,6 +33,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(await signIn(email, password, remember))
   }, [])
 
+  const loginWithOtp = useCallback(async (challengeId: string, code: string) => {
+    setUser(await signInWithOtp(challengeId, code))
+  }, [])
+
   const register = useCallback(async (email: string, name: string, password: string, confirmation: string) => {
     setUser(await signUp(email, name, password, confirmation))
   }, [])
@@ -40,10 +47,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const saveDisplayName = useCallback(async (name: string) => {
     const updated = await updateDisplayName(name)
-    setUser(current => current?.id === updated.id ? updated : current)
+    setUser(current => current?.id === updated.id ? { ...current, full_name: updated.full_name } : current)
   }, [])
 
-  const value = useMemo(() => ({ user, loading, login, register, logout, saveDisplayName }), [user, loading, login, register, logout, saveDisplayName])
+  const saveProfilePhone = useCallback(async (phone: string) => {
+    const updated = await updateProfilePhone(phone)
+    setUser(current => current?.id === updated.id ? { ...current, phone_number: updated.phone_number } : current)
+  }, [])
+
+  const setVerifiedLoginPhone = useCallback((phone: string) => {
+    setUser(current => current ? { ...current, verified_login_phone: phone } : current)
+  }, [])
+
+  const value = useMemo(() => ({ user, loading, login, loginWithOtp, register, logout, saveDisplayName, saveProfilePhone, setVerifiedLoginPhone }), [user, loading, login, loginWithOtp, register, logout, saveDisplayName, saveProfilePhone, setVerifiedLoginPhone])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

@@ -56,18 +56,34 @@ class WorkspaceRoleSerializer(serializers.ModelSerializer):
         return value
 
 
+class WorkspaceMemberDetailsSerializer(serializers.Serializer):
+    employee_id = serializers.CharField(max_length=32, required=False, allow_blank=True)
+    phone_number = serializers.RegexField(r"^\+?[0-9 ()-]+$", max_length=25, required=False, allow_blank=True)
+    department = serializers.CharField(max_length=120, required=False, allow_blank=True)
+
+    def validate_employee_id(self, value):
+        return value.upper()
+
+    def validate_phone_number(self, value):
+        if value and not 7 <= sum(char in "0123456789" for char in value) <= 15:
+            raise serializers.ValidationError("Enter a valid mobile number with 7 to 15 digits.")
+        return value
+
+
 class ManualWorkspaceMemberSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=180)
     email = serializers.EmailField()
     temporary_password = serializers.CharField(max_length=128, required=False, allow_blank=True, trim_whitespace=False, write_only=True)
     employee_id = serializers.CharField(max_length=32, required=False, allow_blank=True)
     phone_number = serializers.CharField(max_length=32, required=False, allow_blank=True)
+    designation_id = serializers.UUIDField(required=False, allow_null=True)
     job_title = serializers.CharField(max_length=120, required=False, allow_blank=True)
     department = serializers.CharField(max_length=120, required=False, allow_blank=True)
     location = serializers.CharField(max_length=120, required=False, allow_blank=True)
     employment_type = serializers.ChoiceField(choices=("FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "TEMPORARY"), required=False, allow_blank=True)
     start_date = serializers.DateField(required=False, allow_null=True)
     role = serializers.ChoiceField(choices=("ADMIN", "MEMBER"), default="MEMBER")
+    custom_role_id = serializers.UUIDField(required=False, allow_null=True)
     manager_user_id = serializers.UUIDField(required=False, allow_null=True)
     team_id = serializers.UUIDField(required=False, allow_null=True)
 
