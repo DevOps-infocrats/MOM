@@ -50,3 +50,4 @@ docker-compose*.yml
 /docs/
 /DEPLOYMENT.md
 *.tsbuildinfo
+frontend/docker/nginx.conf
