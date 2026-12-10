@@ -1813,7 +1813,7 @@ describe('Workboard Home interactions', () => {
       { code: 'SHIPPED', name: 'Shipped', category: 'DONE', color: '#22AA66', position: 1 },
     ] }])
     renderHome()
-    await user.click(await screen.findByRole('button', { name: 'Table', exact: true }))
+    await user.click(await screen.findByRole('button', { name: /^Table$/ }))
     const status = await screen.findByRole('button', { name: 'Status for Plan launch' })
     await user.click(status)
     expect(screen.getByRole('button', { name: 'Shipped' })).toBeInTheDocument()
