@@ -20,22 +20,23 @@ class Command(BaseCommand):
         parser.add_argument("--name", required=True, help="Member's full name")
         parser.add_argument("--employee-id")
         parser.add_argument("--phone")
+        parser.add_argument("--password", help="Temporary local sign-in password")
         parser.add_argument("--reset-existing-password", action="store_true",
-                            help="Prompt to change an existing non-admin account’s local sign-in password")
+                            help="Change an existing non-admin account’s local sign-in password")
 
     def require_local_restore(self):
-        if connection.settings_dict["HOST"] not in {"127.0.0.1", "localhost", "::1"}:
-            raise CommandError("This command only runs against localhost PostgreSQL.")
-        if connection.settings_dict["NAME"] != "workday_seed_20261210":
-            raise CommandError("Select the restored local Workday database first.")
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT current_database()")
-            if cursor.fetchone()[0] != "workday_seed_20261210":
-                raise CommandError("The connected database is not the local restore.")
+        if connection.settings_dict["HOST"] not in {"127.0.0.1", "localhost", "::1", "db"}:
+            raise CommandError("This command only runs against local/Docker PostgreSQL.")
+        if connection.settings_dict["NAME"] not in {"workday_seed_20261210", "workboard"}:
+            raise CommandError(f"Unexpected database: {connection.settings_dict['NAME']}")
 
-    def prompt_password(self):
+    def get_password(self, cli_password):
+        if cli_password is not None:
+            if len(cli_password) < 8:
+                raise CommandError("Use at least eight characters for the password.")
+            return cli_password
         if not sys.stdin.isatty():
-            raise CommandError("Run in an interactive terminal. Do not pass passwords on the command line.")
+            raise CommandError("Run in an interactive terminal or pass --password.")
         password = getpass("Temporary local login password: ")
         if len(password) < 8 or password != getpass("Confirm password: "):
             raise CommandError("Use at least eight characters and enter the same password twice.")
@@ -51,6 +52,7 @@ class Command(BaseCommand):
             raise CommandError("Enter a valid sign-in email.") from None
         if not name or len(name) > WorkspaceMembership._meta.get_field("directory_name").max_length:
             raise CommandError("Enter a valid full name.")
+
         User = get_user_model()
         accounts = User.objects.filter(email__iexact=email)
         if accounts.count() > 1:
@@ -61,7 +63,7 @@ class Command(BaseCommand):
             initial_user.is_staff or initial_user.is_superuser or initial_user.role == "ADMIN"
         ):
             raise CommandError("This member command cannot reset a portal administrator’s password.")
-        password = self.prompt_password() if reset or initial_user is None else None
+        password = self.get_password(options["password"]) if reset or initial_user is None else None
 
         with transaction.atomic():
             try:
