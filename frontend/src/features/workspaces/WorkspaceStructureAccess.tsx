@@ -3,9 +3,12 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { GitBranch, Plus, Save, ShieldCheck, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { workspaceApi, type Workspace, type WorkspaceMember, type WorkspacePermissionKey, type WorkspaceRole, type WorkspaceTeam } from './workspaceService'
+import { features, sidebar, surfaceDefault } from './featureAccess'
 import './WorkspaceStructureAccess.css'
 
-const permissionLabels: Record<WorkspacePermissionKey, string> = {
+const permissionLabels = {
+  ...features,
+  ...Object.fromEntries(Object.entries(sidebar).map(([key,label])=>['show_'+key,'Show '+label])),
   manage_teams: 'Create and manage teams', manage_members: 'Add and manage members',
   manage_roles: 'Manage roles and access', manage_tasks: 'Manage workspace tasks',
   manage_projects: 'Manage all Spaces and project settings', manage_project_access: 'Manage project members and access',
@@ -13,7 +16,7 @@ const permissionLabels: Record<WorkspacePermissionKey, string> = {
   view_delivery_insights: 'View Performance Insights', manage_delivery_insights: 'Manage Performance Insights (requires View)',
   manage_workspace: 'Edit workspace settings',
   manage_chat: 'Create and manage workspace channels', comment_tasks: 'Post in task conversations',
-}
+} as Record<WorkspacePermissionKey,string>
 const permissionKeys = Object.keys(permissionLabels) as WorkspacePermissionKey[]
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase()
 type Draft = { name: string; description: string; parent: string | null; permissions: Partial<Record<WorkspacePermissionKey, boolean>> }
@@ -34,7 +37,7 @@ export default function WorkspaceStructureAccess({ workspace, teams, members, ca
     const chain: WorkspaceRole[] = [], seen = new Set<string>()
     let role = roleId ? byId.get(roleId) : undefined
     while (role && !seen.has(role.id)) { seen.add(role.id); chain.push(role); role = role.parent ? byId.get(role.parent) : undefined }
-    let allowed = key === 'comment_tasks'
+    let allowed = surfaceDefault(key,chain[0]?.preset)
     for (const item of chain.reverse()) if (item.permissions[key] !== undefined) allowed = item.permissions[key] === true
     return allowed
   }

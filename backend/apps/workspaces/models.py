@@ -6,8 +6,11 @@ from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
 
+from .feature_policy import FEATURE_KEYS, SIDEBAR_KEYS, surface_default
+
 DELIVERY_INSIGHTS_PERMISSION_KEYS = ("view_delivery_insights", "manage_delivery_insights")
-WORKSPACE_PERMISSION_KEYS = ("manage_teams", "manage_members", "manage_roles", "manage_tasks", "manage_projects", "manage_project_access", "approve_reviews", "view_analytics", "manage_workspace", "manage_chat", "comment_tasks", *DELIVERY_INSIGHTS_PERMISSION_KEYS)
+
+WORKSPACE_PERMISSION_KEYS = ("manage_teams", "manage_members", "manage_roles", "manage_tasks", "manage_projects", "manage_project_access", "approve_reviews", "view_analytics", "manage_workspace", "manage_chat", "comment_tasks", *DELIVERY_INSIGHTS_PERMISSION_KEYS, *FEATURE_KEYS, *SIDEBAR_KEYS)
 
 
 def default_work_days():
@@ -129,6 +132,8 @@ class WorkspaceMembership(models.Model):
     state = models.CharField(max_length=10, choices=State.choices, default=State.ACTIVE)
     manager = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="direct_reports")
     manager_agent = models.ForeignKey(WorkspaceAgent, null=True, blank=True, on_delete=models.SET_NULL, related_name="human_direct_reports")
+    directory_name = models.CharField(max_length=180, blank=True, default="")
+    contact_email = models.EmailField(blank=True, default="")
     employee_id = models.CharField(max_length=32, blank=True)
     phone_number = models.CharField(max_length=32, blank=True)
     job_title = models.CharField(max_length=120, blank=True)
@@ -174,11 +179,11 @@ class WorkspaceMembership(models.Model):
         if self.work_role:
             # A built-in operational role is a complete contract. Preserve any
             # previous custom overrides for when it is unassigned, not now.
-            return self.custom_role.permissions.get(permission) is True
+            return self.custom_role.permissions.get(permission, surface_default(permission, self.work_role)) is True
         value = (self.permission_overrides or {}).get(permission)
         if type(value) is bool:
             return value
-        if self.role == self.Role.ADMIN and permission != "manage_workspace" and permission not in DELIVERY_INSIGHTS_PERMISSION_KEYS:
+        if self.role == self.Role.ADMIN and permission != "manage_workspace" and permission not in (*DELIVERY_INSIGHTS_PERMISSION_KEYS, *FEATURE_KEYS, *SIDEBAR_KEYS):
             return True
         role = self.custom_role
         chain, seen = [], set()
@@ -188,7 +193,7 @@ class WorkspaceMembership(models.Model):
             role = role.parent
         # Task discussion is separate from task editing. Existing member access
         # remains enabled unless a role or per-member override explicitly denies it.
-        allowed = permission == "comment_tasks"
+        allowed = permission == "comment_tasks" or surface_default(permission)
         for item in reversed(chain):
             if permission in item.permissions:
                 allowed = item.permissions[permission] is True
@@ -399,3 +404,18 @@ class AuditEvent(models.Model):
     class Meta:
         ordering = ("-created_at",)
         indexes = [models.Index(fields=("workspace", "-created_at"), name="workspace_audit_recent_idx")]
+
+
+class WorkspaceApiKey(models.Model):
+    membership = models.ForeignKey(WorkspaceMembership, on_delete=models.CASCADE, related_name="integration_keys")
+    label = models.CharField(max_length=100)
+    prefix = models.CharField(max_length=20)
+    digest = models.CharField(max_length=64, unique=True, editable=False)
+    scopes = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")

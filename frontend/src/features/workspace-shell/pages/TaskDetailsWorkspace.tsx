@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, ChevronDown, Circle, Copy, Ellipsis, Link2, ListChecks, Maximize2, MessageCircle, Minimize2, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, Activity, CalendarDays, ChevronDown, Circle, Copy, Ellipsis, Link2, ListChecks, Maximize2, MessageCircle, Minimize2, Paperclip, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { http } from '../../../core/api/http'
 import { homeApi, type Task, type TaskStatus, type TaskStatusOption, type TaskCheckpoint, type TaskWorkItem, type TaskTimeEntry, type TaskProgressUpdate, type TaskReviewCycle, type TaskCustomField, type TaskDependencyEdge, type TaskDeploymentAttempt, type TaskScheduleRevision, type TaskAssignmentSnapshot } from '../../home/homeService'
 import { CheckpointComments } from './CheckpointComments'
 import { TaskStatusPicker } from './TaskStatusPicker'
@@ -13,6 +14,7 @@ import './TaskDetailsWorkspace.css'
 import TaskCollaboratingTeams from './TaskCollaboratingTeams'
 import { TaskTitleAttachments } from './TaskAttachments'
 import TaskBrdSection from './TaskBrdSection'
+import { inboxTaskPath } from '../../home/InboxPage'
 
 type Props = {
   task: Task
@@ -30,10 +32,12 @@ type Props = {
   canManageCollaboration?: boolean
   assignOnOpen?: boolean
   onClose: () => void
+  onBack?: () => void
   onSaved: (task: Task) => void
   onOpenTask: (task: Task) => void
   onCreateSubtask: (parent: Task) => void
   onRefresh: () => void
+  onNeedCandidates?: () => void
 }
 
 const priorities: Task['priority'][] = ['URGENT', 'HIGH', 'NORMAL', 'LOW']
@@ -156,8 +160,9 @@ function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask
   </div>
 }
 
-export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, assignOnOpen = false, onClose, onSaved, onOpenTask, onCreateSubtask, onRefresh }: Props) {
+export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, assignOnOpen = false, onClose, onBack, onSaved, onOpenTask, onCreateSubtask, onRefresh, onNeedCandidates }: Props) {
   const [draft, setDraft] = useState(task)
+  const [draftTags, setDraftTags] = useState((task.tags || []).join(', '))
   const [expanded, setExpanded] = useState(false)
   const panelRef = useRef<HTMLElement | null>(null)
   const Panel = popup ? 'dialog' : 'div'
@@ -188,7 +193,27 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   const [isEditing, setIsEditing] = useState(assignOnOpen)
   const [commentTargetId, setCommentTargetId] = useState<string | null>(null)
   const conversationRef = useRef<HTMLElement>(null)
+  const [discussion, setDiscussion] = useState<'comments'|'activity'>('comments')
+  const [activitySearch, setActivitySearch] = useState('')
+  const [attachRequest, setAttachRequest] = useState(0)
+  const [inlineEditor, setInlineEditor] = useState<'fields'|'dependencies'|'checklist'|'description'|'schedule'|'assignee'|'priority'|'tags'|null>(null)
+  const [inlineError, setInlineError] = useState('')
+  const inlineRegion = useRef<HTMLElement|null>(null)
+  const inlineTrigger = useRef<HTMLElement|null>(null)
+  useEffect(() => {setDiscussion('comments');setActivitySearch('');setAttachRequest(0);setInlineEditor(null);setInlineError('');setChecklistText('');setDependencyCandidateId('')},[task.id])
+  useLayoutEffect(() => {
+    if (!inlineEditor || isEditing) return
+    const region=inlineRegion.current
+    const selector=inlineEditor==='fields'?'.task-add-field':inlineEditor==='dependencies'?'.task-dependency-picker':inlineEditor==='assignee'?'.task-assignment-picker':null
+    const disclosure=selector?region?.querySelector<HTMLDetailsElement>(selector):null
+    if(disclosure)disclosure.open=true
+    const field=region?.querySelector<HTMLElement>(inlineEditor==='dependencies'?'select[aria-label="Choose a task dependency"]':'input:not([type="checkbox"]):not(:disabled), select:not(:disabled), textarea')
+    const target=field ?? region
+    target?.scrollIntoView?.({block:'nearest'})
+    target?.focus({preventScroll:true})
+  },[inlineEditor,isEditing])
   const openTaskComment = (target: Task) => {
+    setDiscussion('comments')
     setCommentTargetId(target.id)
     if (target.id !== task.id) onOpenTask(target)
   }
@@ -198,7 +223,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     composer?.scrollIntoView?.({ block: 'nearest' })
     composer?.focus({ preventScroll: true })
     setCommentTargetId(null)
-  }, [commentTargetId, task.id, isEditing])
+  }, [commentTargetId, task.id, isEditing, discussion])
   const assignmentPicker = useRef<HTMLDetailsElement>(null)
   const closeAssignmentPicker = (restoreFocus = false) => {
     const picker = assignmentPicker.current
@@ -262,7 +287,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
 
 
 
-  useEffect(() => { setIsEditing(assignOnOpen) }, [task.id, assignOnOpen])
+  useEffect(() => { setIsEditing(assignOnOpen);setDraftTags((task.tags || []).join(', ')) }, [task.id, assignOnOpen])
   useLayoutEffect(() => {
     if (!assignOnOpen || !assignmentPicker.current) return
     assignmentPicker.current.open = true
@@ -271,7 +296,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   useEffect(() => {
     // Progress updates publish a new task snapshot without saving the form.
     // Keep local edits while refreshing progress for the same open task.
-    setDraft(current => isEditing && current.id === task.id
+    setDraft(current => (isEditing || inlineEditor) && current.id === task.id
       ? { ...current, progress_percent: task.progress_percent, progress_breakdown: task.progress_breakdown, subtasks: task.subtasks }
       : task)
   }, [task, isEditing])
@@ -291,27 +316,34 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [onClose,popup])
-  const checkpoints = useQuery({ queryKey: ['home-task-checkpoints', task.id], queryFn: () => homeApi.checkpoints(task.id) })
+  const needsDependencies = isEditing || inlineEditor === 'dependencies'
+  useEffect(()=>{
+    if(needsDependencies)onNeedCandidates?.()
+  },[needsDependencies,onNeedCandidates])
+  const checkpoints = useQuery({ queryKey: ['home-task-checkpoints', task.id], queryFn: () => homeApi.checkpoints(task.id), enabled: isEditing })
   const workItems = useQuery({ queryKey: ['home-task-work-items', task.id], queryFn: () => homeApi.workItems(task.id, workspaceId) })
   const timeEntries = useQuery({ queryKey: ['home-task-time-entries', task.id], queryFn: () => homeApi.timeEntries(task.id) })
+  const activity = useQuery({ queryKey: ['task-popup-activity', workspaceId, task.id],
+    queryFn: () => homeApi.taskActivity(task.id, workspaceId), enabled: !isEditing && discussion==='activity',
+    retry:false, refetchInterval:15000 })
   const taskTimer = useQuery({ queryKey: ['home-task-timer', task.id], queryFn: () => homeApi.taskTimer(task.id), refetchInterval: 15000 })
-  const customFields = useQuery({ queryKey: ['home-task-custom-fields', task.id], queryFn: () => homeApi.customFields(task.id) })
-  const dependencyEdges = useQuery({ queryKey: ['home-task-dependency-edges', task.id], queryFn: () => homeApi.dependencyEdges(task.id) })
-  const deployments = useQuery({ queryKey: ['home-task-deployments', task.id], queryFn: () => homeApi.deployments(task.id) })
-  const scheduleRevisions = useQuery({ queryKey: ['home-task-schedule-revisions', task.id], queryFn: () => homeApi.scheduleRevisions(task.id) })
-  const assignmentHistory = useQuery({ queryKey: ['home-task-assignment-history', task.id], queryFn: () => homeApi.assignmentHistory(task.id) })
+  const customFields = useQuery({ queryKey: ['home-task-custom-fields', task.id], queryFn: () => homeApi.customFields(task.id), enabled: isEditing || inlineEditor === 'fields' })
+  const dependencyEdges = useQuery({ queryKey: ['home-task-dependency-edges', task.id], queryFn: () => homeApi.dependencyEdges(task.id), enabled: needsDependencies })
+  const deployments = useQuery({ queryKey: ['home-task-deployments', task.id], queryFn: () => homeApi.deployments(task.id), enabled: isEditing })
+  const scheduleRevisions = useQuery({ queryKey: ['home-task-schedule-revisions', task.id], queryFn: () => homeApi.scheduleRevisions(task.id), enabled: isEditing })
+  const assignmentHistory = useQuery({ queryKey: ['home-task-assignment-history', task.id], queryFn: () => homeApi.assignmentHistory(task.id), enabled: isEditing })
   useEffect(() => {
     if (!taskTimer.data) return
     const interval = window.setInterval(() => setClockTick(Date.now()), 1000)
     return () => window.clearInterval(interval)
   }, [taskTimer.data?.id])
-  const progressUpdates = useQuery({ queryKey: ['home-task-progress-updates', task.id], queryFn: () => homeApi.progressUpdates(task.id) })
-  const reviews = useQuery({ queryKey: ['home-task-reviews', task.id], queryFn: () => homeApi.reviews(task.id) })
+  const progressUpdates = useQuery({ queryKey: ['home-task-progress-updates', task.id], queryFn: () => homeApi.progressUpdates(task.id), enabled: isEditing })
+  const reviews = useQuery({ queryKey: ['home-task-reviews', task.id], queryFn: () => homeApi.reviews(task.id), enabled: isEditing })
   const selectedTeam = teams.find(team => team.id === draft.team_id)
   const teamMembers = useQuery({
     queryKey: ['workspace-team-members', selectedTeam?.workspace, selectedTeam?.id],
     queryFn: () => workspaceApi.teamMembers(selectedTeam!.workspace, selectedTeam!.id),
-    enabled: Boolean(selectedTeam),
+    enabled: Boolean(selectedTeam) && (isEditing || inlineEditor === 'assignee'),
   })
   const save = useMutation({
     mutationFn: async () => {
@@ -321,12 +353,14 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
     },
     onSuccess: async updated => {
       setDraft(updated)
+      setDraftTags((updated.tags||[]).join(', '))
       setIsEditing(false)
       onSaved(updated)
       await queryClient.invalidateQueries({ queryKey: ['home-task-schedule-revisions', task.id] })
       await queryClient.invalidateQueries({ queryKey: ['home-task-assignment-history', task.id] })
       await queryClient.invalidateQueries({ queryKey: ['home-task-dependency-edges', task.id] })
       await queryClient.invalidateQueries({ queryKey: ['home-tasks'] })
+      await queryClient.invalidateQueries({ queryKey: ['task-popup-activity', workspaceId, task.id] })
       toast.success('Task updated')
     },
     onError: error => toast.error(apiErrorMessage(error, 'Could not save task changes. Please try again.')),
@@ -445,6 +479,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       await Promise.all([
         queryClient.invalidateQueries({queryKey:['home-tasks']}),
         queryClient.invalidateQueries({queryKey:['home-task-schedule-revisions',target.id]}),
+        queryClient.invalidateQueries({queryKey:['task-popup-activity',workspaceId,target.id]}),
       ])
       toast.success(`${target.title} status updated`)
     },
@@ -555,6 +590,125 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   }
 
 
+  const copyTaskLink = async () => {
+    try {
+      await navigator.clipboard.writeText(new URL(inboxTaskPath(task.id, workspaceId), window.location.origin).href)
+      toast.success('Task link copied. Existing access still applies.')
+    } catch { toast.error('Clipboard access is unavailable in this browser.') }
+  }
+  const minutesLogged = (timeEntries.data ?? []).reduce((sum, entry) => sum + entry.duration_minutes, 0)
+  const timeActivity = (timeEntries.data ?? []).map(entry => {
+    const who = members.find(member => member.user_id === entry.user_id)
+    return {id: 'time:'+entry.id,label:'Time logged',details:entry.duration_minutes+' min',
+      actor_name:who?.full_name || (entry.user_id === currentUserId ? 'You' : 'Workspace member'), created_at:entry.created_at}
+  })
+  const activityTerm = activitySearch.trim().toLowerCase()
+  const events = [...(activity.data ?? []), ...timeActivity].filter(event =>
+    !activityTerm || [event.label,event.actor_name,event.details].join(' ').toLowerCase().includes(activityTerm),
+  ).sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))
+  type InlineTarget = NonNullable<typeof inlineEditor>
+  const inlineSave = useMutation({
+    mutationFn: async ({ target, changes }: { target: InlineTarget; changes: Partial<Task> }) => {
+      const updated=(await http.patch<Task>('/home/tasks/'+task.id+'/', changes, {headers:{'X-Workspace-ID':workspaceId}})).data
+      if (target==='dependencies' && changes.dependency_ids?.length) {
+        try { await homeApi.reorderDependencyEdges(task.id, changes.dependency_ids) }
+        catch { toast.error('Dependency links saved, but their order could not be updated.') }
+      }
+      return updated
+    },
+    onSuccess: updated => {
+      setDraft(updated);setInlineError('');setInlineEditor(null);setChecklistText('')
+      onSaved(updated)
+      for (const key of ['home-task-dependency-edges','home-task-schedule-revisions','home-task-assignment-history'] as const) {
+        void queryClient.invalidateQueries({queryKey:[key,task.id]})
+      }
+      void queryClient.invalidateQueries({queryKey:['task-popup-activity',workspaceId,task.id]})
+      inlineTrigger.current?.focus({preventScroll:true})
+    },
+    onError: error=>setInlineError(apiErrorMessage(error,'Could not save this change. Please try again.')),
+  })
+  function closeInline() {
+    if (inlineSave.isPending) return
+    setDraft(task);setDraftTags((task.tags||[]).join(', '));setChecklistText('');setDependencyCandidateId('')
+    setInlineEditor(null);setInlineError('');inlineTrigger.current?.focus({preventScroll:true})
+  }
+  function openInline(target: InlineTarget) {
+    if (inlineSave.isPending) return
+    if (inlineEditor===target) {closeInline();return}
+    inlineTrigger.current=document.activeElement instanceof HTMLElement?document.activeElement:null
+    setDraft(task);setDraftTags((task.tags||[]).join(', '));setChecklistText('');setDependencyCandidateId('')
+    setInlineEditor(target);setInlineError('')
+  }
+  const dependencyListLocked = dependencyEdges.isPending || dependencyEdges.isError ||
+    (dependencyEdges.data??[]).some(edge=>!(task.dependency_ids??[]).includes(edge.predecessor_id))
+  const saveInline = (target: InlineTarget) => {
+    if (target==='dependencies' && dependencyListLocked) return
+    const changes: Partial<Task> =
+      target==='description'?{description:draft.description} :
+      target==='checklist'?{checklist:[...(draft.checklist||[]),...(checklistText.trim()?[{text:checklistText.trim(),done:false}]:[])]} :
+      target==='dependencies'?{dependency_ids:draft.dependency_ids||[]} :
+      target==='priority'?{priority:draft.priority} :
+      target==='tags'?{tags:draft.tags||[]} :
+      target==='schedule'?draft.scheduled_work_days
+        ? {planned_start_date:draft.planned_start_date||null,scheduled_work_days:draft.scheduled_work_days}
+        : {due_at:draft.due_at} :
+      target==='assignee'?{team_id:draft.team_id, assignee_ids:draft.assignee_ids, assignee_allocations:draft.assignee_allocations,
+        agent_assignee_ids:draft.agent_assignee_ids, agent_assignee_allocations:draft.agent_assignee_allocations} : {}
+    setInlineError('');inlineSave.mutate({target,changes})
+  }
+  const customFieldEditor = <div className="task-detail-section task-custom-fields">
+            <header><h2>Custom fields</h2><span>{customFields.data?.length || 0}</span></header>
+            {(customFields.data || []).map(field => <div className="task-custom-field-row" key={field.id}>
+              {editingFieldId === field.id ? <form className="task-custom-field-editor" onSubmit={event=>{event.preventDefault();if(editingFieldName.trim()&&(editingFieldType!=='DROPDOWN'||editingFieldOptions.trim()))updateFieldDefinition.mutate()}}>
+                <input aria-label="Edit custom field name" value={editingFieldName} onChange={event=>setEditingFieldName(event.target.value)} placeholder="Field name"/>
+                <select aria-label="Edit custom field type" value={editingFieldType} onChange={event=>setEditingFieldType(event.target.value as TaskCustomField['field_type'])}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="DATE">Date</option><option value="DROPDOWN">Dropdown</option><option value="CHECKBOX">Checkbox</option></select>
+                {editingFieldType==='DROPDOWN'&&<input aria-label="Edit custom field options" value={editingFieldOptions} onChange={event=>setEditingFieldOptions(event.target.value)} placeholder="Options, separated by commas"/>}
+                <button type="submit" className="task-secondary-button" disabled={!editingFieldName.trim()||updateFieldDefinition.isPending||(editingFieldType==='DROPDOWN'&&!editingFieldOptions.trim())}>{updateFieldDefinition.isPending?'Saving…':'Save field'}</button>
+                <button type="button" className="task-icon-button" onClick={()=>setEditingFieldId(null)}>Cancel</button>
+                {(field.field_type!==editingFieldType|| (field.field_type==='DROPDOWN'&&field.options.join(', ')!==editingFieldOptions))&&<small>Saved values on other tasks must match the new type or dropdown options.</small>}
+              </form> : <>
+                <label className="task-property"><span>{field.name}</span>{field.field_type === 'CHECKBOX' ? <input aria-label={field.name} type="checkbox" checked={field.value === true} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.checked })}/> : field.field_type === 'DROPDOWN' ? <select aria-label={field.name} value={String(field.value ?? '')} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.value || null })}><option value="">Select…</option>{field.options.map(option => <option key={option} value={option}>{option}</option>)}</select> : <input aria-label={field.name} type={field.field_type === 'NUMBER' ? 'number' : field.field_type === 'DATE' ? 'date' : 'text'} defaultValue={field.value == null ? '' : String(field.value)} onBlur={event => { const raw = event.target.value; const value = raw === '' ? null : field.field_type === 'NUMBER' ? Number(raw) : raw; if (value !== field.value) saveCustomField.mutate({ fieldId: field.id, value }) }}/>}</label>
+                <div className="task-custom-field-actions"><button type="button" className="task-icon-button" aria-label={`Edit ${field.name}`} title="Edit field" onClick={()=>{setEditingFieldId(field.id);setEditingFieldName(field.name);setEditingFieldType(field.field_type);setEditingFieldOptions(field.options.join(', '))}}><Pencil size={15}/></button><button type="button" className="task-icon-button danger" aria-label={`Remove ${field.name}`} title="Remove field" onClick={()=>{if(window.confirm(`Remove “${field.name}” from this workspace? Its saved values on all tasks will also be deleted.`))deleteFieldDefinition.mutate(field.id)}} disabled={deleteFieldDefinition.isPending}><Trash2 size={15}/></button></div>
+              </>}
+            </div>)}
+            <details className="task-add-field"><summary><Plus size={15}/> Add fields</summary><form onSubmit={event => { event.preventDefault(); if (newFieldName.trim()) createField.mutate() }}><input aria-label="New custom field name" placeholder="Field name" value={newFieldName} onChange={event => setNewFieldName(event.target.value)}/><select aria-label="New custom field type" value={newFieldType} onChange={event => setNewFieldType(event.target.value as TaskCustomField['field_type'])}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="DATE">Date</option><option value="DROPDOWN">Dropdown</option><option value="CHECKBOX">Checkbox</option></select>{newFieldType === 'DROPDOWN' && <input aria-label="Custom field options" placeholder="Options, separated by commas" value={newFieldOptions} onChange={event => setNewFieldOptions(event.target.value)}/>}<button type="submit" className="task-secondary-button" disabled={!newFieldName.trim() || createField.isPending || (newFieldType === 'DROPDOWN' && !newFieldOptions.trim())}>{createField.isPending ? 'Adding…' : 'Add field'}</button></form></details>
+          </div>
+  const assignmentEditor = <div className="task-assignment-property"><span><UserRound size={16}/> Assign</span><details ref={assignmentPicker} className="task-assignment-picker" onKeyDown={event => {
+              if (event.key === 'Escape' && event.currentTarget.open) {
+                event.preventDefault()
+                event.stopPropagation()
+                closeAssignmentPicker(true)
+              }
+            }}><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} onChange={() => { toggleAssignee(member.user_id); closeAssignmentPicker(true) }}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableMembers.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
+  const dependencyEditor = <div className="task-detail-section">
+            <header><h2>Dependencies</h2><span>{(draft.dependency_ids || []).length}</span></header>
+            {draft.readiness_state === 'WAITING_DEPENDENCY' && <p className="task-dependency-warning is-blocked" role="status">Waiting for each predecessor's release condition.</p>}
+            {draft.readiness_state === 'WAITING_BUFFER' && <p className="task-dependency-warning" role="status">Buffer period in progress. Earliest start: {draft.ready_at ? formatDate(draft.ready_at) : 'calculating'}.</p>}
+            {draft.readiness_state === 'CONFLICT' && <p className="task-dependency-warning" role="alert">Schedule conflict: a predecessor release condition is no longer satisfied after this task started. Review the task plan before continuing.</p>}
+            {draft.ready_at && <p className="task-dependency-ready">Forecast ready {formatDate(draft.ready_at)} · includes {formatDuration(draft.dependency_buffer_minutes||0,workdayMinutes)} buffer</p>}
+            {(draft.dependency_ids || []).map((id,index) => {
+              const linked = flattenTaskTree(candidates).find(candidate => candidate.id === id)
+              const edge = dependencyEdges.data?.find(item=>item.predecessor_id===id)
+              return <div className="task-edge-config" key={id}><div className="task-dependency-row"><span className="task-dependency-order">{index+1}</span><Link2 size={15}/><span>{linked?.parent?'↳ Subtask · ':''}{linked?.title || edge?.predecessor_title || 'Linked task'}</span><button type="button" className="task-dependency-open" disabled={!linked} onClick={()=>linked&&onOpenTask(linked)}>Open / update</button><div className="task-dependency-order-actions"><button type="button" aria-label={`Move ${linked?.title||'dependency'} up`} title="Move earlier in dependency order" disabled={index===0} onClick={()=>moveDependency(id,-1)}><ArrowUp size={14}/></button><button type="button" aria-label={`Move ${linked?.title||'dependency'} down`} title="Move later in dependency order" disabled={index===(draft.dependency_ids||[]).length-1} onClick={()=>moveDependency(id,1)}><ArrowDown size={14}/></button><button type="button" aria-label={`Remove dependency ${linked?.title || edge?.predecessor_title || 'linked task'}`} onClick={() => { if (inlineEditor!=='dependencies') removeDependency.mutate(id); toggleDependency(id) }}><X size={14}/></button></div></div>{edge && <div className="task-edge-options"><label>Dependency type<select aria-label="Dependency type" value={edge.relation_type} onChange={event=>saveDependencyEdge.mutate({...edge,relation_type:event.target.value as TaskDependencyEdge["relation_type"]})}><option value="FS">Blocks start</option><option value="FF">Blocks completion</option><option value="IN">Informational</option></select></label><label>Release when<select aria-label={`Release condition for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.release_condition} onChange={event=>saveDependencyEdge.mutate({...edge,release_condition:event.target.value as TaskDependencyEdge['release_condition']})}><option value="COMPLETE">Task is complete</option><option value="APPROVED">Task is approved</option><option value="DEPLOYED">Deployment succeeds</option></select></label><label>Buffer override<TimeAmountInput compact label={`Buffer override for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.buffer_override_minutes} workdayMinutes={workdayMinutes} min={0} placeholder={`Default · ${draft.dependency_buffer_minutes||0} min`} onCommit={value=>{if(value!==edge.buffer_override_minutes)saveDependencyEdge.mutate({...edge,buffer_override_minutes:value})}}/></label></div>}</div>
+            })}
+            <details className="task-dependency-picker"><summary><Plus size={15}/> Add task dependency</summary><div className="task-dependency-picker-content"><div className="task-dependency-filters"><label>Search scope<select aria-label="Dependency search scope" value={dependencyScope} onChange={event=>setDependencyScope(event.target.value as 'RELATED'|'WORKSPACE')}><option value="RELATED">Related tasks</option><option value="WORKSPACE">All workspace tasks</option></select></label><label>Hierarchy<select aria-label="Dependency hierarchy filter" value={dependencyKind} onChange={event=>setDependencyKind(event.target.value as 'ALL'|'TASK'|'SUBTASK')}><option value="ALL">Tasks and subtasks</option><option value="TASK">Tasks only</option><option value="SUBTASK">Subtasks only</option></select></label><label>Item type<select aria-label="Dependency item type filter" value={dependencyTaskType} onChange={event=>setDependencyTaskType(event.target.value as typeof dependencyTaskType)}><option value="ALL">All types</option><option value="TASK">Task</option><option value="MILESTONE">Milestone</option><option value="FORM_RESPONSE">Form response</option><option value="MEETING_NOTE">Meeting note</option></select></label></div><div className="task-dependency-select-row"><select aria-label="Choose a task dependency" value={dependencyCandidateId} onChange={event=>setDependencyCandidateId(event.target.value)}><option value="">Choose a task or subtask…</option>{dependencyCandidates.filter(candidate=>!(draft.dependency_ids||[]).includes(candidate.id)).map(candidate=><option key={candidate.id} value={candidate.id}>{candidate.parent?'↳ Subtask':'Task'} · {candidate.title}</option>)}</select><button type="button" className="task-secondary-button" disabled={!dependencyCandidateId} onClick={()=>{toggleDependency(dependencyCandidateId);setDependencyCandidateId('')}}>Add dependency</button></div><small>{dependencyScope==='RELATED'?'Related tasks are from the same list or task hierarchy.':'Choose from any task you can access in this workspace.'} Use Blocks completion to allow work to begin while a prerequisite is pending. Informational links do not block the task.</small>{dependencyCandidates.filter(candidate=>!(draft.dependency_ids||[]).includes(candidate.id)).length===0&&<small>No matching tasks. Try another hierarchy or item type filter.</small>}</div></details>
+          </div>
+  const sidebarInline = (target: InlineTarget) => inlineEditor===target && <section className="task-inline-editor task-inline-sidebar" aria-label={target+' editor'} ref={inlineRegion} tabIndex={-1}>
+    {target==='assignee' && <>{assignmentEditor}{outsideTeamIds.length>0&&<p role="status">Remove assignees or reviewers outside the selected team before saving.</p>}</>}
+    {target==='priority' && <label>Priority<select aria-label="Task priority" value={draft.priority} onChange={event=>update('priority',event.target.value as Task['priority'])}>{priorities.map(value=><option key={value} value={value}>{value[0]+value.slice(1).toLowerCase()}</option>)}</select></label>}
+    {target==='tags' && <label>Tags<input aria-label="Task tags" value={draftTags} placeholder="Separate tags with commas" onChange={event=>{setDraftTags(event.target.value);update('tags',event.target.value.split(',').map(tag=>tag.trim()).filter(Boolean))}}/></label>}
+    {target==='schedule' && (draft.scheduled_work_days ? <>
+      <label>Planned start<input aria-label="Planned start" type="date" disabled={Boolean(draft.actual_start_at)} value={draft.planned_start_date||''}
+        onChange={event=>update('planned_start_date',event.target.value||null)}/></label>
+      <label>Business days<input aria-label="Business days" type="number" min="1" max="365" disabled={Boolean(draft.actual_start_at)}
+        value={draft.scheduled_work_days} onChange={event=>{if(event.target.valueAsNumber>=1&&event.target.valueAsNumber<=365)update('scheduled_work_days',event.target.valueAsNumber)}}/></label>
+      {draft.actual_start_at&&<p>Schedule is fixed after work starts.</p>}
+    </> : <label>Target date<input aria-label="Task target date" type="date" value={draft.due_at?.slice(0,10)||''} onChange={event=>updateDueDate(event.target.value)}/></label>)}
+    {inlineError&&<p role="alert">{inlineError}</p>}
+    <div className="task-inline-editor-actions"><button type="button" className="task-secondary-button" onClick={closeInline} disabled={inlineSave.isPending}>Cancel</button>
+      <button type="button" className="task-primary-button" disabled={inlineSave.isPending || (target==='assignee'&&(teamMembers.isLoading||teamMembers.isError||outsideTeamIds.length>0||!allocationsValid)) || (target==='schedule'&&Boolean(draft.scheduled_work_days&&draft.actual_start_at))}
+        onClick={()=>saveInline(target)}>Save</button></div>
+  </section>
   const checkpointRows = workItems.data?.results
   const displayProgress = visibleTaskProgress(checkpointRows && draft.subtasks?.length ? {
     ...draft, progress_breakdown: { ...draft.progress_breakdown, checkpoints: checkpointRows.length, completed_checkpoints: checkpointRows.filter(item => item.is_completed).length },
@@ -566,6 +720,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       if(!popup)return
       event.preventDefault()
       if(blockedStatusNotice)setBlockedStatusNotice(null)
+      else if(inlineEditor)closeInline()
       else onClose()
     },
     onKeyDown:(event: React.KeyboardEvent<HTMLElement>)=>{
@@ -581,14 +736,41 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   if (!isEditing) return <Panel ref={(element:HTMLElement|null)=>{panelRef.current=element}} {...panelAttrs}>
     <section className="task-workspace task-workspace-read" aria-label={`Task details: ${task.title}`}>
       <header className="task-workspace-header">
-        <div className="task-workspace-crumbs"><button className="task-icon-button" aria-label="Back to task list" onClick={onClose}><ArrowLeft size={18}/></button><span>{draft.work_list || selectedTeam?.name || 'Workspace'}</span><span className="task-crumb-separator">/</span><strong>{draft.title}</strong><button className="task-copy-id" onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button></div>
-        <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(true)}>Edit</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
+        <div className="task-workspace-crumbs"><button className="task-icon-button" aria-label="Back to previous task or task list" onClick={onBack??onClose}><ArrowLeft size={18}/></button><span>{draft.work_list_name || selectedTeam?.name || 'Workspace'}</span><span className="task-crumb-separator">/</span><strong>{draft.title}</strong><button className="task-copy-id" aria-label="Copy task ID" title={task.id} onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button></div>
+        <div className="task-workspace-actions"><button type="button" className="task-edit-button" onClick={() => void copyTaskLink()}><Link2 size={15}/> Copy link</button><button className="task-edit-button" onClick={() => {if(inlineEditor)closeInline();setIsEditing(true)}}>Edit</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
       </header>
       <div className="task-read-body">
         <main className="task-read-main">
-          <div className="task-read-badges">{(draft.work_list || selectedTeam?.name) && <span>{draft.work_list || selectedTeam?.name}</span>}<span className={`task-read-status ${draft.status.toLowerCase()}`} style={{borderColor:taskStatusColor(draft),backgroundColor:`${taskStatusColor(draft)}18`,color:taskStatusColor(draft)}}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span></div>
-          <TaskTitleAttachments key={workspaceId + ':' + task.id} taskId={task.id} workspaceId={workspaceId} title={draft.title}/>
-          {draft.description?.trim() && <section className="task-read-section"><h2>Description</h2><div className="task-read-description">{draft.description}</div></section>}
+          <div className="task-read-badges"><span className={`task-read-status ${draft.status.toLowerCase()}`} style={{borderColor:taskStatusColor(draft),backgroundColor:`${taskStatusColor(draft)}18`,color:taskStatusColor(draft)}}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span></div>
+          <TaskTitleAttachments key={workspaceId + ':' + task.id} taskId={task.id} workspaceId={workspaceId} title={draft.title} uploadRequest={attachRequest}/>
+          {draft.description?.trim() ? <section className="task-read-section"><header><h2>Description</h2><button type="button" className="task-secondary-button" onClick={()=>openInline("description")}>Edit description</button></header><div className="task-read-description">{draft.description}</div></section>
+            : <button type="button" className="task-secondary-button" onClick={()=>openInline('description')}><Pencil size={14}/> Add description</button>}
+          <div className="task-popup-quick-actions" role="group" aria-label="Task actions">
+            <button type="button" className="task-secondary-button" aria-expanded={inlineEditor==='fields'} onClick={()=>openInline('fields')}><Plus size={15}/> Add fields</button>
+            <button type="button" className="task-secondary-button" aria-label="Quick add subtask" onClick={()=>onCreateSubtask(task)}><Plus size={15}/> Add subtask</button>
+            <button type="button" className="task-secondary-button" aria-expanded={inlineEditor==='dependencies'} onClick={()=>openInline('dependencies')}><Link2 size={15}/> Dependencies</button>
+            <button type="button" className="task-secondary-button" aria-expanded={inlineEditor==='checklist'} onClick={()=>openInline('checklist')}><ListChecks size={15}/> {(draft.checklist?.length ?? 0)>0?'Edit checklist':'Create checklist'}</button>
+            <button type="button" className="task-secondary-button" onClick={()=>setAttachRequest(value=>value+1)}><Paperclip size={15}/> Attach file</button>
+          </div>
+          {(inlineEditor==='description'||inlineEditor==='checklist'||inlineEditor==='fields'||inlineEditor==='dependencies')&&
+            <section className="task-inline-editor" aria-label={inlineEditor+' editor'} ref={inlineRegion} tabIndex={-1}>
+              {inlineEditor==='description'&&<label>Description<textarea aria-label="Task description" value={draft.description||''} onChange={event=>update('description',event.target.value)}/></label>}
+              {inlineEditor==='fields'&&customFieldEditor}
+              {inlineEditor==='dependencies'&&<>
+                {dependencyListLocked ? <p role="status">{dependencyEdges.isPending?'Loading dependencies…':'The full dependency list isn’t available. Link changes have been disabled to avoid overwriting unseen dependencies.'}
+                  {dependencyEdges.isError&&<button type="button" className="task-secondary-button" onClick={()=>void dependencyEdges.refetch()}>Retry</button>}</p> : dependencyEditor}
+              </>}
+              {inlineEditor==='checklist'&&<><h2>Checklist</h2><div className="task-checklist-items">{(draft.checklist||[]).map((item,index)=><div className="task-inline-checklist-row" key={index}>
+                <label><input type="checkbox" checked={item.done} onChange={()=>updateChecklist(index)}/>{item.text}</label>
+                <button type="button" className="task-icon-button" aria-label={'Remove '+item.text} onClick={()=>update('checklist',(draft.checklist||[]).filter((_,i)=>index!==i))}><X size={14}/></button>
+              </div>)}</div><form className="task-inline-add" onSubmit={event=>{event.preventDefault();addChecklistItem()}}><input aria-label="New checklist item" placeholder="Add a checklist item" value={checklistText} onChange={event=>setChecklistText(event.target.value)}/>
+                <button type="submit" className="task-secondary-button" disabled={!checklistText.trim()||inlineSave.isPending}>Add item</button></form></>}
+              {inlineError&&<p role="alert">{inlineError}</p>}
+              <div className="task-inline-editor-actions">
+                <button type="button" className="task-secondary-button" onClick={closeInline} disabled={inlineSave.isPending}>{inlineEditor==='fields'?'Done':'Cancel'}</button>
+                {inlineEditor!=='fields'&&<button type="button" className="task-primary-button" disabled={inlineSave.isPending || (inlineEditor==='dependencies'&&dependencyListLocked)} onClick={()=>saveInline(inlineEditor)}>Save</button>}
+              </div>
+            </section>}
           {!!workItems.data?.results.length && <section className="task-read-section" aria-label="Work checkpoints">
             <header><h2>Checkpoints</h2><span>{workItems.data.results.filter(item => item.is_completed).length} of {workItems.data.results.length} complete</span></header>
             <div className="task-checkpoint-list">{workItems.data.results.map(item => {
@@ -609,20 +791,41 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
               </div>
             })}</div>
           </section>}
-          {(draft.checklist || []).length > 0 && <section className="task-read-section"><header><h2>Subtasks checklist</h2><span>{(draft.checklist || []).filter(item => item.done).length} of {(draft.checklist || []).length} complete ({Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%)</span></header><div className="task-read-progress"><i style={{ width: `${Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%` }}/></div><div className="task-read-checklist">{(draft.checklist || []).map((item, index) => <label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} readOnly/><span className={item.done ? 'is-done' : ''}>{item.text}</span></label>)}</div></section>}
-          {(draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT') && <div className={`task-dependency-warning ${draft.readiness_state==='WAITING_DEPENDENCY'?'is-blocked':''}`} role="status"><div className="task-dependency-warning-copy"><strong>{draft.readiness_state === 'WAITING_BUFFER' ? `Waiting for dependency buffer${draft.ready_at ? ` until ${formatDate(draft.ready_at)}` : ''}.` : draft.readiness_state === 'CONFLICT' ? 'Schedule conflict: review this task’s dependencies.' : 'Blocked until its dependencies are complete.'}</strong><span>{draft.readiness_state==='WAITING_DEPENDENCY'?'Open a predecessor to review or update its status, or edit the dependency links.':'Review the linked tasks before continuing.'}</span></div>{linkedDependencies.length>0&&<div className="task-dependency-quick-list" aria-label="Linked dependency tasks">{linkedDependencies.map(dependency=><div className="task-dependency-quick-row" key={dependency.id}><span><b>{dependency.title}</b><small>{taskStatusLabel(dependency.status)}{dependency.is_blocked?' · blocked':''}</small></span><button type="button" onClick={()=>onOpenTask(dependency)}>Open / update</button></div>)}</div>}<button type="button" className="task-dependency-manage" onClick={()=>setIsEditing(true)}>Manage dependencies</button></div>}
+          {inlineEditor!=='checklist' && (draft.checklist || []).length > 0 && <section className="task-read-section"><header><h2>Subtasks checklist</h2><span>{(draft.checklist || []).filter(item => item.done).length} of {(draft.checklist || []).length} complete ({Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%)</span></header><div className="task-read-progress"><i style={{ width: `${Math.round((draft.checklist || []).filter(item => item.done).length / (draft.checklist || []).length * 100)}%` }}/></div><div className="task-read-checklist">{(draft.checklist || []).map((item, index) => <label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} readOnly/><span className={item.done ? 'is-done' : ''}>{item.text}</span></label>)}</div></section>}
+          {(draft.readiness_state === 'WAITING_DEPENDENCY' || draft.readiness_state === 'WAITING_BUFFER' || draft.readiness_state === 'CONFLICT') && <div className={`task-dependency-warning ${draft.readiness_state==='WAITING_DEPENDENCY'?'is-blocked':''}`} role="status"><div className="task-dependency-warning-copy"><strong>{draft.readiness_state === 'WAITING_BUFFER' ? `Waiting for dependency buffer${draft.ready_at ? ` until ${formatDate(draft.ready_at)}` : ''}.` : draft.readiness_state === 'CONFLICT' ? 'Schedule conflict: review this task’s dependencies.' : 'Blocked until its dependencies are complete.'}</strong><span>{draft.readiness_state==='WAITING_DEPENDENCY'?'Open a predecessor to review or update its status, or edit the dependency links.':'Review the linked tasks before continuing.'}</span></div>{linkedDependencies.length>0&&<div className="task-dependency-quick-list" aria-label="Linked dependency tasks">{linkedDependencies.map(dependency=><div className="task-dependency-quick-row" key={dependency.id}><span><b>{dependency.title}</b><small>{taskStatusLabel(dependency.status)}{dependency.is_blocked?' · blocked':''}</small></span><button type="button" onClick={()=>onOpenTask(dependency)}>Open / update</button></div>)}</div>}<button type="button" className="task-dependency-manage" onClick={()=>openInline("dependencies")}>Manage dependencies</button></div>}
           <section className="task-read-section"><header className="task-subtasks-heading"><h2>Subtasks</h2><span>{draft.subtasks?.length || 0}</span><TaskSubtaskActions parentTitle={draft.title} onAdd={() => onCreateSubtask(task)} onComment={() => openTaskComment(task)}/></header>{(draft.subtasks || []).length > 0 && <TaskSubtaskTree tasks={draft.subtasks} onOpenTask={onOpenTask} onComment={openTaskComment} onAddSubtask={onCreateSubtask} onStatusChange={(target,value)=>changeTaskStatus.mutate({target,status:value})} fallbackStatuses={statusOptions} isSaving={changeTaskStatus.isPending}/>}</section>
-          <section ref={conversationRef} className="task-read-section task-read-comments"><TaskConversationPanel key={task.id} workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></section>
+          <section ref={conversationRef} className="task-read-section task-read-comments" aria-label="Task discussion">
+            <header className="task-popup-discussion">
+              <div role="group" aria-label="Task discussion view">
+                <button type="button" className="task-secondary-button" aria-pressed={discussion==='comments'} onClick={()=>setDiscussion('comments')}><MessageCircle size={15}/> Comments</button>
+                <button type="button" className="task-secondary-button" aria-pressed={discussion==='activity'} onClick={()=>setDiscussion('activity')}><Activity size={15}/> Activity</button>
+              </div>
+              {discussion==='activity' && <input type="search" aria-label="Search task activity" placeholder="Search activity" value={activitySearch} onChange={event=>setActivitySearch(event.target.value)}/>}
+            </header>
+            <div hidden={discussion!=='comments'}><TaskConversationPanel key={task.id} workspaceId={workspaceId} taskId={task.id} taskTitle={task.title} currentUserId={currentUserId} members={members} compact/></div>
+            {discussion==='activity' && <div className="task-popup-activity" aria-label="Task activity">
+              {activity.isPending && <p role="status">Loading activity…</p>}
+              {(activity.isError || timeEntries.isError) && <p role="alert">Some activity could not be loaded. <button type="button" className="task-secondary-button" onClick={()=>{void activity.refetch();if(timeEntries.isError)void timeEntries.refetch()}}>Retry</button></p>}
+              {!!events.length && <ol>{events.map(event=><li key={event.id}><div><b>{event.label}</b><span>{event.actor_name}</span></div>
+                <time dateTime={event.created_at}>{formatDate(event.created_at)}</time>
+                {event.details && <p>{event.label==='Due date changed' && Number.isFinite(Date.parse(event.details)) ? formatDate(event.details) : event.details}</p>}
+              </li>)}</ol>}
+              {!events.length && !activity.isPending && !activity.isError && <p>{activityTerm?'No matching activity.':'No activity recorded yet.'}</p>}
+            </div>}
+          </section>
           <TaskBrdSection key={task.id + workspaceId} taskId={task.id} workspaceId={workspaceId}/>
         </main>
         <aside className="task-read-sidebar">
           <h2>Task properties</h2>
-          <div className="task-read-property task-read-status-property"><span>Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} requiresAssignee={!draft.assignee_ids.length} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div>
+          <div className="task-read-property task-read-status-property"><span>Status</span><div className="task-popup-status-actions"><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} requiresAssignee={!draft.assignee_ids.length} onChange={value=>changeTaskStatus.mutate({target:draft,status:value})} label={`Status for ${draft.title}`}/></div></div>
           {!draft.assignee_ids.length && <small className="task-team-membership-note">Assign a person to change status.</small>}
-          <ReadProperty label="Assignee" value={assignedMembers.map(member => member.full_name || member.email).join(', ') || 'Unassigned'}/>
+          <ReadProperty label="Assignee" value={assignedMembers.map(member => member.full_name || member.email).join(', ') || 'Unassigned'} onEdit={()=>openInline('assignee')}/>
+          {sidebarInline("assignee")}
           <ReadProperty label="Accountable person" value={draft.accountable_person_name ? `${draft.accountable_person_name} · ${draft.accountability_source === 'MANUAL' ? 'Manual override' : 'Reporting manager'}` : 'Needs assignment'}/>
-          <ReadProperty label="Priority" value={draft.priority}/>
-          <ReadProperty label="Target date" value={draft.due_at ? formatTargetDate(draft.due_at) : 'No target date'}/>
+          <ReadProperty label="Priority" value={draft.priority} onEdit={()=>openInline("priority")}/>
+          {sidebarInline("priority")}
+          <ReadProperty label="Target date" value={draft.due_at ? formatTargetDate(draft.due_at) : 'No target date'} onEdit={()=>openInline("schedule")}/>
+          {sidebarInline("schedule")}
           {draft.scheduled_work_days ? <>
             <ReadProperty label="Workday schedule" value={draft.scheduled_work_days+' business '+(draft.scheduled_work_days===1?'day':'days')}/>
             <ReadProperty label="Planned start" value={draft.planned_start_date||'Not set'}/>
@@ -635,10 +838,11 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           <ReadProperty label="Reviewers" value={selectedReviewers.map(member => member.full_name || member.email).join(', ') || 'None'}/>
           <div className="task-read-property"><span>Work progress</span><b>{displayProgress}%</b><div className="task-read-progress" role="progressbar" aria-label="Work progress" aria-valuenow={displayProgress}><i style={{ width: `${displayProgress}%` }}/></div></div>
           <ReadProperty label="Time estimate" value={draft.time_estimate_minutes ? formatDuration(draft.time_estimate_minutes, workdayMinutes) : 'Not estimated'}/>
-          {!!draft.tags?.length && <div className="task-read-property"><span>Tags</span><div className="task-read-tags">{draft.tags.map(tag => <span key={tag}>{tag}</span>)}</div></div>}
-          <div className="task-read-time"><header><h3>Time tracking</h3><span>{taskTimer.data?.task_id === task.id ? 'Timer running' : 'Ready'}</span></header>{taskTimer.data?.task_id === task.id ? <div className="task-read-time-actions"><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m` })()}</b><button className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop timer</button></div> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><button className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start timer</button></>}
+          <ReadProperty label="Tags" value={draft.tags?.join(", ") || "No tags"} onEdit={()=>openInline("tags")}/>
+          {sidebarInline("tags")}
+          <div className="task-read-time"><header><h3>Time tracking</h3><span>{taskTimer.data?.task_id === task.id ? 'Timer running' : minutesLogged ? formatDuration(minutesLogged, workdayMinutes)+' logged' : 'Ready'}</span></header>{taskTimer.data?.task_id === task.id ? <div className="task-read-time-actions"><b>{(() => { const total = Math.max(0, Math.floor((clockTick - new Date(taskTimer.data.started_at).getTime()) / 1000)); return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m` })()}</b><button className="task-secondary-button" onClick={() => stopTimer.mutate()} disabled={stopTimer.isPending}>Stop timer</button></div> : <><input aria-label="Timer note" placeholder="What are you working on?" value={timerNote} onChange={event => setTimerNote(event.target.value)}/><button className="task-secondary-button" onClick={() => startTimer.mutate()} disabled={startTimer.isPending}>Start timer</button></>}
             <form className="task-read-log-time" onSubmit={event => { event.preventDefault(); if (Number(timeMinutes) > 0) logTime.mutate() }}><input aria-label="Minutes worked" type="number" min="1" placeholder="Minutes" value={timeMinutes} onChange={event => setTimeMinutes(event.target.value)}/><input aria-label="Time entry note" placeholder="Work note" value={timeNote} onChange={event => setTimeNote(event.target.value)}/><button type="submit" disabled={Number(timeMinutes) <= 0 || logTime.isPending}>Log time</button></form>
-            <div className="task-read-work-logs">{(timeEntries.data || []).slice(0, 4).map(entry => <div key={entry.id}><span>{entry.note || 'Work logged'}</span><b>{entry.duration_minutes}m</b></div>)}{!timeEntries.data?.length && <small>No work logs yet.</small>}</div>
+            <div className="task-read-work-logs">{(timeEntries.data || []).slice(0, 4).map(entry => <div key={entry.id}><span>{entry.note || 'Work logged'}</span><b>{entry.duration_minutes}m</b></div>)}{timeEntries.isLoading ? <small>Loading work logs…</small> : timeEntries.isError ? <small>Work logs unavailable.</small> : !timeEntries.data?.length && <small>No work logs yet.</small>}</div>
           </div>
         </aside>
       </div>
@@ -651,8 +855,8 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       <header className="task-workspace-header">
         <div className="task-workspace-crumbs">
           <button className="task-icon-button" aria-label="Back to task list" onClick={onClose}><ArrowLeft size={18}/></button>
-          <span>{draft.work_list ? 'Workspace task' : 'Personal List'}</span><span className="task-crumb-separator">/</span><strong>{draft.work_list ? 'Task' : 'Personal work'}</strong>
-          <button className="task-copy-id" onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button>
+          <span>{draft.work_list_name || selectedTeam?.name || (draft.work_list ? 'Workspace task' : 'Personal List')}</span><span className="task-crumb-separator">/</span><strong>{draft.work_list ? 'Task' : 'Personal work'}</strong>
+          <button className="task-copy-id" aria-label="Copy task ID" title={task.id} onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button>
         </div>
         <div className="task-workspace-actions"><button className="task-edit-button" onClick={() => setIsEditing(false)}><ArrowLeft size={15}/> Back to details</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
       </header>
@@ -667,13 +871,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           <div className="task-detail-properties task-edit-core" role="group" aria-label="Task basics">
             <label className="task-property"><span><Circle size={16}/> Task type</span><select aria-label="Task type" value={draft.task_type || 'TASK'} onChange={event => update('task_type', event.target.value as NonNullable<Task['task_type']>)}><option value="TASK">Task</option><option value="MILESTONE">Milestone</option><option value="FORM_RESPONSE">Form response</option><option value="MEETING_NOTE">Meeting note</option></select></label>
             <div className="task-property"><span><Circle size={16}/> Status</span><TaskStatusPicker value={draft.status} options={statusOptions} disabled={changeTaskStatus.isPending} requiresAssignee={!draft.assignee_ids.length} onChange={value=>update('status',value)} label={`Status for ${draft.title}`}/></div>
-            <div className="task-assignment-property"><span><UserRound size={16}/> Assign</span><details ref={assignmentPicker} className="task-assignment-picker" onKeyDown={event => {
-              if (event.key === 'Escape' && event.currentTarget.open) {
-                event.preventDefault()
-                event.stopPropagation()
-                closeAssignmentPicker(true)
-              }
-            }}><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} onChange={() => { toggleAssignee(member.user_id); closeAssignmentPicker(true) }}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableMembers.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
+            {assignmentEditor}
             <div className="task-property task-accountability-property">
               <span><UserRound size={16}/> Accountable person</span>
               <div className="task-accountability-control">
@@ -691,7 +889,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
             </div>
             <label className="task-property"><span><CalendarDays size={16}/> Target date</span><input aria-label="Task target date" type="date" disabled={Boolean(draft.scheduled_work_days)} value={draft.due_at?.slice(0, 10) || ''} onInput={event => updateDueDate(event.currentTarget.value)} onChange={event => updateDueDate(event.target.value)}/></label>
             <label className="task-property"><span><Circle size={16}/> Priority</span><select aria-label="Task priority" value={draft.priority} onChange={event => update('priority', event.target.value as Task['priority'])}>{priorities.map(value => <option key={value} value={value}>{value[0] + value.slice(1).toLowerCase()}</option>)}</select></label>
-            <label className="task-property"><span><Tag size={16}/> Tags</span><input aria-label="Task tags" value={(draft.tags || []).join(', ')} placeholder="Add tags" onChange={event => update('tags', event.target.value.split(',').map(tag => tag.trim()).filter(Boolean))}/></label>
+            <label className="task-property"><span><Tag size={16}/> Tags</span><input aria-label="Task tags" value={draftTags} placeholder="Add tags" onChange={event => {setDraftTags(event.target.value);update('tags',event.target.value.split(',').map(tag => tag.trim()).filter(Boolean))}}/></label>
             <label className="task-property"><span><ListChecks size={16}/> Time estimate</span><TimeAmountInput label="Task estimate" defaultUnit="hours" value={draft.time_estimate_minutes??null} workdayMinutes={workdayMinutes} min={0} onChange={value=>update('time_estimate_minutes',value)}/></label>
             <div className="task-property"><span><Circle size={16}/> Work progress</span><span className="task-progress-value"><b>{displayProgress}%</b><span className="task-progress-track"><i style={{ width: `${displayProgress}%` }}/></span></span></div>
           </div>
@@ -718,24 +916,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
             </div>
           </details>
 
-          <div className="task-detail-section task-custom-fields">
-            <header><h2>Custom fields</h2><span>{customFields.data?.length || 0}</span></header>
-            <p className="task-custom-fields-help">Add workspace-wide details that don’t have a standard field, such as a reference number, environment, or component. Each task keeps its own value. Workspace admins can edit or remove these fields.</p>
-            {(customFields.data || []).map(field => <div className="task-custom-field-row" key={field.id}>
-              {editingFieldId === field.id ? <form className="task-custom-field-editor" onSubmit={event=>{event.preventDefault();if(editingFieldName.trim()&&(editingFieldType!=='DROPDOWN'||editingFieldOptions.trim()))updateFieldDefinition.mutate()}}>
-                <input aria-label="Edit custom field name" value={editingFieldName} onChange={event=>setEditingFieldName(event.target.value)} placeholder="Field name"/>
-                <select aria-label="Edit custom field type" value={editingFieldType} onChange={event=>setEditingFieldType(event.target.value as TaskCustomField['field_type'])}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="DATE">Date</option><option value="DROPDOWN">Dropdown</option><option value="CHECKBOX">Checkbox</option></select>
-                {editingFieldType==='DROPDOWN'&&<input aria-label="Edit custom field options" value={editingFieldOptions} onChange={event=>setEditingFieldOptions(event.target.value)} placeholder="Options, separated by commas"/>}
-                <button type="submit" className="task-secondary-button" disabled={!editingFieldName.trim()||updateFieldDefinition.isPending||(editingFieldType==='DROPDOWN'&&!editingFieldOptions.trim())}>{updateFieldDefinition.isPending?'Saving…':'Save field'}</button>
-                <button type="button" className="task-icon-button" onClick={()=>setEditingFieldId(null)}>Cancel</button>
-                {(field.field_type!==editingFieldType|| (field.field_type==='DROPDOWN'&&field.options.join(', ')!==editingFieldOptions))&&<small>Saved values on other tasks must match the new type or dropdown options.</small>}
-              </form> : <>
-                <label className="task-property"><span>{field.name}</span>{field.field_type === 'CHECKBOX' ? <input aria-label={field.name} type="checkbox" checked={field.value === true} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.checked })}/> : field.field_type === 'DROPDOWN' ? <select aria-label={field.name} value={String(field.value ?? '')} onChange={event => saveCustomField.mutate({ fieldId: field.id, value: event.target.value || null })}><option value="">Select…</option>{field.options.map(option => <option key={option} value={option}>{option}</option>)}</select> : <input aria-label={field.name} type={field.field_type === 'NUMBER' ? 'number' : field.field_type === 'DATE' ? 'date' : 'text'} defaultValue={field.value == null ? '' : String(field.value)} onBlur={event => { const raw = event.target.value; const value = raw === '' ? null : field.field_type === 'NUMBER' ? Number(raw) : raw; if (value !== field.value) saveCustomField.mutate({ fieldId: field.id, value }) }}/>}</label>
-                <div className="task-custom-field-actions"><button type="button" className="task-icon-button" aria-label={`Edit ${field.name}`} title="Edit field" onClick={()=>{setEditingFieldId(field.id);setEditingFieldName(field.name);setEditingFieldType(field.field_type);setEditingFieldOptions(field.options.join(', '))}}><Pencil size={15}/></button><button type="button" className="task-icon-button danger" aria-label={`Remove ${field.name}`} title="Remove field" onClick={()=>{if(window.confirm(`Remove “${field.name}” from this workspace? Its saved values on all tasks will also be deleted.`))deleteFieldDefinition.mutate(field.id)}} disabled={deleteFieldDefinition.isPending}><Trash2 size={15}/></button></div>
-              </>}
-            </div>)}
-            <details className="task-add-field"><summary><Plus size={15}/> Add fields</summary><form onSubmit={event => { event.preventDefault(); if (newFieldName.trim()) createField.mutate() }}><input aria-label="New custom field name" placeholder="Field name" value={newFieldName} onChange={event => setNewFieldName(event.target.value)}/><select aria-label="New custom field type" value={newFieldType} onChange={event => setNewFieldType(event.target.value as TaskCustomField['field_type'])}><option value="TEXT">Text</option><option value="NUMBER">Number</option><option value="DATE">Date</option><option value="DROPDOWN">Dropdown</option><option value="CHECKBOX">Checkbox</option></select>{newFieldType === 'DROPDOWN' && <input aria-label="Custom field options" placeholder="Options, separated by commas" value={newFieldOptions} onChange={event => setNewFieldOptions(event.target.value)}/>}<button type="submit" className="task-secondary-button" disabled={!newFieldName.trim() || createField.isPending || (newFieldType === 'DROPDOWN' && !newFieldOptions.trim())}>{createField.isPending ? 'Adding…' : 'Add field'}</button></form></details>
-          </div>
+          {customFieldEditor}
 
           <div className="task-detail-section">
             <header><h2>Reviews</h2><span>{reviews.data?.length || 0}</span></header>
@@ -795,19 +976,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
 
           </div>
 
-          <div className="task-detail-section">
-            <header><h2>Dependencies</h2><span>{(draft.dependency_ids || []).length}</span></header>
-            {draft.readiness_state === 'WAITING_DEPENDENCY' && <p className="task-dependency-warning is-blocked" role="status">Waiting for each predecessor's release condition.</p>}
-            {draft.readiness_state === 'WAITING_BUFFER' && <p className="task-dependency-warning" role="status">Buffer period in progress. Earliest start: {draft.ready_at ? formatDate(draft.ready_at) : 'calculating'}.</p>}
-            {draft.readiness_state === 'CONFLICT' && <p className="task-dependency-warning" role="alert">Schedule conflict: a predecessor release condition is no longer satisfied after this task started. Review the task plan before continuing.</p>}
-            {draft.ready_at && <p className="task-dependency-ready">Forecast ready {formatDate(draft.ready_at)} · includes {formatDuration(draft.dependency_buffer_minutes||0,workdayMinutes)} buffer</p>}
-            {(draft.dependency_ids || []).map((id,index) => {
-              const linked = flattenTaskTree(candidates).find(candidate => candidate.id === id)
-              const edge = dependencyEdges.data?.find(item=>item.predecessor_id===id)
-              return <div className="task-edge-config" key={id}><div className="task-dependency-row"><span className="task-dependency-order">{index+1}</span><Link2 size={15}/><span>{linked?.parent?'↳ Subtask · ':''}{linked?.title || edge?.predecessor_title || 'Linked task'}</span><button type="button" className="task-dependency-open" disabled={!linked} onClick={()=>linked&&onOpenTask(linked)}>Open / update</button><div className="task-dependency-order-actions"><button type="button" aria-label={`Move ${linked?.title||'dependency'} up`} title="Move earlier in dependency order" disabled={index===0} onClick={()=>moveDependency(id,-1)}><ArrowUp size={14}/></button><button type="button" aria-label={`Move ${linked?.title||'dependency'} down`} title="Move later in dependency order" disabled={index===(draft.dependency_ids||[]).length-1} onClick={()=>moveDependency(id,1)}><ArrowDown size={14}/></button><button type="button" aria-label={`Remove dependency ${linked?.title || edge?.predecessor_title || 'linked task'}`} onClick={() => { toggleDependency(id); removeDependency.mutate(id) }}><X size={14}/></button></div></div>{edge && <div className="task-edge-options"><label>Dependency type<select aria-label="Dependency type" value={edge.relation_type} onChange={event=>saveDependencyEdge.mutate({...edge,relation_type:event.target.value as TaskDependencyEdge["relation_type"]})}><option value="FS">Blocks start</option><option value="FF">Blocks completion</option><option value="IN">Informational</option></select></label><label>Release when<select aria-label={`Release condition for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.release_condition} onChange={event=>saveDependencyEdge.mutate({...edge,release_condition:event.target.value as TaskDependencyEdge['release_condition']})}><option value="COMPLETE">Task is complete</option><option value="APPROVED">Task is approved</option><option value="DEPLOYED">Deployment succeeds</option></select></label><label>Buffer override<TimeAmountInput compact label={`Buffer override for ${linked?.title || edge.predecessor_title || 'dependency'}`} value={edge.buffer_override_minutes} workdayMinutes={workdayMinutes} min={0} placeholder={`Default · ${draft.dependency_buffer_minutes||0} min`} onCommit={value=>{if(value!==edge.buffer_override_minutes)saveDependencyEdge.mutate({...edge,buffer_override_minutes:value})}}/></label></div>}</div>
-            })}
-            <details className="task-dependency-picker"><summary><Plus size={15}/> Add task dependency</summary><div className="task-dependency-picker-content"><div className="task-dependency-filters"><label>Search scope<select aria-label="Dependency search scope" value={dependencyScope} onChange={event=>setDependencyScope(event.target.value as 'RELATED'|'WORKSPACE')}><option value="RELATED">Related tasks</option><option value="WORKSPACE">All workspace tasks</option></select></label><label>Hierarchy<select aria-label="Dependency hierarchy filter" value={dependencyKind} onChange={event=>setDependencyKind(event.target.value as 'ALL'|'TASK'|'SUBTASK')}><option value="ALL">Tasks and subtasks</option><option value="TASK">Tasks only</option><option value="SUBTASK">Subtasks only</option></select></label><label>Item type<select aria-label="Dependency item type filter" value={dependencyTaskType} onChange={event=>setDependencyTaskType(event.target.value as typeof dependencyTaskType)}><option value="ALL">All types</option><option value="TASK">Task</option><option value="MILESTONE">Milestone</option><option value="FORM_RESPONSE">Form response</option><option value="MEETING_NOTE">Meeting note</option></select></label></div><div className="task-dependency-select-row"><select aria-label="Choose a task dependency" value={dependencyCandidateId} onChange={event=>setDependencyCandidateId(event.target.value)}><option value="">Choose a task or subtask…</option>{dependencyCandidates.filter(candidate=>!(draft.dependency_ids||[]).includes(candidate.id)).map(candidate=><option key={candidate.id} value={candidate.id}>{candidate.parent?'↳ Subtask':'Task'} · {candidate.title}</option>)}</select><button type="button" className="task-secondary-button" disabled={!dependencyCandidateId} onClick={()=>{toggleDependency(dependencyCandidateId);setDependencyCandidateId('')}}>Add dependency</button></div><small>{dependencyScope==='RELATED'?'Related tasks are from the same list or task hierarchy.':'Choose from any task you can access in this workspace.'} Use Blocks completion to allow work to begin while a prerequisite is pending. Informational links do not block the task.</small>{dependencyCandidates.filter(candidate=>!(draft.dependency_ids||[]).includes(candidate.id)).length===0&&<small>No matching tasks. Try another hierarchy or item type filter.</small>}</div></details>
-          </div>
+          {dependencyEditor}
 
           <div className="task-detail-section">
             <header><h2>Deployment history</h2><span>{deployments.data?.length || 0}</span></header>
@@ -849,8 +1018,8 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   </Panel>
 }
 
-function ReadProperty({ label, value }: { label: string; value: string }) {
-  return <div className="task-read-property"><span>{label}</span><b>{value}</b></div>
+function ReadProperty({ label, value, onEdit }: { label: string; value: string; onEdit?:()=>void }) {
+  return <div className="task-read-property"><span>{label}</span>{onEdit ? <button type="button" className="task-popup-property-link" aria-label={'Edit '+label.toLowerCase()} onClick={onEdit}>{value}<Pencil size={12} aria-hidden="true"/></button> : <b>{value}</b>}</div>
 }
 
 function TaskSubtaskActions({ parentTitle, onAdd, onOpen, onComment }: { parentTitle: string; onAdd: () => void; onOpen?: () => void; onComment?: () => void }) {

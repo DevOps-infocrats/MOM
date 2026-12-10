@@ -168,8 +168,18 @@ def project_lists(request, project):
 
 
 def projects_tasks(request, project):
-    return HomeTask.objects.filter(workspace=project.workspace, work_list_id__in=project_lists(request, project).values("id"),
-                                   archived_at__isnull=True).select_related("work_list", "workspace").prefetch_related("assignees")
+    from apps.home.access import visible_task_filter
+
+    return HomeTask.objects.filter(
+        visible_task_filter(request, project.workspace),
+        workspace=project.workspace, work_list_id__in=project_lists(request, project).values("id"),
+        archived_at__isnull=True,
+    ).distinct().select_related("work_list", "workspace").prefetch_related("assignees")
+
+
+def project_task_roots(rows):
+    # Show assigned subtasks at list level when their parent is not visible.
+    return rows.exclude(parent_id__in=rows.order_by().values("pk"))
 
 
 def eligible_members(request, project, *, writers=False):

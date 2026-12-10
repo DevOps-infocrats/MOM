@@ -60,4 +60,4 @@ def evaluate(original_due, completed, planned_minutes, intervals, cal):
     late = working_seconds(adjusted, completed, cal) if completed else 0
     denom = planned_minutes * 60
     deduction = (late * 100 * 2 + denom) // (denom * 2)
-    return adjusted, minutes, late // 60, max(1, 100 - deduction)
+    return adjusted, minutes, late // 60, max(0, 100 - deduction)

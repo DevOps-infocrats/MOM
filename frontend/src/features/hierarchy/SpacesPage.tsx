@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from 'react'
+import { useEffect, useState, type DragEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BriefcaseBusiness, Layers3, ListTodo, Search, ArrowUpRight, Building2, GripVertical, FolderOpen, Folder as FolderIcon, Home, ChevronRight, ChevronLeft, Link2, Plus, Ellipsis } from 'lucide-react'
@@ -30,11 +30,13 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
   const client = useQueryClient()
   const [params, setParams] = useSearchParams()
   const openedList = params.get('portfolio')
+  const linkedSpace = params.get('space')
   const browse = params.get('browse')
   const section = browse === 'portfolios' || browse === 'tasks' ? browse : 'spaces'
   const browseSearch = (target: string) => {
     const next = new URLSearchParams(params)
     next.delete('portfolio')
+    next.delete('space')
     if (target === 'spaces') next.delete('browse')
     else next.set('browse', target)
     return next.toString()
@@ -56,6 +58,9 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
   const [draft, setDraft] = useState<Draft|null>(null)
   const [name, setName] = useState('')
   const [openedContainer, setOpenedContainer] = useState<{ kind: 'space'|'folder'; id: string }|null>(null)
+  useEffect(()=>{
+    setOpenedContainer(linkedSpace ? {kind:'space',id:linkedSpace} : null)
+  },[linkedSpace])
   const [listView, setListView] = useState<ListView>('List')
   const [statusEditor, setStatusEditor] = useState<{ kind: 'spaces'|'lists'; id: string }|null>(null)
   const [accessEditor, setAccessEditor] = useState<{ kind: 'spaces'|'folders'|'lists'; id: string }|null>(null)
@@ -259,7 +264,7 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     ? activePortfolios.map(list => ({ key: list.id, name: list.name, context: spaces.data?.find(space => space.id === list.space)?.name || 'Portfolio', open: () => openPortfolio(list.id) }))
     : portfolioTasks.map(({ task, portfolio }) => ({ key: task.id, name: task.title, context: portfolio.name, open: () => onOpenTask ? onOpenTask(task) : openPortfolio(portfolio.id) }))
   const filteredSummary = summaryResults.filter(item => (item.name + ' ' + item.context).toLowerCase().includes(searchTerm))
-  return <div className="spaces-page"><header className="spaces-heading"><div><small className="hierarchy-workspace-label"><Building2 size={14}/> WORKSPACE</small><h1>{workspaceName}</h1><p className="home-muted">Browse spaces, subspaces, portfolios, and their work.</p></div>{onCreateWorkspace && <button type="button" className="hierarchy-new-workspace" onClick={onCreateWorkspace}>+ Create workspace</button>}{!readOnly && !openedContainer && <button className="home-primary" onClick={() => start({ kind: 'space' })}>+ New Space</button>}</header>
+  return <div className="spaces-page"><header className="spaces-heading"><div><small className="hierarchy-workspace-label"><Building2 size={14}/> WORKSPACE</small><h1>{workspaceName}</h1></div>{onCreateWorkspace && <button type="button" className="hierarchy-new-workspace" onClick={onCreateWorkspace}>+ Create workspace</button>}{!readOnly && !openedContainer && <button className="home-primary" onClick={() => start({ kind: 'space' })}>+ New Space</button>}</header>
     <nav className="hierarchy-overview" aria-label="Workspace structure">
       {[
         { key: 'spaces', label: 'Spaces', count: spaces.data?.filter(item => !item.archived_at).length || 0, icon: Layers3 },
@@ -294,6 +299,6 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
         </li>)}</ul>
       ) : <p>{searchTerm ? 'No matches found.' : section === 'portfolios' ? 'No portfolios yet.' : 'No portfolio tasks yet.'}</p>}
     </section>}
-    {section === 'spaces' && openedContainer && !activeSpace && <div role="alert" className="hierarchy-load-error">This location is unavailable. <button type="button" onClick={() => setOpenedContainer(null)}>Return to workspace</button></div>}
+    {section === 'spaces' && openedContainer && !activeSpace && !spaces.isLoading && <div role="alert" className="hierarchy-load-error">This location is unavailable. <button type="button" onClick={() => setOpenedContainer(null)}>Return to workspace</button></div>}
   </div>
 }

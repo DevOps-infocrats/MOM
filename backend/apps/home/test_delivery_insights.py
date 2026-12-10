@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from apps.workspaces.models import WorkspaceMembership
+from apps.workspaces.models import Team, TeamMembership, WorkspaceMembership
 from .delivery_models import DeliveryCommitment, DeliveryWait
 from .delivery_scoring import evaluate
 from .delivery_tracking import track_planned_assignment
@@ -27,7 +27,7 @@ class DeliveryScoringTests(SimpleTestCase):
         due, excused, late, score = evaluate(stamp(11, 17), stamp(16, 17), 1920, waits, cal)
         self.assertEqual((due, excused, late, score), (stamp(15, 17), 480, 480, 75))
         self.assertEqual(evaluate(stamp(11, 17), stamp(15, 17), 1920, waits, cal)[-1], 100)
-        self.assertEqual(evaluate(stamp(11, 17), stamp(18, 17), 60, waits, cal)[-1], 1)
+        self.assertEqual(evaluate(stamp(11, 17), stamp(18, 17), 60, waits, cal)[-1], 0)
 
 
 class DeliveryInsightsTests(APITestCase):
@@ -63,6 +63,22 @@ class DeliveryInsightsTests(APITestCase):
     def event(self, row, action, **fields):
         return self.client.post(f"{self.url}{row}/events/", {"action": action, **fields}, format="json")
 
+    def test_team_filters_only_describe_visible_members_and_authorized_teams(self):
+        own_team = Team.objects.create(workspace=self.workspace, name="Delivery")
+        other_team = Team.objects.create(workspace=self.workspace, name="Separate team")
+        TeamMembership.objects.create(team=own_team, membership=self.member)
+        owner_membership = self.workspace.memberships.get(user=self.owner)
+        TeamMembership.objects.create(team=other_team, membership=owner_membership)
+        self.assertEqual({str(t["id"]) for t in self.client.get(self.url).data["teams"]},
+                         {str(own_team.pk),str(other_team.pk)})
+        self.grant_view()
+        self.client.force_authenticate(self.worker)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([str(t["id"]) for t in response.data["teams"]], [str(own_team.pk)])
+        profile = next(p for p in response.data["profiles"] if str(p["id"]) == str(self.member.pk))
+        self.assertEqual([str(t) for t in profile["team_ids"]], [str(own_team.pk)])
+
     def test_role_boundaries_and_immutable_plan(self):
         self.assertEqual(self.client.post(self.url, self.payload("ACCOUNTABLE"), format="json").status_code, 400)
         row = self.add()
@@ -82,6 +98,7 @@ class DeliveryInsightsTests(APITestCase):
         self.assertEqual(self.event(row, "start").status_code, 200)
 
     def test_report_release_approve_and_score(self):
+        self.dep.assignees.add(self.worker)
         row = self.add()
         self.grant_view()
         self.client.force_authenticate(self.worker)
@@ -160,6 +177,8 @@ class DeliveryInsightsTests(APITestCase):
             data = response.data
             self.assertEqual(data["commitments"], [])
             self.assertEqual([row["id"] for row in data["activity_tasks"]], [self.task.pk])
+            self.assertEqual(data["activity_tasks"][0]["created_at"], self.task.created_at)
+            self.assertLessEqual(data["chart_as_of"], timezone.now())
             self.assertEqual(data["activity_tasks"][0]["people"], [{"id": self.member.pk, "roles": ["Assignee"]}])
             expected = {row["id"] for row in data["profiles"]}
             self.assertIn(self.member.pk, expected)

@@ -82,3 +82,56 @@
 .role-master-reset{color:#245db4;background:none;border:0;padding:7px;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
 .workboard-app.dark .role-master-reset{color:#9ac7ff}
 .workboard-app.dark .role-master-checkbox input:checked+span{background:#21365b;border-color:#658dcc;color:#9dc8ff}
+
+.permission-matrix-toolbar{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;padding:12px 0 16px}
+.permission-matrix-toolbar label{display:grid;gap:5px;min-width:180px;color:inherit;font-size:.82rem;font-weight:650}
+.permission-matrix-toolbar select,.permission-matrix-toolbar button,.permission-matrix-bulk button{border:1px solid var(--role-border,#dce3ef);border-radius:7px;background:transparent;color:inherit;padding:8px 10px;font:inherit}
+.permission-matrix-body{display:grid;grid-template-columns: minmax(170px, .31fr) minmax(0, 1fr);align-items:start;gap:14px}
+.permission-matrix-modules{border:1px solid var(--role-border,#dce3ef);border-radius:12px;display:grid;gap:3px;padding:8px;position:sticky;top:12px}
+.permission-matrix-modules button{display:flex;align-items:center;justify-content:space-between;gap:6px;text-align:left;border:0;border-radius:8px;padding:9px 10px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.permission-matrix-modules button[aria-pressed="true"]{background:var(--personal-accent-soft,#eeebff);color:var(--personal-accent-ink,#4937ba);font-weight:700}
+.permission-matrix-modules small,.permission-matrix-unsaved{opacity:.75;margin-left:6px;font-size:.75rem}
+.permission-matrix-bulk{margin-left:auto;display:flex;gap:3px;flex-wrap:wrap;font-size:.73rem}
+.permission-matrix-key{font-family:monospace;opacity:.8}
+@media(max-width:850px){.permission-matrix-body{grid-template-columns:minmax(0,1fr)}.permission-matrix-modules{position:static;display:flex;flex-wrap:wrap}.permission-matrix-toolbar label{min-width:0;flex:1 1 130px}}
+
+/* Keep the permission editor in one viewport and scroll only its working sections. */
+.permission-matrix-role-details>summary{padding:8px 14px;cursor:pointer;color:var(--role-muted,#53607a);font-size:.8rem;font-weight:650}
+.permission-matrix-footer-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto}
+.role-master-editor footer.role-master-savebar{position:static;justify-content:space-between;border-top:1px solid var(--role-border,#dfe4f1);border-bottom:0;gap:6px;padding:8px 12px;background:var(--role-tile,#f5f6fc)}
+.permission-matrix-explainer{padding:0 1px 9px;font-size:.8rem}
+.permission-matrix-scroll:focus-visible{outline:2px solid #8065d9;outline-offset:-2px;border-radius:5px}
+
+@media(min-width:1000px) and (min-height:660px){
+  .workboard-app .home-content:has(.settings-page-roles .role-master-editor){padding-block:0;min-height:0}
+  .settings-page.settings-page-roles:has(.role-master-editor){box-sizing:border-box;max-width:none;height:calc(100dvh - 78px);padding:6px 0 12px;overflow:hidden}
+  .settings-page-roles:has(.role-master-editor) .settings-page-heading{display:none}
+  .settings-page-roles:has(.role-master-editor) .settings-layout{height:100%;min-height:0;align-items:stretch;gap:12px}
+  .settings-page-roles:has(.role-master-editor) .settings-nav{max-height:100%;overflow:auto;overscroll-behavior:contain;align-self:start}
+  .settings-page-roles:has(.role-master-editor) .settings-panel{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+  .settings-page-roles:has(.role-master-editor) .settings-panel-heading{flex:none;min-height:0;padding:9px 14px}
+  .settings-page-roles .role-master:has(.role-master-editor){display:flex;flex-direction:column;flex:1;min-height:0;gap:4px;padding:8px}
+  .role-master-editor{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+  .role-master-editor>.role-master-crumb,.role-master-editor>.role-master-detail-header{padding:6px 12px}
+  .role-master-editor .role-master-crumb button{padding:4px 7px}
+  .role-master-editor .role-master-detail-title>.role-master-icon{width:32px;height:32px}
+  .role-master-editor .permission-matrix-toolbar{padding:8px 12px}
+  .role-master-editor .role-master-description-copy{padding:5px 12px 8px;font-size:.77rem}
+  .role-master-editor .role-master-fields{padding:4px 12px 8px;grid-template-columns:1fr 1fr 1.45fr}
+  .role-master-editor .role-master-fields textarea{min-height:35px;height:35px;resize:none}
+  .role-master-editor .role-master-description{grid-column:auto}
+  .permission-matrix-body{flex:1;min-height:0;align-items:stretch;padding:6px 12px;gap:10px}
+  .permission-matrix-modules{position:static;align-content:start;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+  .role-master-editor .role-master-privileges{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;padding:0;border:0}
+  .role-master-privilege-tools{flex:none;margin:0 0 7px}
+  .permission-matrix-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:2px 6px 2px 2px}
+  .permission-matrix-scroll .role-master-permission-group{margin-bottom:8px}
+  .permission-matrix-scroll .role-master-group-heading{padding-block:8px}
+  .permission-matrix-scroll .role-master-permission-group :is(th,td){padding-block:7px}
+}
+
+@media(max-width:999px),(max-height:659px){
+  .role-master-editor footer.role-master-savebar{position:sticky;bottom:0;z-index:2}
+  .permission-matrix-body{padding-inline:10px}
+  .permission-matrix-scroll{min-width:0}
+}

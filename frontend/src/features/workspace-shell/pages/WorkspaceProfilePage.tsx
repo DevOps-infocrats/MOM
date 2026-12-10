@@ -29,7 +29,7 @@ function ProfileContent({user,save,savePhone,onVerifiedPhone,workspace,initials}
   const joinedLabel=Number.isFinite(joined.getTime())?new Intl.DateTimeFormat(undefined,{month:'long',day:'numeric',year:'numeric'}).format(joined):null
   return <div className="workspace-profile">
     <header className="workspace-profile-heading">
-      <div><span>ACCOUNT</span><h1>My Profile</h1><p>Manage how you appear to teammates and review your account details.</p></div>
+      <div><span>ACCOUNT</span><h1>My Profile</h1></div>
       <Link to="/workspace/settings?section=personal"><Settings2 size={16} aria-hidden="true"/> Personal preferences</Link>
     </header>
 

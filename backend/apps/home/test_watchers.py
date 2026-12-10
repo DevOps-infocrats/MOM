@@ -12,7 +12,7 @@ class WatcherTests(APITestCase):
         self.person = get_user_model().objects.create_user(email="watch-person@example.test")
         self.workspace = self.owner.owned_workspaces.get()
         role = WorkspaceRole.objects.get(workspace=self.workspace, preset="DEVELOPER")
-        self.member = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.person, custom_role=role)
+        self.member = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.person, custom_role=role, manager=self.workspace.memberships.get(user=self.owner))
         self.base = f"/api/v1/workspaces/{self.workspace.pk}/"
         self.client.force_authenticate(self.owner)
         self.watcher = APIClient()
@@ -22,7 +22,8 @@ class WatcherTests(APITestCase):
         self.portfolio = WorkList.objects.create(space=self.space, name="Release")
         self.task = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="Release task", work_list=self.portfolio)
         self.child = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="Child", parent=self.task, work_list=self.portfolio)
-        self.task.assignees.add(self.owner)
+        self.task.assignees.add(self.owner, self.person)
+        self.child.assignees.add(self.person)
 
     def detail(self, obj):
         return f"{self.base}watching/{obj.pk}/"
@@ -59,6 +60,7 @@ class WatcherTests(APITestCase):
     def test_portfolio_grant_ignores_mirrors_and_respects_privacy(self):
         sibling = WorkList.objects.create(space=self.space, name="Sibling")
         mirrored = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="Mirrored", work_list=sibling)
+        mirrored.assignees.add(self.person)
         TaskListMembership.objects.create(task=mirrored, list=self.portfolio)
         self.assertEqual(self.grant(self.portfolio, "PORTFOLIO").status_code, 201)
         response = self.watcher.get(self.base + "watching/")
@@ -94,6 +96,7 @@ class WatcherTests(APITestCase):
         # a second, broader watcher permission through the Workspace grant.
         ScopeAccessGrant.objects.create(folder=private_folder, user=self.person, role="VIEWER")
         private = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="Private", work_list=private_list)
+        private.assignees.add(self.person)
         targets = self.client.get(self.base + "watchers/targets/?scope=WORKSPACE")
         self.assertEqual(targets.status_code, 200, targets.data)
         self.assertEqual([str(row["id"]) for row in targets.data], [str(self.workspace.pk)])
@@ -103,6 +106,8 @@ class WatcherTests(APITestCase):
         self.assertEqual(grant.data["scope"], "WORKSPACE")
         self.assertEqual(self.grant(self.workspace, "WORKSPACE").status_code, 400)
         new = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="New standard task")
+        self.assertEqual(self.watcher.get(self.detail(new)).status_code, 404)
+        new.assignees.add(self.person)
         self.assertEqual(self.watcher.get(self.detail(new)).status_code, 200)
         self.assertEqual(self.watcher.get(self.detail(self.task)).status_code, 200)
         self.assertEqual(self.watcher.get(self.detail(private)).status_code, 404)
@@ -122,7 +127,7 @@ class WatcherTests(APITestCase):
         owner_api = self.client
         owner_api.credentials(HTTP_X_WORKSPACE_ID=str(self.workspace.pk))
         for mode, expected in [("VIEW", 200), ("EXCLUDE", 404)]:
-            created = owner_api.post(work, dict(title="Task " + mode, work_list=self.portfolio.pk,
+            created = owner_api.post(work, dict(title="Task " + mode, work_list=self.portfolio.pk, assignee_ids=[str(self.person.pk)],
                                      watcher_overrides={str(self.member.pk): mode}), format="json")
             self.assertEqual(created.status_code, 201, created.data)
             url = f"{self.base}watching/{created.data['id']}/"
@@ -136,7 +141,7 @@ class WatcherTests(APITestCase):
 
     def test_task_creation_can_add_a_direct_watcher(self):
         self.client.credentials(HTTP_X_WORKSPACE_ID=str(self.workspace.pk))
-        created = self.client.post("/api/v1/home/tasks/", {"title": "Direct watcher",
+        created = self.client.post("/api/v1/home/tasks/", {"title": "Direct watcher", "assignee_ids": [str(self.person.pk)],
                                    "watcher_overrides": {str(self.member.pk): "VIEW"}}, format="json")
         self.assertEqual(created.status_code, 201, created.data)
         url = f"{self.base}watching/{created.data['id']}/"
@@ -156,7 +161,7 @@ class WatcherTests(APITestCase):
         plain = self.client.post(create, {"title": "No copied grant"}, format="json")
         self.assertEqual(plain.status_code, 201, plain.data)
         self.assertEqual(self.watcher.get(f"{self.base}watching/{plain.data['id']}/").status_code, 404)
-        shared = self.client.post(create, {"title": "Explicit subtask watcher", "watcher_overrides": {str(self.member.pk): "VIEW"}}, format="json")
+        shared = self.client.post(create, {"title": "Explicit subtask watcher", "assignee_ids": [str(self.person.pk)], "watcher_overrides": {str(self.member.pk): "VIEW"}}, format="json")
         self.assertEqual(shared.status_code, 201, shared.data)
         result = self.watcher.get(f"{self.base}watching/{shared.data['id']}/")
         self.assertEqual(result.status_code, 200, result.data)

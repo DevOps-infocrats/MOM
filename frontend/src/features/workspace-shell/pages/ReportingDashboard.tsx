@@ -151,7 +151,7 @@ export default function ReportingDashboard({ workspaceName, tasks, members, prio
 
   return <main className="reporting-dashboard" aria-busy={loading}>
     <header className="reporting-header">
-      <div><span className="reporting-eyebrow">WORKSPACE ANALYTICS · {workspaceName.toUpperCase()}</span><h1>Dashboard &amp; reporting</h1><p>Track delivery, workload, and priority across your tasks.</p></div>
+      <div><span className="reporting-eyebrow">WORKSPACE ANALYTICS · {workspaceName.toUpperCase()}</span><h1>Dashboard &amp; reporting</h1></div>
       <div className="reporting-header-actions"><button type="button" onClick={exportCsv} disabled={!visibleTasks.length}><Download size={15}/> Export</button><button type="button" aria-label="Priority color settings" title="Priority color settings" onClick={() => navigate('/workspace/settings?section=priorities')}><Settings2 size={16}/></button></div>
     </header>
 

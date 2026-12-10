@@ -47,7 +47,7 @@ export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
   const designationFilter = designations.includes(designation) ? designation : ''
   const query = memberSearch.trim().toLowerCase()
   const filtered = allMembers.filter(member => (!designationFilter || member.job_title?.trim() === designationFilter) && (
-    !query || [member.full_name, member.email, member.employee_id, manager ? member.phone_number : '', member.job_title, member.custom_role_name, roleLabels[member.role], member.manager_name, member.manager_agent_name].some(value => value?.toLowerCase().includes(query))
+    !query || [member.directory_name, member.contact_email, member.full_name, member.email, member.employee_id, manager ? member.phone_number : '', member.job_title, member.custom_role_name, roleLabels[member.role], member.manager_name, member.manager_agent_name].some(value => value?.toLowerCase().includes(query))
   ))
   return <div className="workspace-members-page">
     <header className="member-directory-heading">

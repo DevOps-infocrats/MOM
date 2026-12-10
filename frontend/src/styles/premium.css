@@ -219,3 +219,22 @@
 .workboard-app.dark .task-subtask-row:hover,.workboard-app.dark .task-dependency-row:hover,.workboard-app.dark .task-checklist-items label:hover,.workboard-app.dark .task-read-checklist label:hover{background:#2b303d;color:#e7eaf2}
 .workboard-app.dark .task-detail-savebar,.workboard-app.dark .task-workspace-header{background:rgba(29,32,42,.96)}
 
+
+/* A low-contrast staggered dot grid on the workspace canvas, never on cards. */
+.workboard-app .home-main {
+  --wb-canvas-dot: rgb(87 99 126 / 15%);
+  background-image:
+    radial-gradient(circle, var(--wb-canvas-dot) 1.15px, transparent 1.7px),
+    radial-gradient(circle, var(--wb-canvas-dot) 1.15px, transparent 1.7px);
+  background-size: 40px 40px;
+  background-position: 10px 10px, 30px 30px;
+}
+.workboard-app.dark .home-main {
+  --wb-canvas-dot: rgb(170 184 215 / 14%);
+  background-image:
+    radial-gradient(circle, var(--wb-canvas-dot) 1.15px, transparent 1.7px),
+    radial-gradient(circle, var(--wb-canvas-dot) 1.15px, transparent 1.7px);
+}
+@media (forced-colors: active), print {
+  .workboard-app .home-main, .workboard-app.dark .home-main { background-image: none; }
+}

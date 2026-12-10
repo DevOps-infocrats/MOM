@@ -7,6 +7,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from .developer_scope import require_developer_surface
 from .member_scope import require_member_scope_surface
 from .models import WorkspaceMembership, WorkspaceRole
+from .feature_policy import require_feature_surface, route_permissions
 
 
 class WorkspaceJWTAuthentication(JWTAuthentication):
@@ -50,6 +51,16 @@ class WorkspaceJWTAuthentication(JWTAuthentication):
             limited = narrowed.filter(workspace_id=first).first()
         else:
             membership = limited = None
+        if route_permissions(request):
+            feature_member = WorkspaceMembership.objects.filter(user=user, state=WorkspaceMembership.State.ACTIVE).select_related("custom_role__parent")
+            if selector:
+                try:
+                    feature_member = feature_member.filter(workspace_id=UUID(str(selector)))
+                except (TypeError, ValueError):
+                    raise PermissionDenied("The selected workspace id is invalid.")
+            feature_member = feature_member.order_by("joined_at").first()
+            if feature_member:
+                require_feature_surface(request, feature_member)
         if limited:
             require_member_scope_surface(request, limited)
         if membership:

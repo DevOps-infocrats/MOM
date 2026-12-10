@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="ring" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fb8ce8"/>
+      <stop offset=".38" stop-color="#9778ff"/>
+      <stop offset=".68" stop-color="#59e3e8"/>
+      <stop offset="1" stop-color="#ffe491"/>
+    </linearGradient>
+    <linearGradient id="tile" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#8864fa"/>
+      <stop offset="1" stop-color="#6848df"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="46" height="46" rx="15" fill="url(#ring)"/>
+  <rect x="3.5" y="3.5" width="41" height="41" rx="12.5" fill="#191b2d"/>
+  <rect x="6" y="6" width="36" height="36" rx="11" fill="url(#tile)"/>
+  <path fill="#fff" d="M13 17h4.3l1.8 8.3 2.8-8.3h4.2l2.8 8.3 1.8-8.3H35l-3.7 14h-4.4L24 22.4 21.1 31h-4.4z"/>
+</svg>

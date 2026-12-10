@@ -66,7 +66,7 @@ class TaskBrdMixin:
                 latest = HomeTaskBrdVersion.objects.filter(task=task).order_by("-version").values_list("version", flat=True).first()
                 version = (latest or 0) + 1
                 HomeTaskBrdVersion.objects.create(
-                    task=task, version=version, name=name, size=len(content), content=content, uploaded_at=timezone.now(),
+                    task=task, version=version, name=name, size=len(content), content=content, uploaded_at=timezone.now(), uploaded_by=request.user,
                 )
                 record_audit(request, task.workspace, "task.brd_attached" if version == 1 else "task.brd_version_added",
                              "task", task.pk, {"version": version})

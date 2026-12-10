@@ -75,3 +75,64 @@
   .settings-page-roles .settings-layout { grid-template-columns: minmax(0, 1fr); }
   .settings-page-roles .settings-nav { position: static; max-height: none; }
 }
+
+/* Compact, readable Settings navigation. */
+/* The workspace shell owns the gutter; the Settings page should not add a second one. */
+.workboard-app .home-content:has(.settings-page){max-width:none;padding-inline:clamp(8px,1vw,14px)}
+.workboard-app .home-content .settings-page{margin-inline:0;padding-inline:0}
+.settings-page .settings-layout{column-gap:14px}
+.settings-page .settings-nav{box-sizing:border-box;padding:10px;scrollbar-width:thin;scrollbar-gutter:stable}
+.settings-page .settings-search{height:38px;padding-inline:9px;gap:7px}
+.settings-page .settings-search input{font-size:.8rem}
+.settings-page .settings-nav-group{gap:2px;margin-top:12px}
+.settings-page .settings-nav-group h2{margin-bottom:2px;padding-inline:9px;font-size:.64rem;letter-spacing:.065em}
+.settings-page .settings-nav-group button{min-height:36px;padding:5px 8px;gap:8px;font-size:.8rem;line-height:1.2}
+.settings-page .settings-nav-group button svg{flex:none}
+.settings-page .settings-nav-group button span{min-width:0;overflow-wrap:anywhere}
+.settings-page .settings-nav-help{margin-top:12px;padding:9px 8px 1px;font-size:.74rem;line-height:1.2}
+.settings-page .settings-nav-help small{font-size:.68rem}
+@media(min-width:901px){
+  .settings-page .settings-layout{grid-template-columns:clamp(192px,13vw,218px) minmax(0,1fr)}
+}
+@media(min-width:641px) and (max-width:900px){
+  .settings-page:not(.settings-page-roles) .settings-layout{grid-template-columns:185px minmax(0,1fr)}
+}
+@media(max-width:640px){
+  .settings-page .settings-layout{grid-template-columns:minmax(0,1fr);gap:9px}
+  .settings-page .settings-nav{padding:7px;gap:7px;scrollbar-gutter:auto}
+  .settings-page .settings-nav-group{margin-top:0}
+  .settings-page .settings-nav-group button{min-height:40px;white-space:nowrap}
+}
+
+/* Keep desktop Settings navigation below the sticky workspace header. */
+@media(min-width:641px) {
+  .workboard-app .settings-page .settings-nav {
+    align-self:start;
+    position:sticky;
+    top:74px;
+    max-height:calc(100dvh - 86px);
+    overflow-y:auto;
+    overscroll-behavior-y:contain;
+  }
+}
+
+/* The one-screen role editor already owns its scroll regions. Align both columns
+   at the top and stretch the Settings navigation to the same bottom edge. */
+@media(min-width:1000px) and (min-height:660px) {
+  .workboard-app .settings-page.settings-page-roles:has(.role-master-editor) .settings-nav {
+    position:relative;
+    top:auto;
+    align-self:stretch;
+    min-height:0;
+    max-height:100%;
+    display:flex;
+    flex-direction:column;
+    padding:10px 11px;
+  }
+  .settings-page-roles:has(.role-master-editor) .settings-nav > * {flex-shrink:0}
+  .settings-page-roles:has(.role-master-editor) .settings-nav-help {
+    margin-top:auto;
+    border-top:0;
+    padding-top:16px;
+  }
+}

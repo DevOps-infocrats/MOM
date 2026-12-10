@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -12,10 +13,10 @@ const workspace: Workspace = {
 
 function show(active: Workspace) {
   const noop = vi.fn()
-  render(<MemoryRouter><WorkspaceTopbar workspaces={[active]} workspaceId={active.id}
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><WorkspaceTopbar workspaces={[active]} workspaceId={active.id}
     onWorkspaceChange={noop} user={{ full_name: 'Example account', email: 'example@example.test' } as UserProfile}
-    initials="EA" query="" onQueryChange={noop} onSearch={noop} onCreateTask={noop} hasUnread={false}
-    darkMode={false} onToggleTheme={noop} onSignOut={noop}/></MemoryRouter>)
+    initials="EA" onOpenSearchResult={noop} onCreateTask={noop} hasUnread={false}
+    darkMode={false} onToggleTheme={noop} onSignOut={noop}/></MemoryRouter></QueryClientProvider>)
 }
 
 describe('workspace profile Settings link', () => {

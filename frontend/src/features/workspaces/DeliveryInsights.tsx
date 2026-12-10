@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { http } from '../../core/api/http'
+import { homeApi } from '../home/homeService'
 import type { Workspace } from './workspaceService'
 import { ArrowLeft, BarChart3, CalendarDays, ChevronRight, ClipboardList, Clock3, LayoutGrid, List, Plus, Search, Users, X } from 'lucide-react'
+import DeliveryPerformanceCharts from './DeliveryPerformanceCharts'
 import './DeliveryInsights.css'
 
 type Task = { id: string; title: string; due_at: string | null; planned_minutes: number | null; assignees: string[]; reviewers: string[]; accountable: string | null }
 type Person = { id: string; user_id: string; name: string }
 type Role = 'ASSIGNEE' | 'ACCOUNTABLE' | 'REVIEWER'
-type Profile = { id: string; name: string; scored: number; score: number | null; overdue: number; review: number; on_time: number; excused_minutes: number }
+type Profile = { id: string; name: string; scored: number; score: number | null; overdue: number; review: number; on_time: number; excused_minutes: number; team_ids?: string[] }
 type Wait = { id: number; decision: 'PENDING' | 'APPROVED' | 'REJECTED'; reason: string; start: string; end: string | null; can_decide: boolean }
 type Commitment = { id: number; task_id: string; task: string; member_id: string; member: string; role: string; label: string; original_due: string; scoring_due: string; planned_minutes: number; excused_minutes: number; late_minutes: number | null; score: number | null; state: string; mine: boolean; current_role: boolean; handoff_at: string | null; started_at: string | null; void_reason: string; waits: Wait[]; dependencies: {id: string; title: string; can_report: boolean; needs_review: boolean}[] }
-type Data = { can_manage: boolean; tasks: Task[]; members: Person[]; commitments: Commitment[]; profiles: Profile[]; activity_tasks?: ActivityTask[] }
+type Data = { can_manage: boolean; tasks: Task[]; members: Person[]; commitments: Commitment[]; profiles: Profile[]; chart_as_of?:string; teams?: {id:string;name:string}[]; activity_tasks?: ActivityTask[] }
 type NewCommitment = { task_id: string; member_id: string; role: Role; label: string; due_at: string; planned_minutes: number }
 type Event = { id: number; action: string; wait_id?: number; predecessor_id?: string; reason?: string; blocked_from?: string }
 const empty = { task: '', person: '', role: 'ASSIGNEE' as Role, label: '', due: '', minutes: '' }
@@ -35,7 +37,7 @@ function localInput(raw: string | null) {
 }
 
 
-type ActivityTask = {id: string; title: string; status: string; due_at: string | null; planned_minutes: number | null; actual_start_at: string | null; completed_at: string | null; people: {id: string; roles: string[]}[]}
+type ActivityTask = {id: string; title: string; created_at?:string; status: string; due_at: string | null; planned_minutes: number | null; actual_start_at: string | null; completed_at: string | null; people: {id: string; roles: string[]}[]}
 type PersonTask = Omit<ActivityTask, 'people'> & {roles: string[]; records: Commitment[]}
 type Layout = 'cards' | 'list'
 
@@ -70,6 +72,56 @@ function Dialog({id, title, children, close, busy = false}: {id: string; title: 
 function Summary({icon, label, value}: {icon: ReactNode; label: string; value: string | number}) {
   return <div className="delivery-summary-tile"><span className="delivery-summary-icon" aria-hidden="true">{icon}</span><div><span>{label}</span><strong>{value}</strong></div></div>
 }
+function RoleBadges({roles}: {roles: string[]}) {
+  return <span className="delivery-role-badges">{roles.map(role=>{
+    const kind=role.toLowerCase()
+    return <span key={role} className={'delivery-role-badge '+(['assignee','accountable','reviewer'].includes(kind)?kind:'other')}>{role}</span>
+  })}</span>
+}
+
+function TaskContext({taskId, workspaceId, userId, people, stamp}: {
+  taskId: string; workspaceId: string; userId: string; people: {id:string;name:string;roles:string[]}[]
+  stamp: (date:string|null|undefined)=>string
+}) {
+  const query = useQuery({queryKey:['delivery-task-context',workspaceId,userId,taskId],queryFn:()=>homeApi.taskForWorkspace(taskId,workspaceId),retry:false,staleTime:0})
+  const task=query.data?.id===taskId?query.data:undefined
+  return <section className="delivery-task-context" aria-label="Task overview">
+    <h3>Task overview</h3>
+    {query.isPending && <p role="status">Loading task details…</p>}
+    {query.isError && <p>Task details aren’t available. <button type="button" onClick={()=>void query.refetch()}>Try again</button></p>}
+    {task&&<>
+      <dl className="delivery-details-grid">
+        <div><dt>Team</dt><dd>{task.team_name||'No team'}</dd></div>
+        <div><dt>Priority</dt><dd>{readableStatus(task.priority||'NORMAL')}</dd></div>
+        <div><dt>Work progress</dt><dd>{typeof task.progress_percent==='number'?task.progress_percent+'%':'Not recorded'}</dd></div>
+        <div><dt>Created</dt><dd>{stamp(task.created_at)}</dd></div>
+        <div><dt>Planned start</dt><dd>{stamp(task.planned_start_at||task.planned_start_date)}</dd></div>
+        <div><dt>Planned work</dt><dd>{typeof task.planned_duration_minutes==='number'?task.planned_duration_minutes+' working min':'Not estimated'}</dd></div>
+      </dl>
+      {task.description&&<div className="delivery-task-description"><h4>Description</h4><p>{task.description}</p></div>}
+    </>}
+    {people.length>0&&<div className="delivery-task-people"><h4>People and responsibilities</h4><ul>{people.map(person=>
+      <li key={person.id}><strong>{person.name}</strong><RoleBadges roles={person.roles}/></li>)}</ul></div>}
+  </section>
+}
+
+function TaskAuditTrail({taskId,workspaceId,userId,stamp}: {
+  taskId:string; workspaceId:string; userId:string; stamp:(date:string|null|undefined)=>string
+}) {
+  const history=useQuery({queryKey:['delivery-task-audit',workspaceId,userId,taskId],queryFn:()=>homeApi.taskActivity(taskId,workspaceId),retry:false,staleTime:0})
+  const records=Array.isArray(history.data)?history.data:[]
+  return <section className="delivery-audit" aria-labelledby="delivery-audit-title">
+    <div><h3 id="delivery-audit-title">Audit trail</h3><p>Recent recorded changes, newest first.</p></div>
+    {history.isPending?<p role="status">Loading audit trail…</p>:history.isError?
+      <div className="delivery-untracked"><p role="alert">The audit trail couldn’t be loaded.</p><button type="button" onClick={()=>void history.refetch()}>Retry audit trail</button></div>:
+      records.length?<ol className="delivery-timeline">{records.map(entry=>
+        <li key={entry.id}><strong>{entry.label}</strong><time dateTime={entry.created_at}>{stamp(entry.created_at)}</time>
+          <small>{entry.actor_name || 'Workspace member'}</small>{entry.details&&<p>{entry.details}</p>}</li>)}</ol>:
+      <p className="delivery-untracked">No audit events have been recorded for this task.</p>}
+    {!history.isError&&records.length===40&&<small>Showing the 40 most recent recorded changes.</small>}
+  </section>
+}
+
 function taskState(task: PersonTask) {
   const states = task.records.map(record => record.state)
   if (!states.length) return 'Not tracked'
@@ -86,8 +138,12 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
   const directoryHeading = useRef<HTMLHeadingElement>(null)
   const focusDirectory = useRef(false)
   useEffect(() => { if (focusDirectory.current) { directoryHeading.current?.focus(); focusDirectory.current = false } }, [person])
-  const [layout, setLayout] = useState<Layout>('cards')
+  const [layout, setLayout] = useState<Layout>('list')
   const [search, setSearch] = useState('')
+  const [peopleFilter, setPeopleFilter] = useState('all')
+  const [peopleView, setPeopleView] = useState<'graph'|'detailed'>('graph')
+  const [teamFilter,setTeamFilter] = useState('')
+  const [personFilter,setPersonFilter] = useState('')
   const [taskSearch, setTaskSearch] = useState('')
   const [taskId, setTaskId] = useState('')
   const [adding, setAdding] = useState(false)
@@ -120,7 +176,10 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
   const candidates = data?.members.filter(m => draft.role === 'ASSIGNEE' ? task?.assignees.includes(m.user_id) : draft.role === 'REVIEWER' ? task?.reviewers.includes(m.user_id) : task?.accountable === m.user_id)
 
   const profile = data?.profiles.find(p => p.id === person)
-  const people = data?.profiles.filter(p => p.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? []
+  const teamPeople = data?.profiles.filter(p=>!teamFilter||p.team_ids?.includes(teamFilter)) ?? []
+  const matchingPeople = teamPeople.filter(p => (!personFilter||p.id===personFilter) && p.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+  const people = matchingPeople.filter(p => peopleFilter === 'all' || (peopleFilter === 'review' ? p.review > 0 : p.overdue > 0))
+  const filteringPeople = Boolean(search.trim() || teamFilter || personFilter || peopleFilter !== 'all')
   const taskMap = new Map<string,Map<string,PersonTask>>()
   function taskGroup(memberId: string) {
     let group = taskMap.get(memberId)
@@ -138,62 +197,80 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
     t.records.push(c)
     group.set(id, t)
   }
+  const teamNames = new Map(data?.teams?.map(team => [team.id, team.name]) ?? [])
+  const teamsFor = (p: Profile) => p.team_ids?.flatMap(id => teamNames.get(id) ?? []).join(', ') || ''
   const personTasks = profile ? [...(taskMap.get(profile.id)?.values() ?? [])] : []
   const taskTerm = taskSearch.trim().toLocaleLowerCase()
   const tasks = personTasks.filter(t => (t.title + ' ' + t.roles.join(' ')).toLocaleLowerCase().includes(taskTerm))
     .sort((a, b) => a.title.localeCompare(b.title))
   const selectedTask = personTasks.find(t => t.id === taskId)
-  function openPerson(id: string) { focusDirectory.current = true; setTaskSearch(''); setTaskId(''); setPerson(id) }
+  const taskPeople = data?.activity_tasks?.find(t=>t.id===taskId)?.people.flatMap(entry=>{
+    const person = data.profiles.find(p=>p.id===entry.id)
+    return person?[{id:entry.id,name:person.name,roles:entry.roles}]:[]
+  }) ?? []
+  function openPerson(id: string) { if(id)setPeopleView('detailed'); focusDirectory.current = true; setTaskSearch(''); setTaskId(''); setPerson(id) }
   function closeTask() { setTaskId(''); setProblem('') }
 
-  return <main className="delivery-insights">
+  return <section className="delivery-insights" aria-labelledby="delivery-page-title">
     <header className="delivery-hero">
       <div className="delivery-hero-copy"><p className="delivery-caption"><BarChart3 size={15}/> Teams / Performance</p>
-        <h1>Performance Insights</h1>
-        <p>See what each person is responsible for and what affects their score.</p>
+        <h1 id="delivery-page-title">Performance Insights</h1>
       </div>
+      <div className="delivery-header-actions">
+        <div className="delivery-toggle" role="group" aria-label="Performance Insights view">
+          <button type="button" aria-pressed={peopleView==='graph'} onClick={()=>{setPeopleView('graph');if(person)openPerson('')}}><BarChart3 size={16}/> Graph</button>
+          <button type="button" aria-pressed={peopleView==='detailed'} onClick={()=>setPeopleView('detailed')}><List size={16}/> Detailed</button>
+        </div>
       {data?.can_manage && <button type="button" className="delivery-primary" onClick={() => {setProblem(''); setNotice(''); setAdding(true)}}><Plus size={17}/> Add commitment</button>}
+      </div>
     </header>
     {query.isPending && <div className="delivery-panel delivery-empty" role="status">Loading Performance Insights…</div>}
     {query.isError && <div className="delivery-panel delivery-empty"><p role="alert">{errorMessage(query.error)}</p><button onClick={() => void query.refetch()}>Try again</button></div>}
     {notice && <p className="delivery-notice" role="status">{notice}</p>}
     {problem && !dialog && !adding && !selectedTask && <p className="delivery-notice" role="alert">{problem}</p>}
     {data && <>
-      {!profile && <div className="delivery-summary" aria-label="Performance overview">
-        <Summary icon={<Users size={18}/>} label="People in view" value={data.profiles.length}/>
-        <Summary icon={<ClipboardList size={18}/>} label="Commitments scored" value={data.profiles.reduce((n, p) => n + p.scored, 0)}/>
-        <Summary icon={<Clock3 size={18}/>} label="Needs review" value={data.profiles.reduce((n, p) => n + p.review, 0)}/>
-      </div>}
       <section className="delivery-panel delivery-directory" aria-labelledby="delivery-directory-title">
         <div className="delivery-section-header">
           <div>
             {profile && <button type="button" className="delivery-back" onClick={() => openPerson('')}><ArrowLeft size={16}/> All people</button>}
             <div className="delivery-section-title">
               {profile && <span className="delivery-avatar" aria-hidden="true">{initials(profile.name)}</span>}
-              <div><h2 id="delivery-directory-title" ref={directoryHeading} tabIndex={-1}>{profile ? profile.name : 'People'}</h2>
-                <p>{profile ? 'Open a task to see dates, responsibilities, and the score breakdown.' : 'Choose a person to review their visible tasks and commitments.'}</p>
+              <div><h2 id="delivery-directory-title" ref={directoryHeading} tabIndex={-1}>{profile ? profile.name : peopleView==='graph' ? 'Team overview' : 'Employee details'}</h2>
+                <p>{profile ? ([teamsFor(profile),tasks.length+' of '+personTasks.length+' tasks'].filter(Boolean).join(' · ')) : (people.length+' of '+data.profiles.length+' people')}</p>
               </div>
             </div>
           </div>
           <div className="delivery-tools">
             <label className="delivery-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label={profile ? 'Search tasks' : 'Search people'} placeholder={profile ? 'Search tasks' : 'Search people'} value={profile ? taskSearch : search} onChange={e => profile ? setTaskSearch(e.target.value) : setSearch(e.target.value)}/></label>
-            <div className="delivery-toggle" role="group" aria-label={profile ? 'Task view' : 'People view'}>
-              <button type="button" aria-pressed={layout === 'cards'} onClick={() => setLayout('cards')}><LayoutGrid size={16}/> Cards</button>
-              <button type="button" aria-pressed={layout === 'list'} onClick={() => setLayout('list')}><List size={17}/> List</button>
-            </div>
+            {profile && <div className="delivery-toggle" role="group" aria-label="Task view">
+              <button type="button" aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/> List</button>
+              <button type="button" aria-pressed={layout==='cards'} onClick={()=>setLayout('cards')}><LayoutGrid size={16}/> Cards</button>
+            </div>}
           </div>
         </div>
         {!profile && <>
-          {people.length === 0 ? <div className="delivery-empty"><Users size={24}/><h3>{search ? 'No matching people' : 'No people to show'}</h3><p>{search ? 'Try a different name.' : 'People appear here when they have work you can access.'}</p></div> :
-            layout === 'cards' ? <div className="delivery-grid">{people.map(p => <button type="button" className="delivery-person-card" key={p.id} onClick={() => openPerson(p.id)}>
-              <span className="delivery-card-top"><span className="delivery-avatar" aria-hidden="true">{initials(p.name)}</span>
-                <span className="delivery-card-identity"><strong>{p.name}</strong><small>{taskMap.get(p.id)?.size ?? 0} tasks</small></span><ChevronRight size={19} aria-hidden="true"/></span>
-              <span className="delivery-card-score"><small>Delivery score</small><strong>{p.score === null ? 'Not enough data' : p.score + ' / 100'}</strong></span>
-              <span className="delivery-card-stats"><span><b>{p.scored}</b> scored</span><span><b>{p.overdue}</b> overdue</span><span><b>{p.review}</b> to review</span></span>
-            </button>)}</div> :
-            <div className="delivery-table-wrap"><table><thead><tr><th scope="col">Person</th><th scope="col">Tasks</th><th scope="col">Delivery score</th><th scope="col">On time</th><th scope="col">Overdue</th><th scope="col">Needs review</th></tr></thead>
-              <tbody>{people.map(p => <tr className="delivery-click-row" key={p.id} onClick={() => openPerson(p.id)}><th scope="row"><button type="button" className="delivery-row-link" onClick={() => openPerson(p.id)}><span className="delivery-avatar" aria-hidden="true">{initials(p.name)}</span>{p.name}<ChevronRight size={16} aria-hidden="true"/></button></th>
-                <td>{taskMap.get(p.id)?.size ?? 0}</td><td>{p.score ?? 'Not enough data'}</td><td>{p.scored ? Math.round(100 * p.on_time / p.scored) + '%' : '—'}</td><td>{p.overdue}</td><td>{p.review}</td></tr>)}</tbody>
+          <div className="delivery-graph-controls">
+            <label>Team<select aria-label="Filter by team" value={teamFilter} onChange={event=>{setTeamFilter(event.target.value);setPersonFilter('')}}>
+              <option value="">All teams</option>{data.teams?.map(team=><option key={team.id} value={team.id}>{team.name}</option>)}
+            </select></label>
+            <label>Person<select aria-label="Filter by person" value={personFilter} onChange={event=>setPersonFilter(event.target.value)}>
+              <option value="">Everyone</option>{teamPeople.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+            </select></label>
+          </div>
+          <div className="delivery-people-filters" role="group" aria-label="Filter people by commitment status">
+            <button type="button" aria-pressed={peopleFilter==='all'} onClick={()=>setPeopleFilter('all')}>All people</button>
+            <button type="button" aria-pressed={peopleFilter==='review'} onClick={()=>setPeopleFilter('review')}>Needs review <span>{matchingPeople.filter(p=>p.review>0).length}</span></button>
+            <button type="button" aria-pressed={peopleFilter==='overdue'} onClick={()=>setPeopleFilter('overdue')}>Overdue <span>{matchingPeople.filter(p=>p.overdue>0).length}</span></button>
+          </div>
+          {people.length === 0 ? <div className="delivery-empty"><Users size={24}/><h3>{filteringPeople ? 'No matching people' : 'No people to show'}</h3>
+            <p>{filteringPeople ? 'Try a different search or clear the filters.' : 'People appear here when they have work you can access.'}</p>
+            {filteringPeople&&<button type="button" onClick={()=>{setSearch('');setPeopleFilter('all');setTeamFilter('');setPersonFilter('')}}>Clear filters</button>}</div> :
+            peopleView === 'graph' ?
+              <DeliveryPerformanceCharts people={people} tasks={data.activity_tasks??[]} commitments={data.commitments}
+                asOf={data.chart_as_of} onOpen={openPerson}/> :
+            <div className="delivery-table-wrap"><table><thead><tr><th scope="col">Employee</th><th scope="col">Tasks</th><th scope="col">Delivery score</th><th scope="col">On time</th><th scope="col">Overdue</th><th scope="col">Needs review</th></tr></thead>
+              <tbody>{people.map(p => <tr className="delivery-click-row" key={p.id} onClick={() => openPerson(p.id)}><th scope="row"><button type="button" className="delivery-row-link" onClick={event => {event.stopPropagation();openPerson(p.id)}}><span className="delivery-avatar" aria-hidden="true">{initials(p.name)}</span><span>{p.name}{teamsFor(p)&&<small className="delivery-table-team">{teamsFor(p)}</small>}</span><ChevronRight size={16} aria-hidden="true"/></button></th>
+                <td>{taskMap.get(p.id)?.size ?? 0}</td><td>{p.score === null ? <span className="delivery-unscored"><span>Not enough data</span><small>{Math.min(p.scored,5)} of 5 scored</small></span> : p.score+' / 100'}</td><td>{p.scored ? Math.round(100 * p.on_time / p.scored) + '%' : '—'}</td><td>{p.overdue}</td><td>{p.review}</td></tr>)}</tbody>
             </table></div>}
         </>}
         {profile && <>
@@ -201,20 +278,25 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
             <Summary icon={<BarChart3 size={17}/>} label="Delivery score" value={profile.score === null ? 'Not enough data' : profile.score + ' / 100'}/>
             <Summary icon={<ClipboardList size={17}/>} label="Commitments scored" value={profile.scored}/>
             <Summary icon={<Clock3 size={17}/>} label="Overdue commitments" value={profile.overdue}/>
+            <Summary icon={<Clock3 size={17}/>} label="Needs review" value={profile.review}/>
+            <Summary icon={<CalendarDays size={17}/>} label="On time" value={profile.scored ? profile.on_time+' of '+profile.scored : 'Not scored'}/>
+            <Summary icon={<Clock3 size={17}/>} label="Approved dependency wait" value={profile.excused_minutes ? (profile.excused_minutes/60).toLocaleString(undefined,{maximumFractionDigits:2})+' hrs' : 'None recorded'}/>
           </div>
           {tasks.length === 0 ? <div className="delivery-empty"><ClipboardList size={24}/><h3>{taskSearch ? 'No matching tasks' : 'No visible tasks yet'}</h3>
             <p>{taskSearch ? 'Try a different task name or responsibility.' : 'Assigned, accountable, and reviewer tasks will appear here as they’re added.'}</p></div> :
             layout === 'cards' ? <div className="delivery-grid">{tasks.map(t => <button key={t.id} type="button" className="delivery-task-card" onClick={() => setTaskId(t.id)}>
               <span className="delivery-task-card-top"><span className={'delivery-chip ' + stateTone(taskState(t))}>{taskState(t)}</span><ChevronRight size={18} aria-hidden="true"/></span>
-              <strong>{t.title}</strong><small>{t.roles.join(' · ') || 'Task'}</small>
+              <strong>{t.title}</strong><span>{t.roles.length?<RoleBadges roles={t.roles}/>:<small>Task</small>}</span>
               <span className="delivery-card-bottom"><CalendarDays size={15}/> {t.due_at ? stamp(t.due_at) : 'No due date'}</span>
             </button>)}</div> :
-            <div className="delivery-table-wrap"><table><thead><tr><th scope="col">Task</th><th scope="col">Responsibility</th><th scope="col">Current due date</th><th scope="col">Scoring status</th></tr></thead>
-              <tbody>{tasks.map(t => <tr className="delivery-click-row" key={t.id} onClick={() => setTaskId(t.id)}><th scope="row"><button type="button" className="delivery-row-link" onClick={() => setTaskId(t.id)}>{t.title}<ChevronRight size={16} aria-hidden="true"/></button></th>
-                <td>{t.roles.join(' · ')}</td><td>{t.due_at ? stamp(t.due_at) : 'No due date'}</td><td><span className={'delivery-chip ' + stateTone(taskState(t))}>{taskState(t)}</span></td></tr>)}</tbody>
+            <div className="delivery-table-wrap"><table><thead><tr><th scope="col">Task</th><th scope="col">Responsibility</th><th scope="col">Task status</th><th scope="col">Started</th><th scope="col">Current due date</th><th scope="col">Completed</th><th scope="col">Scoring status</th></tr></thead>
+              <tbody>{tasks.map(t => <tr className="delivery-click-row" key={t.id} onClick={() => setTaskId(t.id)}><th scope="row"><button type="button" className="delivery-row-link" onClick={event => {event.stopPropagation();setTaskId(t.id)}}>{t.title}<ChevronRight size={16} aria-hidden="true"/></button></th>
+                <td><RoleBadges roles={t.roles}/></td><td>{t.status ? t.status.toLowerCase().replaceAll('_',' ') : 'Not recorded'}</td><td>{stamp(t.actual_start_at)}</td><td>{t.due_at ? stamp(t.due_at) : 'No due date'}</td><td>{stamp(t.completed_at)}</td><td><span className={'delivery-chip ' + stateTone(taskState(t))}>{taskState(t)}</span></td></tr>)}</tbody>
             </table></div>}
         </>}
-        <p className="delivery-footnote">Profile scores use the last 90 days and appear after five scored commitments. Approved dependency waits don’t count as lateness.</p>
+        <details className="delivery-scoring-guide"><summary>How scores are calculated</summary>
+          <p className="delivery-footnote">Profile scores use the last 90 days and appear after five scored commitments. Approved dependency waits don’t count as lateness.</p>
+        </details>
       </section>
     </>}
     {adding && data?.can_manage && <Dialog id="delivery-add-title" title="Add commitment" close={() => {setAdding(false); setProblem('')}} busy={create.isPending}>
@@ -236,7 +318,7 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
 
     {selectedTask && profile && data && <Dialog id="delivery-task-title" title={selectedTask.title} close={closeTask}>
       <div className="delivery-modal-body">
-        <p className="delivery-detail-context">{profile.name} · {selectedTask.roles.join(' · ')}</p>
+        <div className="delivery-detail-context"><strong>{profile.name}</strong><RoleBadges roles={selectedTask.roles}/></div>
         <div className="delivery-task-status"><span className={'delivery-chip ' + stateTone(taskState(selectedTask))}>{taskState(selectedTask)}</span>
           {selectedTask.status && <span className="delivery-chip neutral">Task status: {readableStatus(selectedTask.status)}</span>}</div>
         <dl className="delivery-details-grid">
@@ -247,6 +329,7 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
         <p className="delivery-zone">Dates shown in {tz}.</p>
         {problem && !dialog && <p role="alert">{problem}</p>}
         {notice && <p role="status">{notice}</p>}
+        <TaskContext taskId={selectedTask.id} workspaceId={workspace.id} userId={userId} people={taskPeople} stamp={value=>stamp(value??null)}/>
         <h3>Score breakdown</h3>
         {!selectedTask.records.length && <div className="delivery-untracked"><p>This task has no performance commitment. It isn’t counted toward this person’s score.</p>
           {data.can_manage && data.tasks.some(t => t.id === selectedTask.id) && <button type="button" className="delivery-secondary" onClick={() => {
@@ -288,6 +371,7 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
             {data.can_manage && <button disabled={event.isPending} onClick={() => confirm({id: c.id, action: 'void'}, 'Exclude commitment')}>Exclude</button>}
           </div>}
         </article>)}
+        <TaskAuditTrail taskId={selectedTask.id} workspaceId={workspace.id} userId={userId} stamp={value=>stamp(value??null)}/>
       </div>
     </Dialog>}
     {dialog && <Dialog id="delivery-dialog-title" title={dialog.title} close={() => {setDialog(null); setProblem('')}} busy={event.isPending}>
@@ -303,5 +387,5 @@ export default function DeliveryInsights({workspace, userId}: {workspace: Worksp
           <button className="delivery-primary" disabled={event.isPending}>Confirm</button></div>
       </form>
     </Dialog>}
-  </main>
+  </section>
 }

@@ -30,7 +30,6 @@ export default function TaskCollaboratingTeams({ taskId, workspaceId, ownTeamId,
   return <details className="task-team-share" open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Collaborating teams{query.data ? ' (' + query.data.length + ')' : ''}</summary>
     {open&&<div className="task-team-share-content">
-      <p>Share just this task. Private list and project permissions still apply.</p>
       {query.isPending ? <p role="status">Loading collaborating teams.</p>
         : query.isError ? <p role="alert">Could not load collaborating teams. <button type="button" onClick={()=>void query.refetch()}>Retry</button></p>
         : <TeamChecklist saved={query.data} teams={teams.filter(t=>t.id!==ownTeamId)} busy={save.isPending} savedMessage={save.isSuccess}

@@ -146,7 +146,7 @@ CORS_ALLOWED_ORIGINS = env.list(
 )
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=CORS_ALLOWED_ORIGINS)
-CORS_ALLOW_HEADERS = (*default_headers, "x-workspace-id", "if-match", "idempotency-key")
+CORS_ALLOW_HEADERS = (*default_headers, "x-workspace-id", "x-api-key", "if-match", "idempotency-key")
 CORS_EXPOSE_HEADERS = ["ETag", "Location", "Retry-After"]
 
 REST_FRAMEWORK = {
@@ -187,6 +187,8 @@ EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
 EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
 EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=15)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Workboard <no-reply@localhost>")
+TASK_ASSIGNMENT_EMAIL_ENABLED = env.bool("TASK_ASSIGNMENT_EMAIL_ENABLED", default=True)
+TASK_ASSIGNMENT_EMAIL_URL = env("TASK_ASSIGNMENT_EMAIL_URL", default=FRONTEND_URL)
 PORTAL_SETTINGS_ENCRYPTION_KEYS = env("PORTAL_SETTINGS_ENCRYPTION_KEYS", default="")
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"

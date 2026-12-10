@@ -16,7 +16,7 @@ class PersonalAssignmentsTests(APITestCase):
         self.personal = self.worker.owned_workspaces.get()
         self.management = self.manager.owned_workspaces.get()
         self.worker_link = WorkspaceMembership.objects.create(workspace=self.source, user=self.worker, custom_role=self.source.roles.get(preset=WorkspaceRole.Preset.DEVELOPER))
-        self.manager_link = WorkspaceMembership.objects.create(workspace=self.source, user=self.manager, custom_role=self.source.roles.get(preset=WorkspaceRole.Preset.DEVELOPER))
+        self.manager_link = WorkspaceMembership.objects.create(workspace=self.source, user=self.manager)
         self.task = HomeTask.objects.create(workspace=self.source, owner=self.admin, title="Assigned work", status="ASSIGNED", accountable_membership=self.manager_link)
         self.task.assignees.add(self.worker)
         self.unrelated = HomeTask.objects.create(workspace=self.source, owner=self.admin, title="Other work", status="ASSIGNED")
@@ -30,16 +30,15 @@ class PersonalAssignmentsTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data["results"]
 
-    def test_same_task_updates_for_assignee_manager_and_source_without_copy(self):
+    def test_assignee_updates_source_without_copy_or_exposing_accountable_only_tasks(self):
         employee, = self.rows(self.worker, self.personal)
         self.assertEqual((employee["id"], employee["relationship"], employee["can_update"]), (str(self.task.pk), "ASSIGNED", True))
         self.assertEqual(self.client.patch(self.status_url, {"status": "IN_PROGRESS"}, format="json", HTTP_X_WORKSPACE_ID=str(self.personal.pk)).status_code, 404)
         changed = self.client.patch(self.status_url, {"status": "IN_PROGRESS"}, format="json", HTTP_X_WORKSPACE_ID=str(self.source.pk))
         self.assertEqual(changed.status_code, 200, changed.data)
         self.assertEqual(self.rows(self.worker, self.personal)[0]["status"], "IN_PROGRESS")
-        account, = self.rows(self.manager, self.management)
-        self.assertEqual((account["status"], account["relationship"], account["can_update"]), ("IN_PROGRESS", "ACCOUNTABLE", False))
-        self.assertEqual(self.client.patch(self.status_url, {"status": "DONE"}, format="json", HTTP_X_WORKSPACE_ID=str(self.source.pk)).status_code, 403)
+        self.assertEqual(self.rows(self.manager, self.management), [])
+        self.assertEqual(self.client.patch(self.status_url, {"status": "DONE"}, format="json", HTTP_X_WORKSPACE_ID=str(self.source.pk)).status_code, 404)
         self.client.force_authenticate(self.admin)
         record = self.client.get(f"/api/v1/home/tasks/{self.task.pk}/", HTTP_X_WORKSPACE_ID=str(self.source.pk))
         self.assertEqual(record.data["status"], "IN_PROGRESS")

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Eye, Paperclip, X } from 'lucide-react'
-import { http } from '../../../core/api/http'
+import { getApiError, http } from '../../../core/api/http'
 import './TaskAttachments.css'
 
 const MAX_FILE = 10 * 1024 * 1024
@@ -50,11 +50,28 @@ export function TaskAttachmentPicker({ files, onChange }: { files: File[]; onCha
 
 type Attachment = { id: number; name: string; size: number }
 
-export function TaskTitleAttachments({ taskId, workspaceId, title }: { taskId: string; workspaceId: string; title: string }) {
+export function TaskTitleAttachments({ taskId, workspaceId, title, uploadRequest = 0 }: { taskId: string; workspaceId: string; title: string; uploadRequest?: number }) {
   const id = useId()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<Attachment>()
   const previewTrigger = useRef<HTMLButtonElement | null>(null)
+  const [showUpload, setShowUpload] = useState(false)
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([])
+  const uploadArea = useRef<HTMLDivElement>(null)
+  const shownRequest = useRef(0)
+  const qc = useQueryClient()
+  useLayoutEffect(() => {
+    if (!uploadRequest || shownRequest.current === uploadRequest) return
+    shownRequest.current = uploadRequest
+    setOpen(true); setShowUpload(true)
+  }, [uploadRequest])
+  useLayoutEffect(() => {
+    if (open && showUpload) {
+      const button = uploadArea.current?.querySelector<HTMLButtonElement>('button')
+      button?.scrollIntoView?.({block:'nearest'})
+      button?.focus({preventScroll:true})
+    }
+  }, [open, showUpload, uploadRequest])
   const [downloading, setDownloading] = useState<number>()
   const [error, setError] = useState('')
   const endpoint = '/home/tasks/' + taskId + '/attachments/'
@@ -64,6 +81,23 @@ export function TaskTitleAttachments({ taskId, workspaceId, title }: { taskId: s
     queryFn: async () => (await http.get<Attachment[]>(endpoint, { headers })).data,
     enabled: open && Boolean(workspaceId),
     retry: false,
+  })
+
+  const upload = useMutation({
+    mutationFn: async () => {
+      const data = new FormData()
+      queuedFiles.forEach(file => data.append('attachments', file))
+      return http.post(endpoint, data, {headers: {...headers, 'Content-Type':'multipart/form-data'}, timeout:60000})
+    },
+    onSuccess: async () => {
+      setQueuedFiles([]); setShowUpload(false); setError('')
+      await Promise.all([
+        qc.invalidateQueries({queryKey:['task-attachments', workspaceId, taskId]}),
+        qc.invalidateQueries({queryKey:['docs-library']}),
+        qc.invalidateQueries({queryKey:['task-popup-activity', workspaceId, taskId]}),
+      ])
+    },
+    onError: error => setError(getApiError(error, 'Could not attach the files. Please try again.')),
   })
 
   async function download(file: Attachment) {
@@ -107,6 +141,15 @@ export function TaskTitleAttachments({ taskId, workspaceId, title }: { taskId: s
               onClick={() => void download(file)}><Download size={16} aria-hidden="true"/></button>
           </div>
         </li>)}</ul> : <p>No attachments yet.</p>)}
+      {open && showUpload && <div className="task-popup-upload" ref={uploadArea}>
+        <TaskAttachmentPicker files={queuedFiles} onChange={setQueuedFiles}/>
+        <div className="task-attachment-actions">
+          <button type="button" className="task-attachment-button" disabled={!queuedFiles.length || upload.isPending}
+            onClick={() => {setError('');upload.mutate()}}>{upload.isPending ? 'Uploading…' : 'Upload to task'}</button>
+          <button type="button" className="task-attachment-button" disabled={upload.isPending}
+            onClick={() => {setQueuedFiles([]);setShowUpload(false);setError('')}}>Cancel</button>
+        </div>
+      </div>}
       {error && <p role="alert">{error}</p>}
     </section>
     {selected && <AttachmentPreview key={selected.id} file={selected} endpoint={endpoint} workspaceId={workspaceId}

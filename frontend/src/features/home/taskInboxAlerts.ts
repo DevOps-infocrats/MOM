@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react'
+import { createElement, useEffect, useRef } from 'react'
+import { ArrowUpRight } from 'lucide-react'
 import { toast } from 'sonner'
 import type { InboxItem } from './homeService'
+import './taskInboxAlerts.css'
 
 const LIMIT = 250
 const readSeen = (key: string) => {
@@ -18,6 +20,34 @@ export function markTaskAlertSeen(key: string, taskId: string) {
 
 export const taskAlertKey = (userId: string, workspaceId: string) => 'workday:task-alerts:' + userId + ':' + workspaceId
 
+type TaskAlert = {
+  taskName: string
+  eventLabel: string
+  id: string
+  open: () => void
+}
+
+export function showTaskAlert({ taskName, eventLabel, id, open }: TaskAlert) {
+  const title = taskName.trim() || 'Untitled task'
+  const link = createElement('button', {
+    type: 'button',
+    className: 'task-alert-open',
+    'aria-label': 'Open task: ' + title,
+    onClick: () => {
+      open()
+      toast.dismiss(id)
+    },
+  }, createElement('span', null, title), createElement(ArrowUpRight, { size: 17, 'aria-hidden': true }))
+
+  toast(link, {
+    id,
+    description: eventLabel,
+    duration: 7500,
+    position: 'bottom-right',
+    className: 'task-alert-toast',
+  })
+}
+
 export function useTaskInboxAlerts(items: InboxItem[] | undefined, key: string, open: (item: InboxItem) => void) {
   const current = useRef({key: '', startedAt: 0, seen: new Set<string>()})
   useEffect(() => {
@@ -31,11 +61,11 @@ export function useTaskInboxAlerts(items: InboxItem[] | undefined, key: string, 
       current.current.seen.add(id)
       if (!(Date.parse(row.created_at) >= current.current.startedAt) || document.visibilityState === 'hidden') continue
       markTaskAlertSeen(key, id)
-      toast(row.title, {
+      showTaskAlert({
         id: key + ':' + id,
-        description: row.summary,
-        position: 'bottom-right',
-        action: {label: 'Open task', onClick: () => open(row)},
+        taskName: row.summary,
+        eventLabel: row.title,
+        open: () => open(row),
       })
     }
   }, [items, key, open])

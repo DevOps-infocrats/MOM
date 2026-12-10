@@ -103,7 +103,7 @@ export default function MyTasksDashboard({ userId, userName, tasks, meetings, sp
   const retryAll = () => { onRetry(); if (meetingsError) onRetryMeetings(); if (hierarchyError) onRetryHierarchy() }
 
   return <main className="mytasks-dashboard">
-    <header className="mytasks-header"><div><h1>My Tasks</h1><p>Plan your day, track your assignments, and update progress.</p></div><div><Link className="dashboard-create-task" to="/workspace/my-tasks?view=all"><Plus size={15}/> New task</Link><button className="dashboard-manage" onClick={() => setManageCards(true)}>Manage cards</button><button className="dashboard-settings" aria-label="Manage dashboard cards" title="Manage dashboard cards" onClick={() => setManageCards(true)}><Settings2 size={17}/></button></div></header>
+    <header className="mytasks-header"><div><h1>My Tasks</h1></div><div><Link className="dashboard-create-task" to="/workspace/my-tasks?view=all"><Plus size={15}/> New task</Link><button className="dashboard-manage" onClick={() => setManageCards(true)}>Manage cards</button><button className="dashboard-settings" aria-label="Manage dashboard cards" title="Manage dashboard cards" onClick={() => setManageCards(true)}><Settings2 size={17}/></button></div></header>
     <h2 className="mytasks-greeting">Good {new Date().getHours()<12?'morning':new Date().getHours()<18?'afternoon':'evening'}, {userName.split(' ')[0] || 'there'}</h2>
     {error && <div className="dashboard-error" role="alert"><span>Tasks could not be loaded.</span><button onClick={retryAll}>Retry</button></div>}
     {meetingsError && cards.agenda && <div className="dashboard-notice" role="alert"><span>Agenda events could not be loaded.</span><button onClick={onRetryMeetings}>Retry agenda</button></div>}

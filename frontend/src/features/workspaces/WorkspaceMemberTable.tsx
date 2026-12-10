@@ -14,7 +14,7 @@ const sortColumns = [
 ] as const
 type SortKey = typeof sortColumns[number][0]
 const sortValue = (member: WorkspaceMember, key: SortKey) =>
-  key === 'full_name' ? member.full_name || member.email : key === 'manager_name' ? member.manager_name || member.manager_agent_name || '' : member[key] || ''
+  key === 'full_name' ? member.directory_name || member.full_name || member.email : key === 'manager_name' ? member.manager_name || member.manager_agent_name || '' : member[key] || ''
 const roleLabels = { OWNER: 'Owner', ADMIN: 'Admin', MEMBER: 'Member' }
 
 type Row = { kind: 'member'; member: WorkspaceMember } | { kind: 'agent'; agent: WorkspaceAgent }
@@ -71,10 +71,10 @@ export function WorkspaceMemberTable({ workspace, members, allMembers, manager, 
               return <tr key={'agent:' + agent.id}><td>-</td><th scope="row"><button type="button" className="member-directory-profile" onClick={onOpenAgents}>{agent.name}</button><small>AI agent</small></th>{manager && <td>-</td>}<td>{agent.description || '-'}</td><td>{agent.kind.replaceAll('_', ' ')}</td><td>{agent.manager_member_name || agent.manager_agent_name || '-'}</td><td><span className={'member-directory-status ' + agent.state.toLowerCase()}>{agent.state[0] + agent.state.slice(1).toLowerCase()}</span></td>{manager && <td>-</td>}</tr>
             }
             const { member } = row
-            const name = member.full_name || member.email
+            const name = member.directory_name || member.full_name || member.email
             const canManage = manager && member.role !== 'OWNER' && (workspace.role === 'OWNER' || member.role !== 'ADMIN')
             return <tr key={member.id}>
-              <td>{member.employee_id || '—'}</td><th scope="row">{onOpenMember ? <button className="member-directory-profile" type="button" onClick={() => onOpenMember(member)}>{name}</button> : <strong>{name}</strong>}{member.email !== name && <small>{member.email}</small>}</th>
+              <td>{member.employee_id || '—'}</td><th scope="row">{onOpenMember ? <button className="member-directory-profile" type="button" onClick={() => onOpenMember(member)}>{name}</button> : <strong>{name}</strong>}{(member.contact_email || member.email) !== name && <small>{member.contact_email || member.email}</small>}</th>
               {manager && <td className="member-directory-phone">{member.phone_number || '—'}</td>}
               <td>{member.job_title || '—'}</td>
               <td>{member.custom_role_name && <strong>{member.custom_role_name}</strong>}

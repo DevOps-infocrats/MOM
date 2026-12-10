@@ -57,6 +57,11 @@ class WorkspaceRoleSerializer(serializers.ModelSerializer):
 
 
 class WorkspaceMemberDetailsSerializer(serializers.Serializer):
+    directory_name = serializers.CharField(max_length=180, required=False, allow_blank=True)
+    contact_email = serializers.EmailField(max_length=254, required=False, allow_blank=True)
+    location = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    employment_type = serializers.ChoiceField(choices=WorkspaceMembership._meta.get_field("employment_type").choices, required=False, allow_blank=True)
+    start_date = serializers.DateField(required=False, allow_null=True)
     employee_id = serializers.CharField(max_length=32, required=False, allow_blank=True)
     phone_number = serializers.RegexField(r"^\+?[0-9 ()-]+$", max_length=25, required=False, allow_blank=True)
     department = serializers.CharField(max_length=120, required=False, allow_blank=True)
@@ -133,7 +138,7 @@ class WorkspaceMembershipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = WorkspaceMembership
-        fields = ("id", "workspace_id", "user_id", "email", "full_name", "role", "custom_role_id", "custom_role_name", "permission_overrides", "access_scope", "access_scope_id", "state", "manager_id", "manager_name", "manager_agent_id", "manager_agent_name", "employee_id", "phone_number", "job_title", "department", "location", "employment_type", "start_date", "last_seen_at", "joined_at")
+        fields = ("id", "workspace_id", "user_id", "email", "full_name", "directory_name", "contact_email", "role", "custom_role_id", "custom_role_name", "permission_overrides", "access_scope", "access_scope_id", "state", "manager_id", "manager_name", "manager_agent_id", "manager_agent_name", "employee_id", "phone_number", "job_title", "department", "location", "employment_type", "start_date", "last_seen_at", "joined_at")
         read_only_fields = fields
 
 

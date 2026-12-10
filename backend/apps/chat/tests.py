@@ -72,6 +72,7 @@ class ChatApiTests(APITransactionTestCase):
 
     def test_task_conversation_posts_to_existing_task_comment_history(self):
         task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, title="Prepare release")
+        task.assignees.add(self.member)
         self.client.force_authenticate(self.member)
         response = self.client.post(f"/api/v1/chat/tasks/{task.id}/messages/", {"body": "Release checklist is ready"}, format="json")
         self.assertEqual(response.status_code, 201)
@@ -94,6 +95,7 @@ class ChatApiTests(APITransactionTestCase):
 
     def test_task_mentions_are_authorized_saved_and_notify_the_mentioned_member(self):
         task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, title="Prepare release")
+        task.assignees.add(self.member)
         candidates = self.client.get(f"/api/v1/chat/tasks/{task.id}/mention-candidates/")
         self.assertEqual(candidates.status_code, 200)
         self.assertIn(str(self.member.id), {item["user_id"] for item in candidates.data["results"]})
@@ -112,6 +114,7 @@ class ChatApiTests(APITransactionTestCase):
 
     def test_task_comment_permission_is_independent_of_task_edit_permission(self):
         task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, title="Visible to workspace")
+        task.assignees.add(self.member)
         self.member_link.permission_overrides = {"manage_tasks": False, "comment_tasks": True}
         self.member_link.save(update_fields=("permission_overrides",))
         self.client.force_authenticate(self.member)

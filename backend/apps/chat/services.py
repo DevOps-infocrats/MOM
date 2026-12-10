@@ -24,7 +24,7 @@ def broadcast(group, payload):
 
     def send():
         try:
-            async_to_sync(layer.group_send)(group, {"type": "chat.event", "payload": payload})
+            async_to_sync(layer.group_send)(group, {"type": "chat.event", "group": group, "payload": payload})
         except Exception:
             logger.exception("Chat realtime broadcast failed for group %s", group)
 

@@ -15,3 +15,41 @@
 .workboard-app .app-rail .rail-item span{font-size:10px;line-height:1.2}
 
 .workboard-app .home-topbar .topbar-workspace select{appearance:none;min-width:0;text-overflow:ellipsis}
+
+/* The rail owns section switching; the active icon points into its linked panel. */
+.workboard-app .app-rail .rail-item[aria-pressed]{position:relative}
+.workboard-app .app-rail .rail-item[aria-pressed="true"]::after{
+  content:"";position:absolute;pointer-events:none;inset-inline-start:calc(100% + 3px);top:50%;
+  width:13px;height:21px;transform:translateY(-50%);background:#fff;
+  clip-path:polygon(0 50%,100% 0,100% 100%);
+}
+.workboard-app.dark .app-rail .rail-item[aria-pressed="true"]::after{background:#20242e}
+.workboard-app.rail-collapsed:not(.mobile-nav-open) .app-rail .rail-item::after{display:none}
+@media(max-width:640px){.workboard-app:not(.mobile-nav-open) .app-rail .rail-item::after{display:none}}
+@media(forced-colors:active){.workboard-app .app-rail .rail-item[aria-pressed="true"]::after{background:CanvasText}}
+
+/* One workspace gutter for pages previously centered inside a second wrapper. */
+.workboard-app .home-main > .home-content:not(:has(> .posts-page, > .chat-workspace-page, > .settings-page-roles, > .teams-shell)) {
+  --workspace-gutter:clamp(12px,1.35vw,20px);
+  width:100%;min-width:0;max-width:none;margin:0;box-sizing:border-box;
+  padding:clamp(12px,1.2vw,19px) var(--workspace-gutter) 32px;
+}
+.workboard-app .home-main > .home-content > :is(.planner-page,.pp-page,.docs-library,.settings-page:not(.settings-page-roles)){
+  max-width:none;width:100%;margin:0;padding:0;box-sizing:border-box;
+}
+.workboard-app .home-main > .home-content > :is(.spaces-page,.reporting-dashboard){max-width:none;margin:0}
+.workboard-app .home-main > .home-content > .workspace-profile{margin-inline:0;padding:0}
+.workboard-app .home-main > .home-content > .planner-page{gap:.75rem}
+@media(pointer:coarse){.workboard-app .app-rail [data-rail-section]{touch-action:pan-x}}
+
+/* Decorative brand ring: the W button keeps its original bounds and behavior. */
+.workboard-app .app-rail .rail-logo{position:relative}
+.workboard-app .app-rail .rail-logo::before{
+  content:"";position:absolute;inset:-3px;pointer-events:none;border-radius:inherit;padding:2px;
+  background:conic-gradient(from -45deg,#baa2ff,#66ddff,#73edb7,#ffd977,#fb91cc,#baa2ff);
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask-composite:exclude;
+}
+@media(forced-colors:active){.workboard-app .app-rail .rail-logo::before{mask:none;background:none;border:1px solid ButtonText}}

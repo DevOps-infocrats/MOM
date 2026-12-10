@@ -144,6 +144,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             from .member_scope import require_member_scope_surface
             require_developer_surface(self.request, membership)
             require_member_scope_surface(self.request, membership)
+            from .feature_policy import require_feature_surface
+            require_feature_surface(self.request, membership)
         return workspace
 
     def destroy(self, request, *args, **kwargs):
@@ -270,7 +272,27 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         if role is None:
             raise NotFound("Workspace role not found.")
         if role.preset:
-            raise PermissionDenied("Built-in workspace role presets cannot be edited or removed.")
+            if request.method != "PATCH" or set(request.data) != {"permissions"}:
+                raise PermissionDenied("Built-in role names, inheritance, and deletion are locked.")
+            from .feature_policy import FEATURE_KEYS, SIDEBAR_KEYS, surface_default
+            serializer = WorkspaceRoleSerializer(role, data=request.data, partial=True, context={"workspace": workspace})
+            serializer.is_valid(raise_exception=True)
+            values = serializer.validated_data["permissions"]
+            editable = set(FEATURE_KEYS + SIDEBAR_KEYS)
+            insights = {"view_delivery_insights", "manage_delivery_insights"}
+            if actor.role == WorkspaceMembership.Role.OWNER and role.preset != WorkspaceRole.Preset.DEVELOPER:
+                editable.update(insights)
+            if values.keys() - editable:
+                raise PermissionDenied("Built-in administrative privileges are locked.")
+            if any(enabled and key not in insights and not surface_default(key, role.preset) for key, enabled in values.items()):
+                raise PermissionDenied("This feature falls outside the built-in role's access scope.")
+            if values.get("manage_delivery_insights") and not values.get("view_delivery_insights"):
+                raise ValidationError({"permissions": "Enable View Performance Insights before enabling Manage."})
+            saved = {key: value for key, value in role.permissions.items() if key not in editable}
+            saved.update(values)
+            updated = serializer.save(permissions=saved)
+            record_audit(request, workspace, "workspace.role_updated", "role", updated.id, {"name": updated.name, "permissions": updated.permissions})
+            return Response(WorkspaceRoleSerializer(updated).data)
         if request.method == "DELETE":
             if role.memberships.exists() or role.child_roles.exists():
                 raise ValidationError("Reassign members and child roles before deleting this role.")
@@ -1132,14 +1154,17 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             if state_value == WorkspaceMembership.State.SUSPENDED and membership.state != WorkspaceMembership.State.SUSPENDED:
                 self._require_reassignment(self._open_tasks_for_member(workspace, membership.user))
             membership.state = state_value
-        update_fields = ["role", "state"]
+        update_fields = [field for field in ("role", "state") if field in request.data]
+        changed_details = []
         details = WorkspaceMemberDetailsSerializer(data=request.data)
         details.is_valid(raise_exception=True)
         for field, value in details.validated_data.items():
             if field == "employee_id" and value and workspace.memberships.exclude(pk=membership.pk).filter(employee_id__iexact=value).exists():
                 raise serializers.ValidationError({"employee_id": "This employee ID is already used in this workspace."})
-            setattr(membership, field, value)
-            update_fields.append(field)
+            if getattr(membership, field) != value:
+                setattr(membership, field, value)
+                update_fields.append(field)
+                changed_details.append(field)
         if "designation_id" in request.data:
             designation_id = serializers.UUIDField(allow_null=True).run_validation(request.data["designation_id"])
             membership.job_title = designation_label(workspace, designation_id) if designation_id else ""
@@ -1181,6 +1206,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             membership = _set_workspace_reporting_manager(workspace, "human", membership.user_id, manager_kind, manager_id, changed_by=request.user)
         record_audit(request, workspace, "workspace.member_updated", "membership", membership.id, {
             "email": membership.user.email, "role": membership.role, "state": membership.state,
+            "changed_details": changed_details,
             "custom_role_id": str(membership.custom_role_id) if membership.custom_role_id else None,
             "manager_id": str(membership.manager.user_id) if membership.manager_id else None,
             "manager_agent_id": str(membership.manager_agent_id) if membership.manager_agent_id else None,

@@ -77,7 +77,7 @@ def watched_tasks(request, member, mode=None):
     if selected.filter(whole_workspace=True).exists():
         inherited |= Q(work_list__isnull=True, list_memberships__isnull=True) | Q(work_list_id__in=portfolios(request, member, standard_only=True).values("pk"))
     boundary = Q(pk__in=selected.filter(task__isnull=False).values("task_id")) | (inherited & ~Q(pk__in=direct.values("task_id")))
-    return eligible_tasks(request, member).filter(boundary).distinct()
+    return eligible_tasks(request, member).filter(boundary, visible_task_filter(request, member.workspace)).distinct()
 
 
 class GrantInput(serializers.Serializer):

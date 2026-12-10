@@ -70,6 +70,7 @@ class AgentAssigneeAllocationsField(serializers.Field):
 
 
 class TaskSerializer(serializers.ModelSerializer):
+    work_list_name = serializers.CharField(source="work_list.name", read_only=True, allow_null=True)
     owner_id = serializers.UUIDField(source="owner.id", read_only=True)
     team_id = serializers.PrimaryKeyRelatedField(source="team", queryset=Team.objects.none(), allow_null=True, required=False)
     team_name = serializers.CharField(source="team.name", read_only=True, allow_null=True)
@@ -112,7 +113,7 @@ class TaskSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = HomeTask
-        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "can_update_assigned_status", "completed_at", "priority", "task_type", "due_at", "scheduled_work_days", "planned_due_at", "actual_start_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "watcher_overrides", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
+        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "can_update_assigned_status", "completed_at", "priority", "task_type", "due_at", "scheduled_work_days", "planned_due_at", "actual_start_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "watcher_overrides", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_list_name", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
         read_only_fields = ("id", "owner_id", "completed_at", "actual_start_at", "planned_due_at", "progress_percent", "created_at", "updated_at")
 
     def get_subtasks(self, obj):
@@ -324,6 +325,7 @@ class TaskSerializer(serializers.ModelSerializer):
         visible_ids = self._visible_list_ids(instance.workspace)
         if visible_ids is not None and instance.work_list_id and instance.work_list_id not in visible_ids:
             data["work_list"] = None
+            data["work_list_name"] = None
             data["work_group"] = None
         if request:
             memberships = self.context.setdefault("_task_serializer_memberships", {})
@@ -388,6 +390,8 @@ class TaskSerializer(serializers.ModelSerializer):
             ])
         for predecessor in task.blocked_by.all():
             HomeTaskDependency.objects.get_or_create(predecessor=predecessor, successor=task)
+        from .task_assignment_email import notify_new_assignees
+        notify_new_assignees(task, set(task.assignees.values_list("pk", flat=True)))
         return task
 
     @transaction.atomic
@@ -399,6 +403,8 @@ class TaskSerializer(serializers.ModelSerializer):
         validated_data.pop("accountability_source", None)
         dependencies_changed = "blocked_by" in validated_data
         assignees_changed = "assignees" in validated_data
+        if assignees_changed:
+            HomeTask.objects.select_for_update(of=("self",)).only("pk").get(pk=instance.pk)
         previous_assignee_ids = set(instance.assignees.values_list("id", flat=True)) if assignees_changed else set()
         allocations = validated_data.pop("assignee_allocations", None)
         agents_changed = "agent_assignee_ids" in validated_data
@@ -409,7 +415,8 @@ class TaskSerializer(serializers.ModelSerializer):
             self._save_assignee_allocations(task, allocations)
         if agents_changed or agent_allocations is not None:
             self._save_agent_assignments(task, agent_ids if agents_changed else None, agent_allocations)
-        assignment_changed = assignees_changed and previous_assignee_ids != set(task.assignees.values_list("id", flat=True))
+        current_assignee_ids = set(task.assignees.values_list("id", flat=True)) if assignees_changed else set()
+        assignment_changed = assignees_changed and previous_assignee_ids != current_assignee_ids
         self._apply_accountability(
             task, requested_accountable, requested_source,
             explicit=accountability_explicit or requested_source is not None,
@@ -421,6 +428,9 @@ class TaskSerializer(serializers.ModelSerializer):
             task.predecessor_edges.exclude(predecessor_id__in=predecessor_ids).delete()
             for predecessor in task.blocked_by.all():
                 HomeTaskDependency.objects.get_or_create(predecessor=predecessor, successor=task)
+        if assignment_changed:
+            from .task_assignment_email import notify_new_assignees
+            notify_new_assignees(task, current_assignee_ids - previous_assignee_ids)
         return task
 
     def _apply_accountability(self, task, requested_membership, requested_source, *, explicit, assignment_changed, reason):
@@ -1102,8 +1112,19 @@ class MeetingActionItemSerializer(serializers.ModelSerializer):
     def get_reviewers_detail(self, obj):
         return [{"id": str(member.id), "name": member.full_name or member.email, "email": member.email} for member in obj.reviewers.all()]
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data["linked_task"] is None:
+            data["task"] = None
+        return data
+
     def get_linked_task(self, obj):
         if not obj.task_id:
+            return None
+        request = self.context.get("request")
+        if request and not HomeTask.objects.filter(
+            visible_task_filter(request, obj.meeting.workspace), pk=obj.task_id, archived_at__isnull=True,
+        ).exists():
             return None
         return {"id": str(obj.task_id), "title": obj.task.title, "status": obj.task.status, "due_at": obj.task.due_at, "completed_at": obj.task.completed_at, "progress_percent": obj.task.progress_percent}
 

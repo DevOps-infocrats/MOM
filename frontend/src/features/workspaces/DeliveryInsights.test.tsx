@@ -30,6 +30,46 @@ function renderInsights() {
 describe('Performance Insights', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('filters target bars by team and person, with no invented rating for unscored employees', async () => {
+    vi.mocked(http.get).mockResolvedValue({data:{can_manage:false,tasks:[],members:[],commitments:[],
+      chart_as_of:'2026-12-10T18:00:00Z',
+      profiles:[{...profile,team_ids:['a']},{...second,team_ids:['b']}],
+      teams:[{id:'a',name:'Design team'},{id:'b',name:'Operations team'}],
+      activity_tasks:[{...activity,due_at:'2026-12-08T10:00:00Z',completed_at:'2026-12-08T12:00:00Z'},
+        {...untracked,due_at:'2026-12-09T10:00:00Z',people:[{id:'m2',roles:['Assignee']}]}],
+    }})
+    renderInsights()
+    fireEvent.click(await screen.findByRole('button',{name:'Target bars'}))
+    const graph=within(screen.getByRole('region',{name:'Target bars: task completion by employee'}))
+    expect(graph.getByText('84 / 100')).toBeVisible()
+    expect(graph.getByRole('button',{name:/Other Member/})).toHaveTextContent('Not scored')
+    expect(graph.getByText('1 of 1 completed')).toBeVisible()
+    fireEvent.change(screen.getByRole('combobox',{name:'Filter by team'}),{target:{value:'b'}})
+    expect(graph.queryByText('Demo User')).toBeNull()
+    expect(graph.getByText('Other Member')).toBeVisible()
+    fireEvent.change(screen.getByRole('combobox',{name:'Filter by team'}),{target:{value:''}})
+    fireEvent.change(screen.getByRole('combobox',{name:'Filter by person'}),{target:{value:'m'}})
+    expect(graph.queryByText('Other Member')).toBeNull()
+  })
+
+  it('shows distinct responsibilities and the recorded audit events for the selected task', async () => {
+    vi.mocked(http.get).mockImplementation(async url=>{
+      if(String(url).endsWith('/activity/'))return {data:[{id:'audit-1',label:'Status changed',details:'Assigned to In progress',actor_name:'Demo User',created_at:'2026-12-09T11:00:00Z'}]}
+      if(String(url).includes('/home/tasks/'))return {data:{...task,description:'Approved design handoff',priority:'HIGH',team_name:'Design team',progress_percent:50}}
+      return {data:{can_manage:false,tasks:[],members:[],commitments:[commitment],profiles:[profile],
+        activity_tasks:[{...activity,people:[{id:'m',roles:['Assignee','Accountable']}]}]}}
+    })
+    renderInsights()
+    fireEvent.click(await screen.findByRole('button',{name:/Demo User/}))
+    fireEvent.click(screen.getByRole('button',{name:/Design/}))
+    const detail=within(screen.getByRole('dialog',{name:'Design'}))
+    expect(await detail.findByText('Approved design handoff')).toBeVisible()
+    expect(detail.getByText('50%')).toBeVisible()
+    expect(within(detail.getByRole('region',{name:'Audit trail'})).getByText('Assigned to In progress')).toBeVisible()
+    expect(detail.getAllByText('Assignee').some(node=>node.classList.contains('assignee'))).toBe(true)
+    expect(detail.getAllByText('Accountable').some(node=>node.classList.contains('accountable'))).toBe(true)
+  })
+
   it('opens a person card, then opens a task card with its scoring explanation and no manager actions', async () => {
     mount()
     fireEvent.click(await screen.findByRole('button', {name:/Demo User/}))
@@ -48,7 +88,7 @@ describe('Performance Insights', () => {
 
   it('supports searching the people table and opening an untracked task in list view', async () => {
     mount()
-    fireEvent.click(await screen.findByRole('button', {name:'List'}))
+    fireEvent.click(await screen.findByRole('button', {name:'Detailed'}))
     fireEvent.change(screen.getByRole('searchbox', {name:'Search people'}), {target:{value:'other'}})
     const roster = within(screen.getByRole('table'))
     expect(roster.queryByText('Demo User')).toBeNull()
@@ -60,6 +100,48 @@ describe('Performance Insights', () => {
     fireEvent.click(detail.getByRole('button', {name:'Close Review migration'}))
     fireEvent.click(screen.getByRole('button', {name:'All people'}))
     expect(screen.getByRole('searchbox', {name:'Search people'})).toHaveValue('other')
+  })
+
+  it('filters people by commitment status and clears a combined search', async () => {
+    mount()
+    const filters=within(await screen.findByRole('group',{name:'Filter people by commitment status'}))
+    fireEvent.click(filters.getByRole('button',{name:/Needs review/}))
+    expect(screen.getByText('1 of 2 people')).toBeVisible()
+    expect(screen.queryByRole('button',{name:/Other Member/})).toBeNull()
+    fireEvent.change(screen.getByRole('searchbox',{name:'Search people'}),{target:{value:'Other'}})
+    expect(screen.getByRole('heading',{name:'No matching people'})).toBeVisible()
+    fireEvent.click(screen.getByRole('button',{name:'Clear filters'}))
+    expect(screen.getByRole('button',{name:/Other Member/})).toHaveTextContent('Not scored')
+  })
+
+  it('draws scatter dots and trend lines without a task-count fallback', async () => {
+    vi.mocked(http.get).mockResolvedValue({data:{can_manage:false,tasks:[],members:[],chart_as_of:'2026-12-10T18:00:00Z',
+      commitments:Array.from({length:5},(_,i)=>({...commitment,id:i+1,score:80,handoff_at:'2026-12-08T11:00:00Z'})),
+      profiles:[profile,second],activity_tasks:[{...activity,due_at:'2026-12-08T09:00:00Z',completed_at:'2026-12-08T10:00:00Z'}]}})
+    renderInsights()
+    const graph=within(await screen.findByRole('region',{name:'Scatter: delivery score versus task completion'}))
+    expect(graph.getByRole('button',{name:'Demo User: 100%, 84 / 100'})).toBeVisible()
+    expect(graph.getByText('Average: 100% completion · 84 / 100 delivery score')).toBeVisible()
+    expect(graph.getByText('1 without both metrics aren’t plotted.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button',{name:'Trend'}))
+    expect(screen.getByRole('region',{name:'Trend: completion and delivery score over time'})).toBeVisible()
+    fireEvent.change(screen.getByRole('combobox',{name:'Trend period'}),{target:{value:'month'}})
+    expect(screen.getByRole('group',{name:'Average delivery score trend'})).toBeVisible()
+    fireEvent.click(screen.getByText('View trend data'))
+    expect(screen.getByText('80 / 100')).toBeVisible()
+  })
+
+  it('keeps unrated employees in target bars and explains empty scatter plots', async () => {
+    vi.mocked(http.get).mockResolvedValue({data:{can_manage:false,tasks:[],members:[],commitments:[],
+      profiles:[second],activity_tasks:[]}})
+    renderInsights()
+    expect(await screen.findByRole('region',{name:'Target bars: task completion by employee'})).toBeVisible()
+    expect(screen.queryByText('People in view')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button',{name:'Scatter'}))
+    expect(screen.getByText('No employees have both metrics in this view.')).toBeVisible()
+    fireEvent.click(screen.getByRole('button',{name:'View target bars'}))
+    fireEvent.click(screen.getByRole('button',{name:/Other Member/}))
+    expect(screen.getByText('Approved dependency wait')).toBeVisible()
   })
 
   it('preserves the wait review workflow for managers', async () => {

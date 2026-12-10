@@ -38,6 +38,36 @@ class OperationalRoleTests(APITestCase):
                                      {"custom_role_id": str(other_role.id)}, format="json")
         self.assertEqual(response.status_code, 400)
 
+    def test_developer_visibility_is_editable_without_widening_scope(self):
+        role = self.presets["DEVELOPER"]
+        url = f"{self.base}/roles/{role.pk}/"
+        result = self.client.patch(url, {"permissions": {"show_inbox": False, "use_tasks": False}}, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        role.refresh_from_db()
+        self.assertFalse(role.permissions["show_inbox"])
+        self.assertFalse(role.permissions["use_tasks"])
+        self.assertTrue(role.permissions["comment_tasks"])
+        for blocked in ("use_chat", "manage_roles", "view_delivery_insights"):
+            self.assertEqual(self.client.patch(url, {"permissions": {blocked: True}}, format="json").status_code, 403)
+        self.member.custom_role = role
+        self.member.save()
+        self.client.force_authenticate(self.actor)
+        self.assertEqual(self.client.patch(url, {"permissions": {"show_inbox": True}}, format="json").status_code, 403)
+
+    def test_owner_can_enable_insights_for_management_without_implicit_access(self):
+        role = self.presets["MANAGEMENT"]
+        self.assertEqual(self.assign("MANAGEMENT").status_code, 200)
+        url = f"{self.base}/roles/{role.pk}/"
+        self.assertEqual(self.client.patch(url, {"permissions": {"manage_delivery_insights": True}}, format="json").status_code, 400)
+        result = self.client.patch(url, {"permissions": {"view_delivery_insights": True}}, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        self.member.refresh_from_db()
+        self.assertTrue(self.member.has_permission("view_delivery_insights"))
+        self.assertFalse(self.member.has_permission("manage_delivery_insights"))
+        self.client.force_authenticate(self.actor)
+        self.assertEqual(self.client.get(f"{self.base}/delivery-insights/").status_code, 200)
+        self.assertEqual(self.client.patch(url, {"permissions": {"view_delivery_insights": True}}, format="json").status_code, 403)
+
     def test_management_receives_workspace_permissions_not_portal_permissions(self):
         self.assertEqual(self.assign("MANAGEMENT").status_code, 200)
         self.client.force_authenticate(self.actor)

@@ -32,7 +32,12 @@ export function TaskCreateDialog({ workspace, portfolio, parentTitle, busy, canS
 
   return (
     <dialog ref={ref} className="task-create-dialog" aria-labelledby="new-task-heading" aria-describedby="new-task-context"
-      onCancel={event => { event.preventDefault(); if (!busy) onClose() }}>
+      onCancel={event => { event.preventDefault(); if (!busy) onClose() }}
+      onMouseDown={event => {
+        if (busy || event.target!==event.currentTarget) return
+        const bounds=event.currentTarget.getBoundingClientRect()
+        if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)onClose()
+      }}>
       <form onSubmit={onSubmit} aria-busy={busy}>
         <header className="task-create-heading">
           <div className="task-create-mark"><ListTodo size={21} aria-hidden="true" /></div>

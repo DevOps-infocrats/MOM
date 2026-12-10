@@ -79,12 +79,14 @@ class ProjectPlannerTests(APITestCase):
         task_id=t.data["id"]
         task_path=path+f"tasks/{task_id}/"
         self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.call("get",task_path).status_code,404)
+        self.assertEqual(self.call("get",path+"tasks/").data["results"],[])
+        self.assertEqual(self.call("get",f"/api/v1/home/tasks/{task_id}/").status_code,404)
+        self.client.force_authenticate(self.member)
         view=self.call("get",task_path)
         self.assertEqual(view.status_code,200,view.data)
-        self.assertFalse(view.data["can_update_status"])
-        self.assertEqual(self.call("patch",task_path,{"status":"IN_PROGRESS"},etag=view["ETag"]).status_code,403)
+        self.assertTrue(view.data["can_update_status"])
         self.assertEqual(self.call("patch",f"/api/v1/home/tasks/{task_id}/",{"title":"Cross edit"}).status_code,403)
-        self.client.force_authenticate(self.member)
         self.assertEqual(self.call("patch",task_path,{"title":"Not allowed"},etag=view["ETag"]).status_code,403)
         updated=self.call("patch",task_path,{"status":"IN_PROGRESS"},etag=view["ETag"])
         self.assertEqual(updated.status_code,200,updated.data)
@@ -96,6 +98,23 @@ class ProjectPlannerTests(APITestCase):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.call("get",path,workspace=self.other_workspace).status_code,404)
         self.assertEqual(self.call("get",path).status_code,403)
+
+    def test_assigned_subtask_is_visible_without_its_unassigned_parent(self):
+        path=self.get_path(self.create())
+        self.grant(path,self.member_link,"MEMBER")
+        self.grant(path,self.viewer_link,"MANAGER")
+        parent=self.task(path,"Hidden parent")
+        child=self.task(path,"Assigned child",parent_task_id=str(parent.data["id"]),
+                        assignee_user_ids=[str(self.member.pk)])
+        self.client.force_authenticate(self.member)
+        tasks=self.call("get",path+"tasks/").data["results"]
+        self.assertEqual([row["id"] for row in tasks],[child.data["id"]])
+        self.assertIsNone(tasks[0]["parent_task_id"])
+        home=child.data["home_list_id"]
+        wbs=self.call("get",path+f"wbs/?parent_kind=LIST&parent_id={home}").data["results"]
+        self.assertEqual([(row["id"],row["parent_id"]) for row in wbs],[(child.data["id"],home)])
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(len(self.call("get",path+"tasks/").data["results"]),2)
 
     def test_wbs_phase_list_subtask_and_cycle(self):
         path=self.get_path(self.create())

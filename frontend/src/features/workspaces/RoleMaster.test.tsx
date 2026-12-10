@@ -20,14 +20,41 @@ describe('Role Master',()=>{
     vi.clearAllMocks()
     vi.mocked(workspaceApi.roles).mockResolvedValue([builtIn,custom])
   })
+  it('keeps Save outside the permission scroller and resets scroll when switching sections',async()=>{
+    open()
+    fireEvent.click(await screen.findByRole('button',{name:/Team Lead/}))
+    const list=screen.getByRole('region',{name:'Scrollable permissions'})
+    const nav=screen.getByRole('navigation',{name:'Permission modules'})
+    expect(within(list).queryByRole('button',{name:'Save changes'})).not.toBeInTheDocument()
+    list.scrollTop=180
+    fireEvent.click(within(nav).getByRole('button',{name:/Sidebar visibility/}))
+    expect(list.scrollTop).toBe(0)
+    expect(within(list).getByRole('checkbox',{name:'Allow Show Inbox'})).toBeChecked()
+    expect(within(list).queryByRole('checkbox',{name:'Allow Inbox access'})).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('checkbox',{name:'Allow Show Inbox'}))
+    expect(screen.getByRole('button',{name:'Save changes'})).toBeEnabled()
+    fireEvent.click(screen.getByRole('button',{name:'Discard edits'}))
+    expect(within(list).getByRole('checkbox',{name:'Allow Show Inbox'})).toBeChecked()
+  })
   it('shows built-in policies without exposing edit or delete controls',async()=>{
     open()
     expect(screen.queryByRole('form',{name:'Role privileges'})).not.toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button',{name:/Management/}))
     const form=await screen.findByRole('form',{name:'Role privileges'})
-    expect(within(form).getByText('Built-in permissions are fixed.')).toBeInTheDocument()
+    expect(within(form).getByText(/The built-in role scope stays fixed/)).toBeInTheDocument()
     expect(within(form).queryByRole('button',{name:'Delete role'})).not.toBeInTheDocument()
     expect(within(form).getByRole('checkbox',{name:'Allow Members'})).toBeDisabled()
+  })
+  it('saves safe built-in visibility and Performance Insights without changing protected grants',async()=>{
+    open()
+    vi.mocked(workspaceApi.updateRole).mockResolvedValue({...builtIn,permissions:{manage_members:true,show_inbox:false,view_delivery_insights:true}})
+    fireEvent.click(await screen.findByRole('button',{name:/Management/}))
+    fireEvent.click(screen.getByRole('checkbox',{name:'Allow Show Inbox'}))
+    fireEvent.click(screen.getByRole('checkbox',{name:'Allow View Performance Insights'}))
+    fireEvent.click(screen.getByRole('button',{name:'Save changes'}))
+    await waitFor(()=>expect(workspaceApi.updateRole).toHaveBeenCalledWith('ws','management',{
+      permissions:{show_inbox:false,view_delivery_insights:true},
+    }))
   })
   it('edits custom role overrides with explicit allow, deny and inherit',async()=>{
     open()

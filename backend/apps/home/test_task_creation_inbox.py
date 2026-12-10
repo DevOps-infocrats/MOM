@@ -1,6 +1,10 @@
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core import mail
+from django.db import transaction
+from django.test import override_settings
+from urllib.parse import parse_qs, urlsplit
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -37,14 +41,15 @@ class TaskCreationInboxTests(APITestCase):
         }, format="json")
         self.assertEqual(result.status_code, 201, result.data)
         task_id = result.data["id"]
-        for user in (self.owner, self.assignee, self.reviewer):
+        for user in (self.owner, self.assignee):
             [row] = self.inbox(user)
             self.assertEqual(row["task_id"], task_id)
             self.assertEqual(row["state"], HomeInboxItem.State.PRIMARY)
             self.assertEqual(row["kind"], HomeInboxItem.Kind.TASK_CREATED)
             self.assertFalse(row["is_read"])
+        self.assertEqual(self.inbox(self.reviewer), [])
         self.assertEqual(self.inbox(self.other), [])
-        self.assertEqual(enqueue.call_count, 3)
+        self.assertEqual(enqueue.call_count, 2)
         HomeTask.objects.filter(pk=task_id).update(archived_at=timezone.now())
         self.assertEqual(self.inbox(self.assignee), [])
 
@@ -70,3 +75,56 @@ class TaskCreationInboxTests(APITestCase):
         self.assertEqual(row["id"], str(item.pk))
         self.assertEqual(self.client.post(f"/api/v1/home/inbox/{item.pk}/read/", {"is_read": True}, format="json").status_code, 200)
         self.assertEqual(self.client.post(f"/api/v1/home/inbox/{other.pk}/read/", {"is_read": True}, format="json").status_code, 404)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                       TASK_ASSIGNMENT_EMAIL_ENABLED=True, TASK_ASSIGNMENT_EMAIL_URL="https://workday.example.test")
+    def test_assignment_email_contains_a_safe_task_link_and_only_notifies_new_people(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            result = self.client.post("/api/v1/home/tasks/", {
+                "title": "Review <Q4>", "assignee_ids": [str(self.assignee.pk)],
+                "reviewer_ids": [str(self.reviewer.pk)], "accountable_person_id": str(self.owner.pk),
+                "accountability_source": "MANUAL",
+            }, format="json")
+        self.assertEqual(result.status_code, 201, result.data)
+        [message] = mail.outbox
+        self.assertEqual(message.from_email, "Workday Support <workday.Support@infocrats.tech>")
+        self.assertEqual(message.to, [self.assignee.email])
+        text_url = next(line for line in message.body.splitlines() if line.startswith("https://"))
+        self.assertEqual(urlsplit(text_url).path, "/workspace/inbox")
+        self.assertEqual(parse_qs(urlsplit(text_url).query), {
+            "state": ["PRIMARY"], "task": [result.data["id"]], "workspace": [str(self.workspace.pk)],
+        })
+        self.assertRegex(message.alternatives[0].content, r'<a href="[^"]+">Review &lt;Q4&gt;</a>')
+        endpoint = f"/api/v1/home/tasks/{result.data['id']}/"
+        with self.captureOnCommitCallbacks(execute=True):
+            renamed = self.client.patch(endpoint, {"title": "New name"}, format="json")
+            same = self.client.patch(endpoint, {"assignee_ids": [str(self.assignee.pk)]}, format="json")
+            reassigned = self.client.patch(endpoint, {"assignee_ids": [str(self.other.pk)]}, format="json")
+        for response in (renamed, same, reassigned):
+            self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([entry.to for entry in mail.outbox], [[self.assignee.email], [self.other.email]])
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                       TASK_ASSIGNMENT_EMAIL_ENABLED=True, TASK_ASSIGNMENT_EMAIL_URL="https://workday.example.test")
+    def test_rolled_back_assignment_never_sends_mail(self):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with transaction.atomic():
+                result = self.client.post("/api/v1/home/tasks/", {
+                    "title": "Rolled back", "assignee_ids": [str(self.assignee.pk)],
+                    "accountable_person_id": str(self.owner.pk), "accountability_source": "MANUAL",
+                }, format="json")
+                self.assertEqual(result.status_code, 201, result.data)
+                transaction.set_rollback(True)
+        self.assertEqual(callbacks, [])
+        self.assertEqual(getattr(mail, "outbox", []), [])
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                       TASK_ASSIGNMENT_EMAIL_ENABLED=True, TASK_ASSIGNMENT_EMAIL_URL="http://localhost:5173")
+    def test_unsafe_local_link_never_sends_mail(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post("/api/v1/home/tasks/", {
+                "title": "Only visible locally", "assignee_ids": [str(self.assignee.pk)],
+                "accountable_person_id": str(self.owner.pk), "accountability_source": "MANUAL",
+            }, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(getattr(mail, "outbox", []), [])

@@ -1,10 +1,10 @@
-import {renderHook} from '@testing-library/react'
+import {fireEvent, render, renderHook, screen} from '@testing-library/react'
 import {beforeEach, describe, expect, it, vi} from 'vitest'
 import {toast} from 'sonner'
-import {markTaskAlertSeen, taskAlertKey, useTaskInboxAlerts} from './taskInboxAlerts'
+import {markTaskAlertSeen, showTaskAlert, taskAlertKey, useTaskInboxAlerts} from './taskInboxAlerts'
 import type {InboxItem} from './homeService'
 
-vi.mock('sonner', () => ({toast: vi.fn()}))
+vi.mock('sonner', () => ({toast: Object.assign(vi.fn(), {dismiss: vi.fn()})}))
 
 const key = taskAlertKey('user-1', 'workspace-1')
 const item = (id: string, patch: Partial<InboxItem> = {}): InboxItem => ({
@@ -23,15 +23,26 @@ describe('task creation alerts', () => {
     const recent = item('recent')
     rerender({rows:[recent, old, item('cleared', {state:'CLEARED'}), item('read', {is_read:true}), item('general', {kind:'GENERAL'})]})
     expect(toast).toHaveBeenCalledTimes(1)
-    expect(toast).toHaveBeenCalledWith('Task created', expect.objectContaining({position:'bottom-right', description:'Documentation'}))
-    const [, args] = vi.mocked(toast).mock.calls[0]
-    const action = args?.action
-    if (action && typeof action === 'object' && 'onClick' in action) {
-      action.onClick({} as Parameters<typeof action.onClick>[0])
-    }
+    expect(toast).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({position:'bottom-right', description:'Task created'}))
+    const [title] = vi.mocked(toast).mock.calls[0]
+    render(typeof title==='function'?title():title)
+    fireEvent.click(screen.getByRole('button', {name:'Open task: Documentation'}))
     expect(open).toHaveBeenCalledWith(recent)
     rerender({rows:[recent]})
     expect(toast).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts the task name on the clickable pop-up and dismisses it after opening', () => {
+    const open = vi.fn()
+    showTaskAlert({taskName:'  Test for email Workday  ', eventLabel:'Subtask created', id:'workday:task-1', open})
+    const [link, options] = vi.mocked(toast).mock.calls[0]
+    render(typeof link==='function'?link():link)
+    const button = screen.getByRole('button', {name:'Open task: Test for email Workday'})
+    expect(button).toHaveTextContent('Test for email Workday')
+    expect(options).toMatchObject({description:'Subtask created', id:'workday:task-1'})
+    fireEvent.click(button)
+    expect(open).toHaveBeenCalledOnce()
+    expect(toast.dismiss).toHaveBeenCalledWith('workday:task-1')
   })
 
   it('does not repeat the immediate success toast from task creation', () => {

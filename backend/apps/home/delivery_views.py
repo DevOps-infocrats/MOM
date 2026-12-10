@@ -11,7 +11,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.workspaces.models import WorkspaceMembership
+from apps.workspaces.models import TeamMembership, WorkspaceMembership
 
 from .access import visible_task_filter
 from .delivery_models import DeliveryCommitment, DeliveryWait
@@ -218,7 +218,7 @@ def delivery_insights(request, workspace_id):
     by_user = {member.user_id: member for member in members}
     activity = []
     options = []
-    browse_tasks = tasks.filter(Q(completed_at__isnull=True) | Q(completed_at__gte=since)).order_by("title").prefetch_related("assignees", "reviewers").select_related("accountable_membership")
+    browse_tasks = tasks.filter(Q(completed_at__isnull=True) | Q(completed_at__gte=since) | Q(due_at__gte=since)).order_by("title").prefetch_related("assignees", "reviewers").select_related("accountable_membership")
     for task in browse_tasks:
         assigned = [person.pk for person in task.assignees.all()]
         reviewers = [person.pk for person in task.reviewers.all()]
@@ -238,7 +238,7 @@ def delivery_insights(request, workspace_id):
             activity.append({
                 "id": task.pk, "title": task.title, "status": task.status, "due_at": task.due_at,
                 "planned_minutes": task.planned_duration_minutes, "actual_start_at": task.actual_start_at,
-                "completed_at": task.completed_at, "people": [{"id": key, "roles": roles} for key, roles in links.items()],
+                "completed_at": task.completed_at, "created_at": task.created_at, "people": [{"id": key, "roles": roles} for key, roles in links.items()],
             })
     visible_members = set(by_user[uid].pk for uid in by_user) if manage else {actor.pk}
     visible_members.update(person["id"] for task in activity for person in task["people"])
@@ -250,8 +250,21 @@ def delivery_insights(request, workspace_id):
         scores = profile.pop("scores")
         profile["scored"] = len(scores)
         profile["score"] = int(sum(scores) / len(scores) + 0.5) if len(scores) >= 5 else None
+    team_options = {}
+    if actor.has_permission("use_teams"):
+        links = TeamMembership.objects.filter(team__workspace=workspace, membership__workspace=workspace,
+                                                membership_id__in=group.keys(),
+                                                membership__state=WorkspaceMembership.State.ACTIVE)
+        if not (manage or actor.has_permission("manage_teams")):
+            links = links.filter(team_id__in=TeamMembership.objects.filter(membership=actor).values("team_id"))
+        for member_id, team_id, team_name in links.values_list("membership_id", "team_id", "team__name"):
+            if member_id in group:
+                group[member_id].setdefault("team_ids", []).append(team_id)
+                team_options[team_id] = team_name
     response = Response({
-        "can_manage": manage, "commitments": rows,
+        "can_manage": manage, "commitments": rows, "chart_as_of": now,
+        "teams": [{"id": team_id, "name": team_options[team_id]}
+                  for team_id in sorted(team_options, key=lambda key: (team_options[key].casefold(), str(key)))],
         "profiles": sorted(group.values(), key=lambda p: p["name"].casefold()),
         "tasks": options, "activity_tasks": activity,
         "members": [{"id": m.pk, "name": display_name(m), "user_id": m.user_id} for m in members] if manage else [],

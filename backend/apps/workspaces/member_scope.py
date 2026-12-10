@@ -5,7 +5,7 @@ _READ = {
     "workspace-detail", "workspace-priority-colors",
     "space-list", "space-detail", "space-statuses", "folder-list", "folder-detail",
     "work-list-list", "work-list-detail", "work-list-statuses", "group-list", "group-detail",
-    "home-task-list", "home-task-detail", "home-task-status-list", "home-task-work-items",
+    "home-global-search", "home-task-list", "home-task-detail", "home-task-status-list", "home-task-work-items",
     "home-task-brd", "home-task-download-brd",
 }
 

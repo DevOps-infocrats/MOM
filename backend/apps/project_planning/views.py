@@ -23,7 +23,7 @@ from .serializers import (EmptyInput, GrantInput, OwnerInput, ProjectCreate, Pro
                           TaskCreate, TaskPatch, WbsCreate, WbsMove)
 from .services import (MAX_DEPTH, PlannerError, actor, assert_open, bump, check_version,
                        cleaned, command, date_order, eligible_members, get_project,
-                       paginate, project_lists, projects_tasks, remember, require_manager,
+                       paginate, project_lists, project_task_roots, projects_tasks, remember, require_manager,
                        respond, version)
 
 PREFIX = "/api/v1/project-planning/projects/"
@@ -57,7 +57,10 @@ def task_payload(task, project, member, request):
     if role in MANAGE:
         request._project_planning_write = project.id
         editable = can_access_scope(request, task.work_list, write=True)
-    return {"id":task.id,"project_id":project.id,"home_list_id":task.work_list_id,"parent_task_id":task.parent_id,
+    parent_id = task.parent_id
+    if parent_id and not projects_tasks(request, project).filter(pk=parent_id).exists():
+        parent_id = None
+    return {"id":task.id,"project_id":project.id,"home_list_id":task.work_list_id,"parent_task_id":parent_id,
             "title":task.title,"description":task.description,"status":task.status,"priority":task.priority,
             "assignee_user_ids":ids,"assignees":[{"id":user.id,"name":user.full_name or user.email} for user in task.assignees.all()],"estimate_minutes":task.time_estimate_minutes,"deadline_at":task.due_at,
             "tags":task.tags,"progress_percent":task.progress_percent,"planned_start_at":task.planned_start_at,
@@ -177,14 +180,16 @@ def deepest_subtask(task):
 
 def wbs_row(node, kind, project, request):
     if kind=="TASK":
-        return {"id":node.id,"kind":kind,"parent_id":node.parent_id or node.work_list_id,"title":node.title,
-                "task_id":node.id,"has_visible_children":projects_tasks(request,project).filter(parent_id=node.pk).exists()}
+        visible = projects_tasks(request, project)
+        parent_id = node.parent_id if node.parent_id and visible.filter(pk=node.parent_id).exists() else node.work_list_id
+        return {"id":node.id,"kind":kind,"parent_id":parent_id,"title":node.title,
+                "task_id":node.id,"has_visible_children":visible.filter(parent_id=node.pk).exists()}
     parent=getattr(node,"parent_id",getattr(node,"folder_id",None))
     return {"id":node.id,"kind":kind,"parent_id":None if parent==project.root_folder_id else parent,
             "title":node.name,"has_visible_children": (
                 project_lists(request,project).filter(folder_id=node.id).exists()
                 or any(descendant.parent_id==node.id for descendant,_depth in project_folders(request,project).values())
-            ) if kind=="PHASE" else projects_tasks(request,project).filter(work_list_id=node.id,parent_id__isnull=True).exists()}
+            ) if kind=="PHASE" else project_task_roots(projects_tasks(request, project)).filter(work_list_id=node.id).exists()}
 
 
 class ProjectViewSet(viewsets.ViewSet):
@@ -484,7 +489,7 @@ class ProjectViewSet(viewsets.ViewSet):
             pairs=[("TASK",row) for row in task_rows.filter(parent_id=parent.id).order_by(F("project_wbs_position").asc(nulls_last=True),"id")]
         elif kind=="LIST":
             home=get_object_or_404(lists,pk=parent_id)
-            pairs=[("TASK",row) for row in task_rows.filter(work_list=home,parent_id__isnull=True).order_by(F("project_wbs_position").asc(nulls_last=True),"id")]
+            pairs=[("TASK",row) for row in project_task_roots(task_rows).filter(work_list=home).order_by(F("project_wbs_position").asc(nulls_last=True),"id")]
         else:
             parent_id=parent_id or project.root_folder_id
             if parent_id not in folders:

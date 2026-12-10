@@ -54,3 +54,46 @@
 .overview-task-view-panel .overview-filter-chips{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;padding:8px 13px}
 .overview-filter-chips button{max-width:100%;overflow-wrap:anywhere;padding:5px 9px;border:1px solid var(--ov-line);border-radius:999px;color:var(--ov-ink);background:var(--ov-soft);font-size:12px}
 .overview-filter-chips .overview-clear-chips{margin-inline-start:auto;background:transparent}
+
+
+/* Content-height lanes with a status tint and a full-width quick-add action. */
+.overview-kanban.overview-kanban-new{--board-lane-min:192px;--board-lane-max:224px}
+.overview-kanban.overview-kanban-new .overview-kanban-scroll{grid-template-columns:repeat(var(--lane-count),minmax(var(--board-lane-min),var(--board-lane-max)));align-items:start;gap:8px;padding:4px 10px 12px}
+.overview-kanban.overview-kanban-new .overview-kanban-lane{--lane-surface:color-mix(in srgb,var(--lane-color,#67748c) 7%,var(--ov-surface,#fff));background:var(--lane-surface);min-height:0;height:auto;max-height:clamp(280px,72vh,780px);padding:0 6px 6px;border:1px solid color-mix(in srgb,var(--lane-color,#67748c) 12%,var(--ov-line,#dae2ef));border-radius:12px;scrollbar-width:thin;scroll-padding-top:44px}
+.overview-kanban.overview-kanban-new .overview-board-lane-header{background:var(--lane-surface);min-height:37px;padding:0;gap:6px}
+.overview-kanban.overview-kanban-new .overview-board-lane-header h3{background:transparent;padding:6px 0;gap:8px;font-size:12px}
+.overview-kanban-new .overview-lane-pill{min-width:0;display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;background:color-mix(in srgb,var(--lane-color,#67748c) 17%,var(--ov-surface,#fff));color:var(--ov-ink,#22314a);line-height:1.2}
+.overview-kanban-new .overview-lane-pill span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.overview-kanban-new .overview-kanban-lane .overview-lane-pill i{background:var(--lane-color,#67748c)!important;width:8px;height:8px;flex:none;margin:0}
+.overview-kanban.overview-kanban-new .overview-board-lane-header h3 small{margin:0;background:transparent;padding:0 2px;color:var(--ov-text,#54617a);font-weight:600;font-variant-numeric:tabular-nums}
+.overview-kanban.overview-kanban-new .overview-kanban-cards{gap:8px}
+.overview-kanban.overview-kanban-new .overview-kanban-cards article{gap:7px;padding:10px 11px;background:var(--ov-surface,#fff);border-radius:10px;border-color:color-mix(in srgb,var(--ov-line,#dae2ef) 76%,transparent);box-shadow:0 1px 2px #14213910}
+.overview-kanban.overview-kanban-new.is-compact{--board-lane-min:172px;--board-lane-max:198px}
+.overview-kanban.overview-kanban-new.is-compact .overview-kanban-cards{gap:5px}
+.overview-kanban.overview-kanban-new.is-compact .overview-kanban-cards article{gap:4px;padding:5px 7px;border-radius:8px}
+.overview-kanban-new.is-compact .overview-board-card-head .overview-kanban-task{font-size:13px;line-height:1.25}
+.overview-kanban-new.is-compact .overview-kanban-meta{font-size:11px;gap:3px 4px}
+.overview-kanban-new.is-compact .overview-board-person,.overview-kanban-new.is-compact .overview-board-due{padding:1px 3px}
+.overview-kanban-new.is-compact .overview-board-person i{width:15px;height:15px}
+.overview-kanban-new.is-compact .overview-board-add-row{min-height:30px;margin-top:4px}
+.overview-kanban-new .overview-board-card-head .overview-kanban-task{font-size:14px;font-weight:630;text-align:start}
+.overview-kanban-new .overview-kanban-meta{gap:5px;align-items:center}
+.overview-kanban-new :is(.overview-board-person,.overview-board-due,.overview-board-child-count){width:max-content;max-width:100%;min-width:0;flex:0 1 auto;font-weight:550}
+.overview-kanban-new .overview-board-person,.overview-kanban-new .overview-board-due{border:1px solid var(--ov-line,#dae2ef);border-radius:5px;padding:2px 5px}
+.overview-kanban-new .overview-board-person i{width:17px;height:17px}
+.overview-board-child-count{display:inline-flex;align-items:center;gap:5px;color:var(--ov-text,#54617a);font-size:11px}
+.overview-kanban-new .overview-board-add-row{display:flex;align-items:center;justify-content:flex-start;gap:6px;width:100%;min-height:34px;margin-top:5px;padding:4px 6px;border:0;border-radius:7px;background:transparent;color:var(--ov-ink,#22314a);font:inherit;font-size:13px;cursor:pointer}
+.overview-kanban-new .overview-board-add-row:hover,.overview-kanban-new .overview-kanban-lane.is-drop-target{background:color-mix(in srgb,var(--lane-color,#67748c) 14%,var(--ov-surface,#fff))}
+.overview-kanban-new .overview-board-add-row svg{color:var(--lane-color,#67748c)}
+.overview-kanban-new .overview-kanban-lane:focus-within{outline-offset:-2px}
+@media(max-width:760px){
+ .overview-kanban.overview-kanban-new{--board-lane-min:172px;--board-lane-max:196px}
+ .overview-kanban.overview-kanban-new .overview-kanban-scroll{padding-inline:10px}
+}
+
+.overview-kanban-new .overview-board-card-head .overview-kanban-task{display:block;width:100%;border:0;background:transparent;color:var(--ov-ink,#22314a);cursor:pointer;overflow-wrap:anywhere}
+.overview-kanban-new .overview-board-card-head .overview-kanban-task:hover{color:var(--ov-accent,#5645cb)}
+.overview-kanban-new .overview-lane-pill i{border-radius:50%}
+
+.overview-kanban-new .overview-kanban-cards article{cursor:pointer}
+.overview-kanban-new .overview-kanban-cards article[draggable=true]:active{cursor:grabbing}

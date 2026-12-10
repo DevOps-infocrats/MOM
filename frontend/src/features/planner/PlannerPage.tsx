@@ -100,7 +100,7 @@ export default function PlannerPage({workspace,userId,onOpenTask}:{workspace:Wor
   }
   return <div className="planner-page">
     <header className="planner-page-header">
-      <div><div className="planner-eyebrow">PERSONAL WORK PLAN</div><h1>Planner</h1><p>Decide what to work on and make time for it. Your task deadlines stay as they are.</p></div>
+      <div><div className="planner-eyebrow">PERSONAL WORK PLAN</div><h1>Planner</h1></div>
       <div className="planner-header-actions"><Link to="/workspace/my-tasks?view=all">My Tasks</Link><Link to="/workspace/meetings">Meetings</Link>
         <button type="button" className="planner-primary" onClick={()=>create()}><Plus size={16}/> New focus block</button></div>
     </header>

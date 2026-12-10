@@ -1,4 +1,5 @@
 """Default operational roles. No account is automatically assigned a preset."""
+from .feature_policy import FEATURE_KEYS, SIDEBAR_KEYS, surface_default
 from .models import DELIVERY_INSIGHTS_PERMISSION_KEYS, WORKSPACE_PERMISSION_KEYS, WorkspaceRole
 
 
@@ -19,4 +20,4 @@ def ensure_preset_roles(workspace_id, *, using):
             name = f"{base_name} (preset{count_suffix})"
             counter += 1
         roles.create(workspace_id=workspace_id, preset=code, name=name, description=description,
-                     permissions={key: key in abilities for key in WORKSPACE_PERMISSION_KEYS})
+                     permissions={key: surface_default(key, code) if key in (*FEATURE_KEYS, *SIDEBAR_KEYS) else key in abilities for key in WORKSPACE_PERMISSION_KEYS})

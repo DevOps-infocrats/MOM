@@ -1,0 +1,40 @@
+[data-sonner-toast].task-alert-toast {
+  border-inline-start: 3px solid #6c50d8;
+}
+
+[data-sonner-toast] .task-alert-open {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+[data-sonner-toast] .task-alert-open:hover span,
+[data-sonner-toast] .task-alert-open:focus-visible span {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+[data-sonner-toast] .task-alert-open:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.task-alert-open span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-alert-open svg {
+  flex: none;
+}

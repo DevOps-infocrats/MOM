@@ -77,3 +77,34 @@ class TaskAttachmentTests(APITestCase):
         response = self.client.post(self.tasks, {"title": "No files"}, format="json", **self.headers)
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(self.client.get(self.tasks + response.data["id"] + "/attachments/", **self.headers).data, [])
+
+    def test_existing_task_upload_uses_edit_permission_and_records_activity(self):
+        from apps.workspaces.models import WorkspaceMembership
+        task = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="Existing")
+        route = f"{self.tasks}{task.pk}/attachments/"
+        response = self.client.post(route, {"attachments": [SimpleUploadedFile("notes.txt", b"Notes")]},
+                                    format="multipart", **self.headers)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(task.attachments.get().uploaded_by, self.owner)
+        activity = self.client.get(f"{self.tasks}{task.pk}/activity/", **self.headers)
+        self.assertTrue(any(entry["label"] == "Files attached" and entry["details"] == "1 file" for entry in activity.data))
+        docs = self.client.get("/api/v1/home/docs/", {"q": "notes.txt"}, **self.headers)
+        self.assertEqual(docs.data["files"][0]["filename"], "notes.txt")
+        member = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, role="MEMBER",
+                                                     permission_overrides={"edit_tasks": False})
+        self.client.force_authenticate(member.user)
+        self.assertEqual(self.client.get(route, **self.headers).status_code, 200)
+        denied = self.client.post(route, {"attachments": [SimpleUploadedFile("blocked.txt", b"x")]},
+                                  format="multipart", **self.headers)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(task.attachments.count(), 1)
+
+    def test_records_real_task_date_change_not_unchanged_fields(self):
+        task = HomeTask.objects.create(workspace=self.workspace, owner=self.owner, title="Existing", description="Unchanged")
+        response = self.client.patch(f"{self.tasks}{task.pk}/", {
+            "description": "Unchanged", "priority": "HIGH", "due_at": "2027-01-05T10:00:00Z",
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 200, response.data)
+        rows = self.client.get(f"{self.tasks}{task.pk}/activity/", **self.headers).data
+        self.assertTrue(any(row["label"] == "Due date changed" for row in rows))
+        self.assertTrue(any(row["label"] == "Task updated" and row["details"] == "Priority" for row in rows))

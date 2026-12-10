@@ -85,15 +85,30 @@ class HomeTask(models.Model):
 
 class HomeTaskAttachment(models.Model):
     task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="attachments")
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    uploaded_at = models.DateTimeField(null=True, db_index=True)
     name = models.CharField(max_length=255)
     size = models.PositiveIntegerField()
     content = models.BinaryField(editable=False)
+
+
+class WorkspaceDocument(models.Model):
+    """A file stored directly in a workspace or its portfolio."""
+
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="documents")
+    portfolio = models.ForeignKey("hierarchy.WorkList", on_delete=models.CASCADE, null=True, blank=True, related_name="documents")
+    name = models.CharField(max_length=255)
+    size = models.PositiveIntegerField()
+    content = models.BinaryField(editable=False)
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    uploaded_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
 
 class HomeTaskBrdVersion(models.Model):
     """Immutable uploaded requirements documents for a task."""
 
     task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="brd_versions")
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
     version = models.PositiveIntegerField()
     name = models.CharField(max_length=255)
     size = models.PositiveIntegerField()

@@ -23,7 +23,7 @@ type Props = {
 type Draft = ManualWorkspaceMemberPayload & { custom_role_id?: string | null }
 type Changes = Parameters<typeof workspaceApi.updateMember>[2]
 const managerOf = (member: WorkspaceMember) => member.manager_agent_id ? 'agent:' + member.manager_agent_id : member.manager_id || ''
-const nameOf = (person: WorkspaceMember) => person.full_name || person.email
+const nameOf = (person: WorkspaceMember) => person.directory_name || person.full_name || person.email
 
 export default function ManualMemberWizard({ workspace, teams, targetTeam, member, people, roles, canManageRoles, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -31,8 +31,9 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
   const client = useQueryClient()
   const [step, setStep] = useState(0)
   const [draft, setDraft] = useState<Draft>({
-    full_name: member ? nameOf(member) : '', email: member?.email || '', phone_number: member?.phone_number || '',
+    full_name: member ? nameOf(member) : '', email: member?.contact_email || member?.email || '', phone_number: member?.phone_number || '',
     employee_id: member?.employee_id || '', department: member?.department || '', job_title: member?.job_title || '',
+    location: member?.location || '', employment_type: member?.employment_type || '', start_date: member?.start_date || null,
     role: member?.role === 'ADMIN' ? 'ADMIN' : 'MEMBER', team_id: targetTeam?.id || null,
     manager_user_id: member ? managerOf(member) : null,
   })
@@ -72,6 +73,14 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
   const canEditBaseRole = workspace.role === 'OWNER' && member?.role !== 'OWNER'
   const changes: Changes = {}
   if (member) {
+    const name = draft.full_name.trim()
+    if (name !== nameOf(member)) changes.directory_name = name === member.full_name ? '' : name
+    const contactEmail = draft.email.trim()
+    if (contactEmail !== (member.contact_email || member.email)) changes.contact_email = contactEmail === member.email ? '' : contactEmail
+    const location = draft.location?.trim() || ''
+    if (location !== (member.location || '')) changes.location = location
+    if ((draft.employment_type || '') !== (member.employment_type || '')) changes.employment_type = draft.employment_type || ''
+    if ((draft.start_date || null) !== (member.start_date || null)) changes.start_date = draft.start_date || null
     const employeeId = draft.employee_id?.trim() || ''
     if (employeeId !== (member.employee_id || '')) changes.employee_id = employeeId
     const phone = draft.phone_number?.trim() || ''
@@ -87,7 +96,7 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
   const manager = active.find(person => person.user_id === draft.manager_user_id)
   const query = search.trim().toLowerCase()
   const matches = active.filter(person =>
-    [person.full_name, person.email, person.employee_id, person.job_title]
+    [person.directory_name, person.contact_email, person.full_name, person.email, person.employee_id, person.job_title]
       .some(value => value?.toLowerCase().includes(query)))
   const managerRows = manager && !matches.includes(manager) ? [manager, ...matches] : matches
   const chooseManager = (id: string) => { patch({ manager_user_id: id || null }); setSearch('') }
@@ -129,6 +138,8 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
 
   const basicError = () => {
     if (member) {
+      if (draft.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim()))
+        return 'Enter a valid contact email address.'
       const phone = changes.phone_number
       if (phone && (!/^\+?[0-9 ()-]+$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))))
         return 'Enter a valid mobile number with 7 to 15 digits.'
@@ -206,12 +217,19 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
             </>}
           </>}
           <label><span className="manual-wizard-field-title">Employee ID {member ? <small>Optional</small> : <small aria-hidden="true">*</small>}</span><input required={!member} data-initial-focus={member ? true : undefined} maxLength={32} placeholder={member ? "No employee ID" : "Enter employee ID"} value={draft.employee_id} onChange={e => patch({ employee_id: e.target.value })}/></label>
-          <label><span className="manual-wizard-field-title">Full name{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} readOnly={Boolean(member)} data-initial-focus={!member ? true : undefined} maxLength={180} autoComplete="name" value={draft.full_name} onChange={e => patch({ full_name: e.target.value })}/></label>
-          <label><span className="manual-wizard-field-title">Email address{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} readOnly={Boolean(member)} type="email" maxLength={254} autoComplete="email" value={draft.email} onChange={e => patch({ email: e.target.value })}/></label>
+          <label><span className="manual-wizard-field-title">Full name{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} data-initial-focus={!member ? true : undefined} maxLength={180} autoComplete="name" value={draft.full_name} onChange={e => patch({ full_name: e.target.value })}/></label>
+          <label><span className="manual-wizard-field-title">{member ? 'Contact email address' : 'Email address'}{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} type="email" maxLength={254} autoComplete="email" value={draft.email} onChange={e => patch({ email: e.target.value })}/></label>
           <label><span className="manual-wizard-field-title">Mobile number{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} type="tel" maxLength={25} autoComplete="tel" placeholder="+91 98765 43210" value={draft.phone_number} onChange={e => patch({ phone_number: e.target.value })}/></label>
-          {member ? <p className="manual-wizard-hint">Name and email are account-wide. The mobile number here is a workspace contact number, not the OTP login number. Manage team memberships from Teams.</p> : targetTeam ? <label>Team<input value={targetTeam.name} readOnly/></label> : !restrictedScope && <label><span className="manual-wizard-field-title">Team <small>Optional</small></span><select value={draft.team_id || ''} onChange={e => patch({ team_id: e.target.value || null })}>
+          {member ? <p className="manual-wizard-hint">Name, email and mobile edits apply to this workspace directory only. They do not change sign-in or password recovery. Clear name or email to show the account value again.</p> : targetTeam ? <label>Team<input value={targetTeam.name} readOnly/></label> : !restrictedScope && <label><span className="manual-wizard-field-title">Team <small>Optional</small></span><select value={draft.team_id || ''} onChange={e => patch({ team_id: e.target.value || null })}>
             <option value="">No team yet</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>}
           <label><span className="manual-wizard-field-title">Department <small>Optional</small></span><input maxLength={120} value={draft.department || ''} onChange={e => patch({ department: e.target.value })}/></label>
+          {member && <>
+            <label>Location<input maxLength={120} value={draft.location || ''} onChange={e => patch({ location: e.target.value })}/></label>
+            <label>Employment type<select value={draft.employment_type || ''} onChange={e => patch({ employment_type: e.target.value as Draft['employment_type'] })}>
+              <option value="">Not set</option><option value="FULL_TIME">Full time</option><option value="PART_TIME">Part time</option><option value="CONTRACT">Contract</option><option value="INTERN">Intern</option><option value="TEMPORARY">Temporary</option>
+            </select></label>
+            <label>Start date<input type="date" value={draft.start_date || ''} onChange={e => patch({ start_date: e.target.value || null })}/></label>
+          </>}
         </div>}
         {step === 1 && <div className="manual-wizard-grid">
           <label>Workspace role<select disabled={restrictedScope || Boolean(member?.access_scope) || (Boolean(member) && !canEditBaseRole)} value={draft.role} onChange={e => patch({ role: e.target.value as Draft['role'], custom_role_id: null })}>

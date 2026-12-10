@@ -2,43 +2,56 @@ from django.db.models import Q
 from rest_framework.exceptions import PermissionDenied
 
 from apps.hierarchy.access import accessible_lists, can_access_scope
-from apps.workspaces.models import TeamMembership, WorkspaceMembership, WorkspaceRole
+from apps.workspaces.models import WorkspaceMembership, WorkspaceRole
 from apps.workspaces.context import active_workspace_for
 
 
 def visible_task_filter(request, workspace=None):
     workspace = workspace or active_workspace_for(request)
+    # Serializing a task tree reuses the same guard; never cache across requests
+    # or while a mutation may be changing the data used to determine visibility.
+    read_only = getattr(request, "method", None) in ("GET", "HEAD")
+    if not read_only:
+        return _task_visibility(request, workspace)
+    key = (request.user.pk, workspace.pk)
+    cache = getattr(request, "_task_visibility_cache", None)
+    if cache is None:
+        cache = request._task_visibility_cache = {}
+    if key not in cache:
+        cache[key] = _task_visibility(request, workspace)
+    return cache[key]
+
+
+def _task_visibility(request, workspace):
     actor = WorkspaceMembership.objects.select_related("custom_role__parent").filter(
         workspace=workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE,
     ).first()
-    if not actor:
+    if not actor or (not actor.access_scope and not actor.has_permission("use_tasks")):
         return Q(pk__in=[])
     from apps.project_planning.policy import task_visibility_guard
     accessible = accessible_lists(request, workspace=workspace).filter(archived_at__isnull=True, space__archived_at__isnull=True)
     guard = task_visibility_guard(request, workspace, actor, accessible)
+    assigned = Q(assignees=request.user)
+    lists = accessible.values("id")
     if actor.access_scope:
-        # Shared list/team assignments and ownership never escape the canonical scope.
-        return guard & Q(work_list_id__in=accessible.values("id"))
+        # A scoped invitation narrows access. It never substitutes for assignment.
+        return guard & assigned & Q(work_list_id__in=lists)
     if actor.has_permission("manage_tasks"):
         return guard
-    lists = accessible.values("id")
-    accountable = Q(accountable_membership=actor) & (Q(work_list__isnull=True, list_memberships__isnull=True) | Q(work_list_id__in=lists))
-    teams = TeamMembership.objects.filter(
-        membership__user=request.user,
-        membership__workspace=workspace,
-        membership__state=WorkspaceMembership.State.ACTIVE,
-    ).values("team_id")
-    if actor.work_role == WorkspaceRole.Preset.DEVELOPER:
-        # Team collaboration never grants access to a private list/project.
-        boundary = Q(work_list__isnull=True) | Q(work_list_id__in=lists)
-        return guard & boundary & (Q(team_id__in=teams) | Q(assignees=request.user)
-                                   | Q(reviewers=request.user) | Q(team_shares__team_id__in=teams) | accountable)
-    return guard & (Q(work_list__isnull=True, list_memberships__isnull=True)
-                    | Q(work_list_id__in=lists)
-                    | Q(list_memberships__list_id__in=lists)
-                    | Q(team_id__in=teams)
-                    | Q(assignees=request.user)
-                    | Q(reviewers=request.user) | accountable)
+    boundary = Q(work_list__isnull=True) | Q(work_list_id__in=lists)
+    if actor.role == WorkspaceMembership.Role.ADMIN:
+        # Administrative read access does not re-enable a denied edit permission.
+        return guard & boundary
+
+    # Project managers retain oversight inside their own accessible projects.
+    from apps.project_planning.models import ProjectList
+    managed_lists = ProjectList.objects.filter(project__workspace=workspace).filter(
+        Q(project__owner_membership=actor) | Q(project__grants__membership=actor, project__grants__role="MANAGER"),
+    ).values("work_list_id")
+    # A team, mirror, reviewer, watcher, or creator relationship is not an
+    # assignment. A direct assignment cannot override the source list's privacy.
+    return guard & boundary & (assigned | Q(work_list_id__in=managed_lists))
+
 
 
 def may_update_assigned_status(request, member, task):

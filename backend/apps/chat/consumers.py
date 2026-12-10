@@ -27,7 +27,7 @@ def consume_ticket(raw):
             return None
         membership = WorkspaceMembership.objects.select_related("custom_role").filter(
             user=ticket.user, workspace=ticket.workspace, state=WorkspaceMembership.State.ACTIVE).first()
-        if not membership or membership.access_scope or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
+        if not membership or membership.access_scope or membership.work_role == WorkspaceRole.Preset.DEVELOPER or not membership.has_permission("use_chat"):
             ticket.used_at = timezone.now()
             ticket.save(update_fields=("used_at",))
             return None
@@ -40,7 +40,7 @@ def consume_ticket(raw):
 def chat_enabled(user_id, workspace_id):
     membership = WorkspaceMembership.objects.select_related("custom_role").filter(
         user_id=user_id, workspace_id=workspace_id, state=WorkspaceMembership.State.ACTIVE).first()
-    return bool(membership and not membership.access_scope and membership.work_role != WorkspaceRole.Preset.DEVELOPER)
+    return bool(membership and not membership.access_scope and membership.work_role != WorkspaceRole.Preset.DEVELOPER and membership.has_permission("use_chat"))
 
 
 @database_sync_to_async
@@ -99,6 +99,10 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             await self.send_json({"type": "authenticated"})
             return
 
+        if not await chat_enabled(self.user_id, self.workspace_id):
+            await self.close(code=4403)
+            return
+
         if action == "subscribe":
             kind = content.get("kind")
             resource_id = content.get("id")
@@ -112,7 +116,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             if group not in self.groups_joined:
                 await self.channel_layer.group_add(group, self.channel_name)
                 self.groups_joined.add(group)
-                await self.channel_layer.group_send(group, {"type": "chat.event", "payload": {"type": "presence", "user_id": str(self.user_id), "name": self.display_name, "online": True}})
+                await self.channel_layer.group_send(group, {"type": "chat.event", "group": group, "payload": {"type": "presence", "user_id": str(self.user_id), "name": self.display_name, "online": True}})
             await self.send_json({"type": "subscribed", "kind": kind, "id": str(resource_id)})
             return
 
@@ -132,8 +136,8 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             self.last_typing_at = now
             kind, resource_id = content.get("kind"), content.get("id")
             group = room_group(resource_id) if kind == "room" else task_group(resource_id) if kind == "task" else None
-            if group and group in self.groups_joined:
-                await self.channel_layer.group_send(group, {"type": "chat.event", "payload": {"type": "typing", "user_id": str(self.user_id), "name": self.display_name}})
+            if group and group in self.groups_joined and await authorize_subscription(self.user_id, self.workspace_id, kind, resource_id):
+                await self.channel_layer.group_send(group, {"type": "chat.event", "group": group, "payload": {"type": "typing", "user_id": str(self.user_id), "name": self.display_name}})
             return
 
         await self.send_json({"type": "error", "detail": "Unsupported chat event."})
@@ -142,6 +146,14 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         if not self.user_id or not await chat_enabled(self.user_id, self.workspace_id):
             await self.close(code=4403)
             return
+        group = event.get("group", "")
+        if group.startswith("chat_task_"):
+            # Assignment can change while a socket is already subscribed.
+            task_id = group.removeprefix("chat_task_")
+            if not await authorize_subscription(self.user_id, self.workspace_id, "task", task_id):
+                await self.channel_layer.group_discard(group, self.channel_name)
+                self.groups_joined.discard(group)
+                return
         payload = event.get("payload", {})
         if payload.get("user_id") == str(self.user_id) and payload.get("type") in ("typing", "presence"):
             return
@@ -153,7 +165,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             task.cancel()
         for group in list(getattr(self, "groups_joined", set())):
             try:
-                await self.channel_layer.group_send(group, {"type": "chat.event", "payload": {"type": "presence", "user_id": str(self.user_id), "name": self.display_name, "online": False}})
+                await self.channel_layer.group_send(group, {"type": "chat.event", "group": group, "payload": {"type": "presence", "user_id": str(self.user_id), "name": self.display_name, "online": False}})
                 await self.channel_layer.group_discard(group, self.channel_name)
             except Exception:
                 pass

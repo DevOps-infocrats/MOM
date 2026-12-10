@@ -118,14 +118,14 @@ def dispatch_one(material):
     if not saved:
         return True
     device, item = saved.device, saved.inbox_item
+    membership = WorkspaceMembership.objects.filter(
+        workspace_id=item.workspace_id, user_id=item.user_id,
+        state=WorkspaceMembership.State.ACTIVE, access_scope="",
+    ).select_related("custom_role__parent").first() if item.workspace_id else None
     allowed = (
-        item.workspace_id and device.expires_at > now and device.user.is_active
+        membership and membership.has_permission("use_inbox") and device.expires_at > now and device.user.is_active
         and item.user_id == device.user_id and item.created_at > now - MAX_AGE
         and not item.is_read and item.state == "PRIMARY"
-        and WorkspaceMembership.objects.filter(
-            workspace_id=item.workspace_id, user_id=item.user_id,
-            state=WorkspaceMembership.State.ACTIVE, access_scope="",
-        ).exists()
     )
     if allowed:
         allowed = keep_visible_task_notifications(

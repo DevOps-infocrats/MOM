@@ -10,7 +10,7 @@ _DEVELOPER_READ = frozenset({
     "workspace-watching", "workspace-watching-task",
     "home-task-list", "home-task-detail", "home-task-status-list", "home-inbox-list",
     "home-task-brd", "home-task-download-brd",
-    "home-overview", "home-overview-all-tasks", "home-overview-preferences",
+    "home-global-search", "home-overview", "home-overview-all-tasks", "home-overview-preferences",
     "home-overview-task-view-preferences",
 })
 _DEVELOPER_WRITES = {

@@ -221,6 +221,9 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
                 serializer.instance.due_at = locked.due_at
                 for field in ("due_at", "planned_due_at", "planned_start_at", "planned_start_date", "scheduled_work_days", "planned_duration_minutes", "time_estimate_minutes"):
                     serializer.validated_data.pop(field, None)
+        activity_fields = ("title", "description", "checklist", "tags", "priority", "planned_start_date", "planned_duration_minutes")
+        before_activity = {field: getattr(locked, field) for field in activity_fields if field in changed_fields}
+        before_dependencies = set(locked.blocked_by.values_list("pk", flat=True)) if "blocked_by" in changed_fields else None
         before_status = locked.status
         before_assignments = self._assignment_snapshot(serializer.instance)
         before_accountability = self._accountability_snapshot(serializer.instance)
@@ -230,7 +233,14 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
         getattr(obj, "_prefetched_objects_cache", {}).pop("list_memberships", None)
         obj.completed_at = (obj.completed_at or timezone.now()) if is_completed(obj.status, task_status_options(obj.work_list, obj.workspace)) else None
         obj.save(update_fields=("completed_at", "updated_at"))
-        record_audit(self.request, obj.workspace, "task.updated", "task", obj.id, {"fields": changed_fields})
+        actual_fields = [field for field, previous in before_activity.items() if previous != getattr(obj, field)]
+        if before_dependencies is not None and before_dependencies != set(obj.blocked_by.values_list("pk", flat=True)):
+            actual_fields.append("blocked_by")
+        record_audit(self.request, obj.workspace, "task.updated", "task", obj.id,
+                     {"fields": changed_fields, "activity_fields": actual_fields})
+        if locked.due_at != obj.due_at:
+            record_audit(self.request, obj.workspace, "task.due_changed", "task", obj.id,
+                         {"due_at": obj.due_at.isoformat() if obj.due_at else None})
         after_assignments = self._assignment_snapshot(obj)
         if before_assignments != after_assignments:
             record_audit(self.request, obj.workspace, "task.assignments_changed", "task", obj.id,
@@ -291,8 +301,18 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
     @action(detail=True, methods=("get",), url_path="schedule-revisions")
     def schedule_revisions(self, request, pk=None):
         task = self.get_object()
-        revisions = task.schedule_revisions.select_related("actor", "cause_task").all()
-        return Response(TaskScheduleRevisionSerializer(revisions, many=True).data)
+        revisions = task.schedule_revisions.all()
+        data = TaskScheduleRevisionSerializer(revisions, many=True).data
+        related_ids = {row["cause_task_id"] for row in data if row["cause_task_id"]}
+        if related_ids:
+            allowed = {str(pk) for pk in HomeTask.objects.filter(
+                visible_task_filter(request, task.workspace), pk__in=related_ids, archived_at__isnull=True,
+            ).values_list("pk", flat=True)}
+            for row in data:
+                if row["cause_task_id"] and str(row["cause_task_id"]) not in allowed:
+                    row["cause_task_id"] = None
+                    row["reason"] = "Schedule recalculated after a dependency changed."
+        return Response(data)
 
     @action(detail=True, methods=("get",), url_path="activity")
     def activity(self, request, pk=None):
@@ -302,7 +322,9 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
             "task.assignments_changed": "Assignment updated", "task.accountability_changed": "Accountability updated",
             "task.status_changed": "Status changed", "task.progress_updated": "Progress recorded",
             "task.brd_attached": "BRD attached", "task.brd_replaced": "BRD replaced",
-            "task.brd_version_added": "BRD version added",
+            "task.brd_version_added": "BRD version added", "task.attachments_added": "Files attached",
+            "task.due_changed": "Due date changed", "task.timer_started": "Timer started",
+            "task.updated": "Task updated",
         }
         events = task.workspace.audit_events.select_related("actor").filter(
             Q(entity_id=str(task.id))
@@ -317,6 +339,18 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
                 details = f"{data.get('before_label', '')} → {data.get('after_label', '')}".strip(" →")
             elif event.action == "task.progress_updated" and isinstance(data.get("progress_percent"), (int, float)):
                 details = f"{data['progress_percent']}% complete"
+            elif event.action == "task.attachments_added" and isinstance(data.get("count"), int):
+                count = data["count"]
+                details = f"{count} file" if count == 1 else f"{count} files"
+            elif event.action == "task.due_changed":
+                details = data.get("due_at") or "Due date cleared"
+            elif event.action == "task.updated":
+                field_labels = {"description": "Description", "title": "Task name", "checklist": "Checklist",
+                                "tags": "Tags", "priority": "Priority", "blocked_by": "Dependencies",
+                                "planned_start_date": "Planned start", "planned_duration_minutes": "Planned duration"}
+                details = ", ".join(field_labels[field] for field in data.get("activity_fields", ()) if field in field_labels)
+                if not details:
+                    continue
             entries.append({"id": str(event.id), "label": labels[event.action], "details": details,
                             "actor_name": (event.actor.full_name or "Workspace member") if event.actor else "Former member",
                             "created_at": event.created_at})
