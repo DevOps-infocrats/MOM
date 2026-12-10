@@ -20,6 +20,10 @@ const groups: {title:string; entries:Permission[]}[] = [
     ['approve_reviews','Reviews','Approve task reviews where permitted.'],
     ['comment_tasks','Task discussions','Post messages in accessible task conversations.'],
   ]},
+  {title:'Performance Insights', entries:[
+    ['view_delivery_insights','View Performance Insights','Read workspace delivery scores and their explanations.'],
+    ['manage_delivery_insights','Manage Performance Insights','Manage scoring commitments and reviews. Also requires View Performance Insights.'],
+  ]},
   {title:'Reporting & communication', entries:[
     ['view_analytics','Analytics','View team reporting and analytics.'],
     ['manage_chat','Chat channels','Manage shared channels, not private direct messages.'],

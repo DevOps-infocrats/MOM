@@ -42,6 +42,22 @@ describe('Role Master',()=>{
     await waitFor(()=>expect(workspaceApi.updateRole).toHaveBeenCalledWith('ws','lead',expect.objectContaining({permissions:{manage_teams:false}})))
     expect(await screen.findByText('Role saved.')).toBeInTheDocument()
   })
+  it('grants View Performance Insights without granting Manage Performance Insights',async()=>{
+    open()
+    vi.mocked(workspaceApi.updateRole).mockResolvedValue({...custom,permissions:{manage_teams:true,view_delivery_insights:true}})
+    fireEvent.click(await screen.findByRole('button',{name:/Team Lead/}))
+    const view=screen.getByRole('checkbox',{name:'Allow View Performance Insights'})
+    const manage=screen.getByRole('checkbox',{name:'Allow Manage Performance Insights'})
+    expect(view).not.toBeChecked()
+    expect(manage).not.toBeChecked()
+    fireEvent.click(view)
+    expect(view).toBeChecked()
+    expect(manage).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button',{name:'Save changes'}))
+    await waitFor(()=>expect(workspaceApi.updateRole).toHaveBeenCalledWith('ws','lead',expect.objectContaining({
+      permissions:{manage_teams:true,view_delivery_insights:true},
+    })))
+  })
   it('searches roles and privileges without changing hidden privilege values',async()=>{
     open()
     await screen.findByRole('button',{name:/Management/})

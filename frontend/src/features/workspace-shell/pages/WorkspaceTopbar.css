@@ -3,6 +3,11 @@
   gap: clamp(8px, 2vw, 22px);
   overflow: visible;
 }
+/* The sticky top bar creates its own stacking context. Raise that context,
+   not just the menu, while it is open so sticky task headers cannot cover it. */
+.workboard-app .workspace-topbar:has(.workspace-switcher-trigger[aria-expanded="true"]) {
+  z-index: 20;
+}
 .workspace-topbar .topbar-workspace { min-width: 0; max-width: max-content; }
 .workspace-topbar .topbar-workspace > svg, .workspace-topbar .workspace-avatar { flex: none; }
 .workspace-topbar .topbar-workspace select { width: 100%; max-width: 100%; color: inherit; }

@@ -1,10 +1,10 @@
 
 /* Home → Overview: the task is the primary visual element. */
-.overview-dashboard {
+:is(.overview-dashboard, .my-tasks-surface) {
   --ov-ink:#182337; --ov-text:#37465e; --ov-muted:#52627a; --ov-line:#e0e6ef;
   --ov-surface:#fff; --ov-soft:#f5f7fb; --ov-hover:#f3f1ff; --ov-accent:#5343bd;
 }
-.workboard-app.dark .overview-dashboard {
+.workboard-app.dark :is(.overview-dashboard, .my-tasks-surface) {
   --ov-ink:#f3f5fc; --ov-text:#e0e6f1; --ov-muted:#aebbd0; --ov-line:#3d475d;
   --ov-surface:#252d3c; --ov-soft:#202737; --ov-hover:#333052; --ov-accent:#d3caff;
 }

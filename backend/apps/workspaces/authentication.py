@@ -5,6 +5,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .developer_scope import require_developer_surface
+from .member_scope import require_member_scope_surface
 from .models import WorkspaceMembership, WorkspaceRole
 
 
@@ -14,6 +15,7 @@ class WorkspaceJWTAuthentication(JWTAuthentication):
         if identity is None:
             return None
         user, _ = identity
+        narrowed = WorkspaceMembership.objects.filter(user=user, state=WorkspaceMembership.State.ACTIVE).exclude(access_scope="")
         # Most accounts have no scoped memberships and keep their current routes.
         developers = WorkspaceMembership.objects.select_related("custom_role").filter(
             user=user, state=WorkspaceMembership.State.ACTIVE, role=WorkspaceMembership.Role.MEMBER,
@@ -27,24 +29,29 @@ class WorkspaceJWTAuthentication(JWTAuthentication):
 
         # Inbox has no workspace foreign key and can contain history from more
         # than one workspace, so an alternate workspace header is not a scope.
-        if name and name.startswith("home-inbox-") and developers.exists():
+        if name and name.startswith("home-inbox-") and (developers.exists() or narrowed.exists()):
             raise PermissionDenied("Inbox history is not available for team-scoped Developer accounts.")
         # Workspace directory APIs resolve a URL workspace; other modules use
         # the active header (or the first active workspace if absent).
-        selector = (route.kwargs.get("pk") if route and name and name.startswith("workspace-") else None)
+        selector = ((route.kwargs.get("pk") or route.kwargs.get("workspace_id")) if route and name and name.startswith("workspace-") else None)
         selector = selector or request.headers.get("X-Workspace-ID")
         if selector:
             try:
-                membership = developers.filter(workspace_id=UUID(str(selector))).first()
+                selected = UUID(str(selector))
+                membership = developers.filter(workspace_id=selected).first()
+                limited = narrowed.filter(workspace_id=selected).first()
             except (TypeError, ValueError):
-                membership = None  # The source workspace resolver rejects malformed IDs.
-        elif developers.exists():
+                membership = limited = None  # The source workspace resolver rejects malformed IDs.
+        elif developers.exists() or narrowed.exists():
             first = WorkspaceMembership.objects.filter(
                 user=user, state=WorkspaceMembership.State.ACTIVE,
             ).order_by("joined_at").values_list("workspace_id", flat=True).first()
             membership = developers.filter(workspace_id=first).first()
+            limited = narrowed.filter(workspace_id=first).first()
         else:
-            membership = None
+            membership = limited = None
+        if limited:
+            require_member_scope_surface(request, limited)
         if membership:
             require_developer_surface(request, membership)
         return identity

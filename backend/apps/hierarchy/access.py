@@ -3,6 +3,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from apps.workspaces.context import active_membership_for, active_workspace_for
 from apps.workspaces.models import WorkspaceMembership
+from apps.workspaces.member_scope import scope_contains, scope_target
 from .models import Folder, ScopeAccessGrant, Space, SpaceAccess, WorkList
 
 
@@ -10,6 +11,11 @@ def accessible_spaces(request, *, write=False, workspace=None):
     workspace = workspace or active_workspace_for(request)
     membership = active_membership_for(request, workspace)
     spaces = Space.objects.filter(workspace=workspace)
+    if membership.access_scope:
+        target = scope_target(request, membership)
+        if write or not target or any(item.archived_at for item in _scope_chain(target)):
+            return spaces.none()
+        return spaces.filter(pk=target.space_id)
     if membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_projects"):
         return spaces
     grant = Q(access_grants__user=request.user)
@@ -52,7 +58,7 @@ def require_workspace_project_manage(request):
 
 def can_manage_space(request, space):
     membership = active_membership_for(request, space.workspace)
-    return membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_projects") or space.created_by_id == request.user.id
+    return not membership.access_scope and (membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_projects") or space.created_by_id == request.user.id)
 
 
 def _workspace_admin(request, workspace):
@@ -90,6 +96,8 @@ def can_access_scope(request, obj, *, write=False):
             return False
         if write and (role not in MANAGE or getattr(request, "_project_planning_write", None) != project.id):
             return False
+    if membership.access_scope:
+        return not write and scope_contains(request, membership, obj, chain)
     if _workspace_admin(request, space.workspace):
         return True
     if not (accessible_spaces(request, write=write, workspace=space.workspace).filter(pk=space.pk).exists()):

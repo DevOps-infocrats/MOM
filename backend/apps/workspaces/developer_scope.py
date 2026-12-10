@@ -7,17 +7,24 @@ from .models import WorkspaceRole
 _DEVELOPER_READ = frozenset({
     "workspace-detail", "workspace-members", "workspace-teams", "workspace-team-members",
     "workspace-priority-colors", "workspace-task-views",
-    "home-task-list", "home-task-detail", "home-task-status-list",
+    "workspace-watching", "workspace-watching-task",
+    "home-task-list", "home-task-detail", "home-task-status-list", "home-inbox-list",
     "home-task-brd", "home-task-download-brd",
     "home-overview", "home-overview-all-tasks", "home-overview-preferences",
     "home-overview-task-view-preferences",
 })
 _DEVELOPER_WRITES = {
+    "home-inbox-read": frozenset({"POST"}),
+    "home-inbox-state": frozenset({"POST"}),
+    "home-inbox-clear-all": frozenset({"POST"}),
     "home-overview-preferences": frozenset({"PUT"}),
+    "home-task-assigned-status": frozenset({"PATCH"}),
     "home-overview-task-view-preferences": frozenset({"PUT"}),
     "workspace-task-views": frozenset({"POST"}),
     "home-task-brd": frozenset({"POST"}),
     "workspace-task-view-detail": frozenset({"PATCH", "DELETE"}),
+    "workspace-watching-task": frozenset({"PATCH"}),
+    "workspace-watching-checkpoint": frozenset({"PATCH"}),
 }
 
 

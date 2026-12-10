@@ -1,0 +1,13 @@
+.task-grouped-list .task-list-grid-header,.task-grouped-list .task-list-grid-row{min-width:920px;grid-template-columns:minmax(195px,1fr) minmax(175px,.42fr) 135px 100px 164px 78px}
+.task-grouped-list .task-list-assignees{min-width:0;flex-wrap:wrap;align-content:center;gap:5px;padding:4px 0}
+.task-list-assignee{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;color:inherit;font-weight:500;line-height:1.25}
+.task-list-assignee .task-list-avatar{flex-shrink:0;margin:0}
+.task-list-assignee-name{min-width:0;overflow-wrap:anywhere;color:#28344a;font-size:12px}
+.workboard-app.dark .task-list-assignee-name{color:#e1e6f0}
+.task-list-unassigned{font-size:12px}
+
+.board-task-content .board-assignees{display:flex;flex-wrap:wrap;gap:5px 8px;min-width:0;padding-left:0}
+.board-assignees .board-assignee{display:inline-flex;align-items:center;gap:5px;max-width:100%;min-width:0}
+.board-assignee i{display:grid;place-items:center;flex:0 0 19px;height:19px;border-radius:50%;background:#e8e4ff;color:#5747cd;font-size:8px;font-weight:750;font-style:normal}
+.board-assignee b{overflow-wrap:anywhere;min-width:0;font-size:11px;line-height:1.25;font-weight:550;color:#33405a}
+.workboard-app.dark .board-assignee b{color:#e1e6f0}

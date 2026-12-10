@@ -34,9 +34,16 @@ function renderOverview(tasks: Task[], nextOffset: number | null = null) {
 describe('Overview task board', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'ALL_WORKSPACES', configured: false, configuration: {} })
+    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'WORKSPACE', configured: false, configuration: {} })
     vi.mocked(homeApi.saveOverviewTaskViewPreference).mockImplementation(async (scope, configuration) => ({ scope, configured: true, configuration }))
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue(page([]))
+  })
+
+  it('orders workspace view tabs Kanban, Gantt, Calendar, Table without switching the default', () => {
+    renderOverview([])
+    const views = within(screen.getByRole('navigation', { name: 'Task views' }))
+    expect(views.getAllByRole('button').map(button => button.textContent?.trim())).toEqual(['Kanban', 'Gantt', 'Calendar', 'Table'])
+    expect(views.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('opens the table status menu outside the scroll area and flips above near the bottom', async () => {
@@ -119,7 +126,7 @@ describe('Overview task board', () => {
   it('lists all tasks on a busy calendar day when expanded', async () => {
     const user = userEvent.setup()
     const tasks = Array.from({ length: 6 }, (_, n) => ({ ...makeTask(String(n + 1), 'Task ' + (n + 1)), due_at: '2026-12-12' }))
-    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'ALL_WORKSPACES', configured: true, configuration: { view: 'CALENDAR', calendar_date: '2026-12-12' } })
+    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'WORKSPACE', configured: true, configuration: { view: 'CALENDAR', calendar_date: '2026-12-12' } })
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue(page(tasks))
     const { onOpen } = renderOverview(tasks)
     const expand = await screen.findByRole('button', { name: /Show 2 more tasks for/ })
@@ -134,7 +141,7 @@ describe('Overview task board', () => {
   it('shows start-only tasks on the calendar and in the month agenda', async () => {
     const user = userEvent.setup()
     const task = { ...makeTask('start-only', 'Write handoff notes'), planned_start_date: '2026-12-18' }
-    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'ALL_WORKSPACES', configured: true, configuration: { view: 'CALENDAR', calendar_date: '2026-12-12' } })
+    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'WORKSPACE', configured: true, configuration: { view: 'CALENDAR', calendar_date: '2026-12-12' } })
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue(page([task]))
     const { onOpen } = renderOverview([])
     expect(await screen.findByRole('button', { name: /Write handoff notes/ })).toBeVisible()
@@ -146,7 +153,7 @@ describe('Overview task board', () => {
 
   it('aligns monthly Gantt bars to month columns and exposes task dates', async () => {
     const task = { ...makeTask('feb', 'February release'), planned_start_date: '2027-02-01', due_at: '2027-02-28' }
-    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'ALL_WORKSPACES', configured: true, configuration: { view: 'GANTT', calendar_date: '2027-01-01', gantt_scale: 'MONTH' } })
+    vi.mocked(homeApi.overviewTaskViewPreference).mockResolvedValue({ scope: 'WORKSPACE', configured: true, configuration: { view: 'GANTT', calendar_date: '2027-01-01', gantt_scale: 'MONTH' } })
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue(page([task]))
     renderOverview([])
     const bar = await screen.findByRole('button', { name: 'Open timeline for February release' })
@@ -174,7 +181,7 @@ describe('Overview task board', () => {
     expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ id: 'card', status: 'IN_PROGRESS' }))
     expect(within(board).queryByRole('combobox', { name: 'Move Await sign-off' })).not.toBeInTheDocument()
     expect(within(board).getByText('Waiting on dependency')).toBeVisible()
-    await waitFor(() => expect(homeApi.saveOverviewTaskViewPreference).toHaveBeenCalledWith('ALL_WORKSPACES', expect.objectContaining({ view: 'KANBAN' }), undefined))
+    await waitFor(() => expect(homeApi.saveOverviewTaskViewPreference).toHaveBeenCalledWith('WORKSPACE', expect.objectContaining({ view: 'KANBAN' }), workspace.id))
   })
 
   it('lets users create the first task inside the active workspace', async () => {

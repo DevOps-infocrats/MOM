@@ -129,7 +129,8 @@ describe('workspace membership UI', () => {
     renderWithClient(<WorkspaceMembersPage workspace={workspace}/>)
     await user.click(await screen.findByRole('button', { name: 'Suspend' }))
     await waitFor(() => expect(workspaceApi.updateMember).toHaveBeenCalledWith(workspace.id, member.id, { state: 'SUSPENDED' }))
-    await user.click(screen.getByRole('button', { name: 'Remove' }))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try { await user.click(screen.getByRole('button', { name: 'Remove' })) } finally { confirm.mockRestore() }
     await waitFor(() => expect(workspaceApi.removeMember).toHaveBeenCalledWith(workspace.id, member.id))
     await user.click(screen.getByRole('button', { name: 'Revoke' }))
     await waitFor(() => expect(workspaceApi.revokeInvitation).toHaveBeenCalledWith(workspace.id, invite.id))

@@ -74,8 +74,10 @@ class ManualWorkspaceMemberSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=180)
     email = serializers.EmailField()
     temporary_password = serializers.CharField(max_length=128, required=False, allow_blank=True, trim_whitespace=False, write_only=True)
-    employee_id = serializers.CharField(max_length=32, required=False, allow_blank=True)
-    phone_number = serializers.CharField(max_length=32, required=False, allow_blank=True)
+    access_scope = serializers.ChoiceField(choices=("WORKSPACE", "SUBSPACE", "PORTFOLIO"), required=False, default="WORKSPACE")
+    access_scope_id = serializers.UUIDField(required=False, allow_null=True)
+    employee_id = serializers.CharField(max_length=32)
+    phone_number = serializers.RegexField(r"^\+?[0-9 ()-]+$", max_length=25)
     designation_id = serializers.UUIDField(required=False, allow_null=True)
     job_title = serializers.CharField(max_length=120, required=False, allow_blank=True)
     department = serializers.CharField(max_length=120, required=False, allow_blank=True)
@@ -98,6 +100,11 @@ class ManualWorkspaceMemberSerializer(serializers.Serializer):
 
     def validate_employee_id(self, value):
         return value.strip().upper()
+
+    def validate_phone_number(self, value):
+        if not 7 <= sum(char in "0123456789" for char in value) <= 15:
+            raise serializers.ValidationError("Enter a valid mobile number with 7 to 15 digits.")
+        return value
 
     def validate(self, attrs):
         temporary_password = attrs.get("temporary_password", "")
@@ -126,7 +133,7 @@ class WorkspaceMembershipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = WorkspaceMembership
-        fields = ("id", "workspace_id", "user_id", "email", "full_name", "role", "custom_role_id", "custom_role_name", "permission_overrides", "state", "manager_id", "manager_name", "manager_agent_id", "manager_agent_name", "employee_id", "phone_number", "job_title", "department", "location", "employment_type", "start_date", "last_seen_at", "joined_at")
+        fields = ("id", "workspace_id", "user_id", "email", "full_name", "role", "custom_role_id", "custom_role_name", "permission_overrides", "access_scope", "access_scope_id", "state", "manager_id", "manager_name", "manager_agent_id", "manager_agent_name", "employee_id", "phone_number", "job_title", "department", "location", "employment_type", "start_date", "last_seen_at", "joined_at")
         read_only_fields = fields
 
 
@@ -392,7 +399,7 @@ class WorkspaceSavedTaskViewSerializer(serializers.ModelSerializer):
         choices = {
             "view": {"LIST", "BOARD", "CALENDAR", "TABLE", "GANTT"},
             "sort": {"UPDATED", "DUE", "PRIORITY", "TITLE"},
-            "filter": {"all", "assigned", "today", "personal"},
+            "filter": {"all", "assigned", "accountable", "today", "personal"},
         }
         for field, accepted in choices.items():
             if field in value and value[field] not in accepted:
@@ -408,11 +415,12 @@ class WorkspaceSavedTaskViewSerializer(serializers.ModelSerializer):
 class WorkspaceSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
     work_role = serializers.SerializerMethodField()
+    access_scope = serializers.SerializerMethodField()
     effective_permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
-        fields = ("id", "name", "slug", "role", "work_role", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
+        fields = ("id", "name", "slug", "role", "work_role", "access_scope", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
         read_only_fields = ("id", "slug", "role", "priority_colors", "created_at", "updated_at")
 
     def _active_member(self, obj):
@@ -433,6 +441,10 @@ class WorkspaceSerializer(serializers.ModelSerializer):
     def get_work_role(self, obj):
         member = self._active_member(obj)
         return member.work_role if member else None
+
+    def get_access_scope(self, obj):
+        member = self._active_member(obj)
+        return member.access_scope or None if member else None
 
     def get_effective_permissions(self, obj):
         member = self._active_member(obj)

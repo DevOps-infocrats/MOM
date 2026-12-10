@@ -120,3 +120,28 @@
   .teams-directory-mode > .teams-nav .teams-workspace-link { display:none; }
   .teams-directory-page .teams-header-actions { max-width:none; justify-content:start; }
 }
+
+
+.team-directory-summary small{margin-top:1px}
+.team-directory-tools .teams-members-view>div{background:var(--td-surface);border-color:var(--td-outline)}
+.team-directory-list.team-directory-card-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:10px}
+.team-directory-card-grid>.team-directory-node{min-width:0;display:flex;flex-direction:column}
+.team-directory-card-grid .team-directory-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 10px;min-height:112px;padding:9px 11px}
+.team-directory-card-grid .team-directory-branch{display:none}
+.team-directory-card-grid .team-directory-open{grid-column:1/-1;grid-row:1}
+.team-directory-card-grid .team-directory-meta{grid-column:1;grid-row:2}
+.team-directory-card-grid .team-directory-add{grid-column:2;grid-row:2;align-self:center}
+.team-directory-card-grid .team-directory-roster{margin:6px 0 0}
+
+.team-directory-table-scroll{overflow:auto;border-radius:0 0 11px 11px}
+.team-directory-table{border-collapse:collapse;text-align:left;width:100%;min-width:610px;font-size:13px}
+.team-directory-table th,.team-directory-table td{padding:9px 13px;border-bottom:1px solid var(--td-outline);vertical-align:middle}
+.team-directory-table thead th{background:var(--td-soft);color:var(--td-muted);font-size:11px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+.team-directory-table tbody tr:hover{background:var(--td-soft)}
+.team-directory-table tbody tr:last-child>*{border-bottom:0}
+.team-directory-table th:first-child{width:38%}
+.team-directory-table .team-list-open{display:flex;align-items:center;gap:9px;width:100%;min-width:0;border:0;border-radius:6px;background:none;color:inherit;padding:0;text-align:left;cursor:pointer}
+.team-directory-table .team-list-open:hover{color:var(--td-accent)}
+.team-directory-table .team-list-open>svg{flex-shrink:0}
+.team-directory-table .team-directory-roster{margin:0}
+.team-directory-table .team-directory-roster-toggle{white-space:nowrap}

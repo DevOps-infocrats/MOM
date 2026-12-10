@@ -6,7 +6,8 @@ from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
 
-WORKSPACE_PERMISSION_KEYS = ("manage_teams", "manage_members", "manage_roles", "manage_tasks", "manage_projects", "manage_project_access", "approve_reviews", "view_analytics", "manage_workspace", "manage_chat", "comment_tasks")
+DELIVERY_INSIGHTS_PERMISSION_KEYS = ("view_delivery_insights", "manage_delivery_insights")
+WORKSPACE_PERMISSION_KEYS = ("manage_teams", "manage_members", "manage_roles", "manage_tasks", "manage_projects", "manage_project_access", "approve_reviews", "view_analytics", "manage_workspace", "manage_chat", "comment_tasks", *DELIVERY_INSIGHTS_PERMISSION_KEYS)
 
 
 def default_work_days():
@@ -122,6 +123,9 @@ class WorkspaceMembership(models.Model):
     role = models.CharField(max_length=8, choices=Role.choices, default=Role.MEMBER)
     custom_role = models.ForeignKey("WorkspaceRole", null=True, blank=True, on_delete=models.SET_NULL, related_name="memberships")
     permission_overrides = models.JSONField(default=dict, blank=True)
+    # Keep the scalar target on deletion so absence never expands workspace access.
+    access_scope = models.CharField(max_length=9, blank=True, default="")
+    access_scope_id = models.UUIDField(null=True, blank=True)
     state = models.CharField(max_length=10, choices=State.choices, default=State.ACTIVE)
     manager = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="direct_reports")
     manager_agent = models.ForeignKey(WorkspaceAgent, null=True, blank=True, on_delete=models.SET_NULL, related_name="human_direct_reports")
@@ -159,7 +163,11 @@ class WorkspaceMembership(models.Model):
 
     def has_permission(self, permission):
         """Return an effective workspace permission, including role inheritance and user overrides."""
-        if permission not in WORKSPACE_PERMISSION_KEYS:
+        if self.access_scope or permission not in WORKSPACE_PERMISSION_KEYS:
+            return False
+        if permission in DELIVERY_INSIGHTS_PERMISSION_KEYS and self.state != self.State.ACTIVE:
+            return False
+        if permission == "manage_delivery_insights" and not self.has_permission("view_delivery_insights"):
             return False
         if self.role == self.Role.OWNER:
             return True
@@ -170,7 +178,7 @@ class WorkspaceMembership(models.Model):
         value = (self.permission_overrides or {}).get(permission)
         if type(value) is bool:
             return value
-        if self.role == self.Role.ADMIN and permission != "manage_workspace":
+        if self.role == self.Role.ADMIN and permission != "manage_workspace" and permission not in DELIVERY_INSIGHTS_PERMISSION_KEYS:
             return True
         role = self.custom_role
         chain, seen = [], set()

@@ -1,21 +1,28 @@
-import { visibleTaskProgress } from '../../home/taskProgress'
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { workdayPreview } from '../workdaySchedule'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Activity, AtSign, BarChart3, Bell, Bookmark, CalendarDays, Check, ChevronDown, Clock3, Columns3, ChevronLeft, CircleHelp, FileText, Home, Inbox, Layers3, Link2, List, LogOut, Maximize2, Megaphone, Menu, MessageSquare, Pencil, Plus, Search, Send, Settings, SlidersHorizontal, Smile, Sparkles, Table2, Trash2, Users, Video } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { getApiError } from '../../../core/api/http'
+import { markTaskAlertSeen, taskAlertKey, useTaskInboxAlerts } from '../../home/taskInboxAlerts'
+import TaskPushControl from '../../home/TaskPushControl'
+import type { InboxItem } from '../../home/homeService'
+import { getApiError, http } from '../../../core/api/http'
 import { useAuth } from '../../auth/context/AuthContext'
 import { homeApi, type OverviewTaskPage, type Task, type TaskCreatePayload, type TaskStatus } from '../../home/homeService'
 import { TaskStatusPicker } from './TaskStatusPicker'
 import { TaskStatusManager } from './TaskStatusManager'
 import { TaskGroupedList } from './TaskGroupedList'
+import { taskAssignees } from './taskAssignees'
+import TaskWatcherPicker, { type TaskWatcherMode, type TaskWatcherOptions } from './TaskWatcherPicker'
+import { TaskAttachmentPicker } from './TaskAttachments'
 import { TaskCreateDialog } from './TaskCreateDialog'
 import { workspaceApi, type Workspace, type WorkspaceSavedTaskView } from '../../workspaces/workspaceService'
 import { workspaceDateKey } from '../../workspaces/teamDateUtils'
 import { AcceptWorkspaceInvitationPage, WorkspaceMembersPage } from '../../workspaces/WorkspaceMembersPage'
 import SpacesPage from '../../hierarchy/SpacesPage'
 import OverviewDashboard from './OverviewDashboard'
+import { assignmentRow, updateAssignedTaskStatus, updatePersonalAssignment, usePersonalAssignments, type PersonalAssignment } from './PersonalAssignments'
 import OverviewTaskViews from './OverviewTaskViews'
 import './MyTasksOverview.css'
 import ReportingDashboard from './ReportingDashboard'
@@ -24,9 +31,10 @@ import { PostBodyEditor } from './PostBodyEditor'
 import ProjectPlannerPage from '../../project-planning/ProjectPlannerPage'
 import PlannerPage from '../../planner/PlannerPage'
 import TaskDetailsWorkspace from './TaskDetailsWorkspace'
-import { hierarchyApi } from '../../hierarchy/hierarchyService'
+import { hierarchyApi, type WorkList } from '../../hierarchy/hierarchyService'
 import SettingsPage from '../SettingsPage'
 import TeamsPage from '../../workspaces/TeamsPage'
+import DeliveryInsights from '../../workspaces/DeliveryInsights'
 import MeetingMomPage from './MeetingMomPage'
 import ConnectorsPage from './ConnectorsPage'
 import FloatingChat from '../../chat/FloatingChat'
@@ -45,7 +53,7 @@ import { palettes, usePersonalPreferences } from '../personalPreferences'
 const pages = [{key:'overview',label:'Overview',icon:Home},{key:'dashboard',label:'Dashboard & reporting',icon:BarChart3},{key:'inbox',label:'Inbox',icon:Inbox},{key:'replies',label:'Replies',icon:MessageSquare},{key:'assigned-comments',label:'Assigned Comments',icon:Users},{key:'posts',label:'Posts',icon:Activity},{key:'meetings',label:'Meetings',icon:CalendarDays},{key:'my-tasks',label:'My Tasks',icon:Check},{key:'spaces',label:'Spaces',icon:Layers3},{key:'teams',label:'Teams',icon:Users},{key:'members',label:'People',icon:Users}]
 const primarySections = [{key:'spaces',label:'Spaces',icon:Layers3},{key:'chat',label:'Chat',icon:MessageSquare},{key:'planner',label:'Planner',icon:CalendarDays},{key:'ai',label:'AI',icon:Sparkles},{key:'teams',label:'Teams',icon:Users},{key:'connectors',label:'Connectors',icon:Link2},{key:'docs',label:'Docs',icon:Activity},{key:'more',label:'More',icon:Plus}] as const
 type PrimarySection = 'home'|'spaces'|'chat'|'planner'|'ai'|'teams'|'connectors'|'docs'|'more'
-const pageSection = (page:string):PrimarySection => (page==='settings'||page==='profile')?'more':page==='spaces'?'spaces':page==='chat'?'chat':page==='teams'||page==='members'?'teams':page==='connectors'?'connectors':page==='projects'||page==='planner'||page==='my-tasks'||page==='meetings'?'planner':'home'
+const pageSection = (page:string):PrimarySection => (page==='settings'||page==='profile')?'more':page==='spaces'?'spaces':page==='chat'?'chat':page==='teams'||page==='members'||page==='delivery-insights'?'teams':page==='connectors'?'connectors':page==='projects'||page==='planner'||page==='my-tasks'||page==='meetings'?'planner':'home'
 
 export default function WorkspaceHome() {
   const {user,logout}=useAuth(), navigate=useNavigate(), location=useLocation(), qc=useQueryClient()
@@ -77,9 +85,10 @@ export default function WorkspaceHome() {
     setTaskCheckpoints(items => [...items.slice(0, index), { id, title: '' }, ...items.slice(index)])
   }
   const [query,setQuery]=useState(''),[title,setTitle]=useState(''),[body,setBody]=useState(''),[taskDescription,setTaskDescription]=useState(''),[taskPriority,setTaskPriority]=useState<Task['priority']>('NORMAL'),[taskCreateStatus,setTaskCreateStatus]=useState('TODO'),[taskDue,setTaskDue]=useState(''),[taskType,setTaskType]=useState<NonNullable<Task['task_type']>>('TASK'),[taskEstimate,setTaskEstimate]=useState<string|null>(null),[taskTags,setTaskTags]=useState(''),[taskChecklist,setTaskChecklist]=useState(''),[taskDependencies,setTaskDependencies]=useState<string[]>([]),[assignToMe,setAssignToMe]=useState(true),[taskTeamId,setTaskTeamId]=useState(''),[taskAssigneeIds,setTaskAssigneeIds]=useState<string[]>([]),[taskReviewerIds,setTaskReviewerIds]=useState<string[]>([]),[taskReviewPolicy,setTaskReviewPolicy]=useState<NonNullable<Task['review_policy']>>('NONE')
-  const [taskView,setTaskView]=useState<NonNullable<WorkspaceSavedTaskView['configuration']['view']>>(()=>new URLSearchParams(location.search).get('layout')==='list'?'LIST':'TABLE'),[commentRead,setCommentRead]=useState(false),[inboxFilter,setInboxFilter]=useState('ALL')
-  const [calendarMonth,setCalendarMonth]=useState(()=>new Date(new Date().getFullYear(),new Date().getMonth(),1))
+  const [taskView,setTaskView]=useState<NonNullable<WorkspaceSavedTaskView['configuration']['view']>>(()=>new URLSearchParams(location.search).get('layout')==='list'?'LIST':'BOARD'),[commentRead,setCommentRead]=useState(false),[inboxFilter,setInboxFilter]=useState('ALL')
   const [taskCreatorOpen,setTaskCreatorOpen]=useState(false)
+  const [taskWatcherOverrides,setTaskWatcherOverrides]=useState<Record<string,TaskWatcherMode>>({})
+  const [taskCreatePortfolio,setTaskCreatePortfolio]=useState<WorkList|null>(null)
   const [subtaskParent,setSubtaskParent]=useState<Task|null>(null)
   const creationAssigneePicker = useRef<HTMLDetailsElement>(null)
   const dismissCreationAssignees = (restoreFocus = false) => {
@@ -98,10 +107,15 @@ export default function WorkspaceHome() {
     return () => document.removeEventListener('pointerdown', dismissOutside, true)
   }, [taskCreatorOpen])
   const [taskCreateWorkspaceId,setTaskCreateWorkspaceId]=useState('')
+  const [taskAttachments,setTaskAttachments]=useState<File[]>([])
+  const [scheduleFromStart,setScheduleFromStart]=useState(false)
+  const [plannedStart,setPlannedStart]=useState('')
+  const [businessDays,setBusinessDays]=useState('')
   const draftWorkspaceId=taskCreateWorkspaceId||activeWorkspaceId
   const alternateTaskWorkspace=Boolean(draftWorkspaceId&&draftWorkspaceId!==activeWorkspaceId)
   const draftWorkspace=workspaces.data?.find(workspace=>workspace.id===draftWorkspaceId)
   const creationToday=workspaceDateKey(new Date().toISOString(),draftWorkspace?.time_zone)
+  const workdayPlan=workdayPreview(plannedStart,Number(businessDays),draftWorkspace)
   const estimateDays=taskDue && creationToday && taskDue>=creationToday
     ? Math.round((Date.parse(taskDue)-Date.parse(creationToday))/86400000)+1 : 0
   const calculatedEstimate=estimateDays ? String(estimateDays*8) : ''
@@ -112,8 +126,6 @@ export default function WorkspaceHome() {
   const [taskTitle,setTaskTitle]=useState('')
   const [taskCreateError,setTaskCreateError]=useState('')
   const [taskAccountableId,setTaskAccountableId]=useState('')
-  const [draggedTaskId,setDraggedTaskId]=useState<string|null>(null),[dropTargetStatus,setDropTargetStatus]=useState<string|null>(null)
-  const draggedTaskRef=useRef<string|null>(null)
   const [taskStatusFilter,setTaskStatusFilter]=useState('ALL'),[taskPriorityFilter,setTaskPriorityFilter]=useState('ALL'),[taskSort,setTaskSort]=useState<'UPDATED'|'DUE'|'PRIORITY'|'TITLE'>('UPDATED'),[showClosedTasks,setShowClosedTasks]=useState(true)
   const [postChannel,setPostChannel]=useState(''),[postType,setPostType]=useState('ANNOUNCEMENT'),[postFilterChannel,setPostFilterChannel]=useState('ALL'),[postFilterType,setPostFilterType]=useState('ALL'),[postSort,setPostSort]=useState<'NEWEST'|'OLDEST'>('NEWEST'),[postMentionIds,setPostMentionIds]=useState<string[]>([]),[postMentionAll,setPostMentionAll]=useState(false),[postComposerExpanded,setPostComposerExpanded]=useState(false),[postEmojiOpen,setPostEmojiOpen]=useState(false)
   const postComposerRef=useRef<HTMLFormElement|null>(null),postTitleRef=useRef<HTMLInputElement|null>(null)
@@ -126,19 +138,27 @@ export default function WorkspaceHome() {
   const sidebarSection=connectorOverlay?'connectors':(page==='settings'||page==='profile')?'more':hoveredSection||pageSection(page)
   const workspaceReady=!!activeWorkspace
   const teamOnly=activeWorkspace?.work_role==='DEVELOPER'
-  const inboxAvailable=!workspaces.data?.some(workspace=>workspace.work_role==='DEVELOPER')
-  const teamViewAllowed=['overview','my-tasks','teams','profile','settings'].includes(page)&&!connectorOverlay
-  const overviewTasks=useQuery({queryKey:['home-overview-all-tasks',user?.id],queryFn:()=>homeApi.overviewAllTasks({limit:200}),enabled:workspaceReady&&!teamOnly&&page==='overview'&&Boolean(user?.id)})
+  const scopedWorkspace=Boolean(activeWorkspace?.access_scope)
+  const canViewDelivery=Boolean(activeWorkspace && !scopedWorkspace && (activeWorkspace.effective_permissions?.view_delivery_insights ?? (activeWorkspace.role==='OWNER')))
+  const scopedPageAllowed=routePage==='spaces'||routePage==='profile'
+  useEffect(()=>{
+    if(scopedWorkspace&&!scopedPageAllowed)navigate('/workspace/spaces',{replace:true})
+  },[scopedWorkspace,scopedPageAllowed,navigate])
+  const inboxAvailable=!scopedWorkspace
+  const teamViewAllowed=['overview','my-tasks','teams','profile','settings','delivery-insights','inbox'].includes(page)&&!connectorOverlay
+  const assignments=usePersonalAssignments(activeWorkspaceId,user?.id||'',Boolean(activeWorkspace&&user?.id&&(page==='overview'||page==='my-tasks')&&(activeWorkspace.role==='OWNER'||activeWorkspace.role==='ADMIN')))
+  const sharedTasks=useMemo(()=> (assignments.data||[]).map(task=>assignmentRow(task,activeWorkspaceId)),[assignments.data,activeWorkspaceId])
+  const overviewTasks=useQuery({queryKey:['home-overview-all-tasks',user?.id,activeWorkspaceId],queryFn:()=>homeApi.overviewAllTasks({workspace:activeWorkspaceId,limit:200}),enabled:workspaceReady&&!teamOnly&&!scopedWorkspace&&page==='overview'&&Boolean(user?.id),refetchInterval:20000})
   const overviewPageRequest=useRef(false)
   const [overviewPaging,setOverviewPaging]=useState(false)
   const loadMoreOverviewTasks=async(current:OverviewTaskPage)=>{
     const offset=current.next_offset
     if(offset===null||overviewPageRequest.current)return
-    const key=['home-overview-all-tasks',user?.id]
+    const key=['home-overview-all-tasks',user?.id,activeWorkspaceId]
     overviewPageRequest.current=true
     setOverviewPaging(true)
     try{
-      const next=await homeApi.overviewAllTasks({limit:current.limit,offset})
+      const next=await homeApi.overviewAllTasks({workspace:activeWorkspaceId,limit:current.limit,offset})
       qc.setQueryData<OverviewTaskPage>(key,previous=>{
         if(!previous||previous.next_offset!==offset)return previous
         const unique=new Map([...previous.results,...next.results].map(task=>[task.id,task]))
@@ -154,7 +174,8 @@ export default function WorkspaceHome() {
   const linkedWorkspaceId=new URLSearchParams(location.search).get('workspace')
   const linkedPortfolioId=page==='spaces'?new URLSearchParams(location.search).get('portfolio'):null
   const linkedPortfolioWorkspace=linkedPortfolioId&&linkedWorkspaceId?linkedWorkspaceId:null
-  useEffect(()=>{if(page!=='my-tasks'||!linkedTaskId||!tasks.data||linkedWorkspaceId&&linkedWorkspaceId!==activeWorkspaceId)return;const find=(items:Task[]):Task|undefined=>{for(const item of items){if(item.id===linkedTaskId)return item;const child=find(item.subtasks||[]);if(child)return child}return undefined};const task=find(tasks.data);if(task)setDialog({kind:'task',id:task.id,title:task.title,text:'',task})},[page,linkedTaskId,linkedWorkspaceId,activeWorkspaceId,tasks.data])
+  const myViewTasks=useMemo(()=>[...(tasks.data||[]),...sharedTasks],[tasks.data,sharedTasks])
+  useEffect(()=>{if(page!=='my-tasks'||!linkedTaskId||!tasks.data||linkedWorkspaceId&&linkedWorkspaceId!==activeWorkspaceId)return;const find=(items:Task[]):Task|undefined=>{for(const item of items){if(item.id===linkedTaskId)return item;const child=find(item.subtasks||[]);if(child)return child}return undefined};const task=find(tasks.data);if(task)setDialog({kind:'task',id:task.id,title:task.title,text:'',task})},[location.key,page,linkedTaskId,linkedWorkspaceId,activeWorkspaceId,tasks.data])
   const dashboardMeetings=useQuery({queryKey:['home-meetings',activeWorkspaceId],queryFn:homeApi.meetings,enabled:workspaceReady&&(page==='meetings'||dashboardTasks)})
   const dashboardSpaces=useQuery({queryKey:['hierarchy-spaces',activeWorkspaceId],queryFn:()=>hierarchyApi.spaces(),enabled:workspaceReady&&(dashboardTasks||page==='settings')})
   const dashboardLists=useQuery({queryKey:['hierarchy-lists',activeWorkspaceId],queryFn:()=>hierarchyApi.lists(),enabled:workspaceReady&&(dashboardTasks||page==='settings')})
@@ -165,6 +186,12 @@ export default function WorkspaceHome() {
   const workspaceTeams=useQuery({queryKey:['workspace-teams',activeWorkspaceId],queryFn:()=>workspaceApi.teams(activeWorkspaceId),enabled:workspaceReady&&(taskCreatorOpen||dialog?.kind==='task'||page==='my-tasks'||page==='settings')})
   const creationTeamMembers=useQuery({queryKey:['workspace-team-members',draftWorkspaceId,taskTeamId],queryFn:()=>workspaceApi.teamMembers(draftWorkspaceId,taskTeamId),enabled:workspaceReady&&taskCreatorOpen&&Boolean(taskTeamId)})
   const statuses=useQuery({queryKey:['home-task-statuses',activeWorkspaceId],queryFn:homeApi.statuses,enabled:workspaceReady&&(taskCreatorOpen||page==='my-tasks'||page==='settings'||dialog?.kind==='task')})
+  const canConfigureTaskWatchers=draftWorkspace?.role==='OWNER'||draftWorkspace?.role==='ADMIN'
+  const watcherPortfolioId=subtaskParent?.work_list||taskCreatePortfolio?.id||undefined
+  const watcherOptions=useQuery({queryKey:['task-watcher-options',draftWorkspaceId,watcherPortfolioId,subtaskParent?.id],queryFn:async()=>
+    (await http.get<TaskWatcherOptions>('/workspaces/'+draftWorkspaceId+'/watchers/task-options/',{params:subtaskParent?{parent:subtaskParent.id}:watcherPortfolioId?{portfolio:watcherPortfolioId}:undefined,headers:{'X-Workspace-ID':draftWorkspaceId}})).data,
+    enabled:taskCreatorOpen&&canConfigureTaskWatchers,staleTime:0})
+  const portfolioStatuses=useQuery({queryKey:['hierarchy-statuses',draftWorkspaceId,'lists',taskCreatePortfolio?.id],queryFn:()=>hierarchyApi.statuses('lists',taskCreatePortfolio!.id),enabled:taskCreatorOpen&&Boolean(taskCreatePortfolio)})
   const alternateCreationMembers=useQuery({queryKey:['workspace-members',draftWorkspaceId],queryFn:()=>workspaceApi.members(draftWorkspaceId),enabled:taskCreatorOpen&&alternateTaskWorkspace})
   const alternateCreationTeams=useQuery({queryKey:['workspace-teams',draftWorkspaceId],queryFn:()=>workspaceApi.teams(draftWorkspaceId),enabled:taskCreatorOpen&&alternateTaskWorkspace})
   const alternateCreationStatuses=useQuery({queryKey:['home-task-statuses',draftWorkspaceId],queryFn:()=>homeApi.statusesForWorkspace(draftWorkspaceId),enabled:taskCreatorOpen&&alternateTaskWorkspace})
@@ -172,55 +199,127 @@ export default function WorkspaceHome() {
   const draftMembers=alternateTaskWorkspace?alternateCreationMembers:workspaceMembers
   const draftTeams=alternateTaskWorkspace?alternateCreationTeams:workspaceTeams
   const inboxTab=page==='inbox'?new URLSearchParams(location.search).get('state')||'PRIMARY':'PRIMARY'
-  const primaryInbox=useQuery({queryKey:['home-inbox',activeWorkspaceId,'PRIMARY'],queryFn:()=>homeApi.inbox('PRIMARY'),enabled:workspaceReady&&inboxAvailable,refetchInterval:45_000})
-  const otherInbox=useQuery({queryKey:['home-inbox',activeWorkspaceId,inboxTab],queryFn:()=>homeApi.inbox(inboxTab),enabled:workspaceReady&&inboxAvailable&&page==='inbox'&&inboxTab!=='PRIMARY'})
+  const primaryInbox=useQuery({queryKey:['home-inbox',activeWorkspaceId,'PRIMARY'],queryFn:()=>homeApi.inbox('PRIMARY',activeWorkspaceId),enabled:workspaceReady&&inboxAvailable,refetchInterval:8_000,refetchOnWindowFocus:true})
+  const otherInbox=useQuery({queryKey:['home-inbox',activeWorkspaceId,inboxTab],queryFn:()=>homeApi.inbox(inboxTab,activeWorkspaceId),enabled:workspaceReady&&inboxAvailable&&page==='inbox'&&inboxTab!=='PRIMARY'})
   const inbox=inboxTab==='PRIMARY'?primaryInbox:otherInbox
+  async function openInboxTask(item: InboxItem, sourceWorkspace: string) {
+    if (!item.task_id) return
+    if (localStorage.getItem('active-workspace-id') !== sourceWorkspace) {
+      navigate('/workspace/inbox?state=PRIMARY&workspace='+encodeURIComponent(sourceWorkspace))
+      return
+    }
+    try {
+      const task=await homeApi.taskForWorkspace(item.task_id, sourceWorkspace)
+      if (localStorage.getItem('active-workspace-id') !== sourceWorkspace) return
+      setDialog({kind:'task',id:task.id,title:task.title,text:'',task})
+      if(!item.is_read)void homeApi.setInboxRead(item.id,true).then(()=>qc.invalidateQueries({queryKey:['home-inbox',sourceWorkspace]})).catch(()=>{})
+    } catch { toast.error('This task is no longer available in the workspace.') }
+  }
+  const inboxAlertKey = user?.id && activeWorkspaceId ? taskAlertKey(user.id, activeWorkspaceId) : ''
+  useTaskInboxAlerts(inboxAvailable?primaryInbox.data:undefined,inboxAlertKey,item=>void openInboxTask(item,activeWorkspaceId))
+  useEffect(()=>{
+    if(!workspaceReady||!inboxAvailable)return
+    const handleTaskPush=()=>void qc.invalidateQueries({queryKey:['home-inbox',activeWorkspaceId,'PRIMARY']})
+    window.addEventListener('workday:task-push',handleTaskPush)
+    return ()=>window.removeEventListener('workday:task-push',handleTaskPush)
+  },[workspaceReady,inboxAvailable,activeWorkspaceId,qc])
   const posts=useQuery({queryKey:['home-posts',activeWorkspaceId],queryFn:homeApi.posts,enabled:workspaceReady&&page==='posts'})
   const meetings=dashboardMeetings
   const comments=useQuery({queryKey:['home-comments',activeWorkspaceId,page,commentRead],queryFn:()=>homeApi.comments(page==='replies'?'replies':'assigned',commentRead),enabled:workspaceReady&&(page==='replies'||page==='assigned-comments')})
-  const refresh=()=>Promise.all(['planner','home-overview','home-overview-all-tasks','overview-task-view-range','home-tasks','home-task-activity','hierarchy-tasks','home-inbox','home-posts','home-meetings'].map(key=>qc.invalidateQueries({queryKey:[key]})))
-  const createTask=useMutation({mutationFn:()=>{const assignee_ids=[...new Set([...taskAssigneeIds,...(assignToMe&&user?.id?[user.id]:[])])],base=assignee_ids.length?Math.floor(100/assignee_ids.length):0,remainder=assignee_ids.length?100%assignee_ids.length:0;const payload:TaskCreatePayload={title:taskTitle.trim(),description:taskDescription,...(checkpointTitles.length?{checkpoint_titles:checkpointTitles}:{}),status:taskCreateStatus,priority:taskPriority,task_type:taskType,time_estimate_minutes:estimateToSave?Math.round(Number(estimateToSave)*60):null,tags:taskTags.split(',').map(tag=>tag.trim()).filter(Boolean),checklist:taskChecklist.split('\n').map(text=>text.trim()).filter(Boolean).map(text=>({text,done:false})),dependency_ids:taskDependencies,due_at:taskDue?(taskDue===parentDue?subtaskParent?.due_at||null:new Date(taskDue).toISOString()):null,parent:subtaskParent?.id||null,team_id:taskTeamId||null,assignee_ids,assignee_allocations:assignee_ids.map((user_id,index)=>({user_id,allocation_percent:base+(index<remainder?1:0)})),reviewer_ids:taskReviewerIds,review_policy:taskReviewPolicy,...(taskAccountableId&&assignee_ids.length?{accountable_person_id:taskAccountableId,accountability_source:"MANUAL"}:{})};return subtaskParent?homeApi.addSubtask(subtaskParent.id,payload,draftWorkspaceId):alternateTaskWorkspace?homeApi.saveTask(payload,draftWorkspaceId):homeApi.saveTask(payload)},onSuccess:created=>{
+  const refresh=()=>Promise.all(['personal-assignments','planner','home-overview','home-overview-all-tasks','overview-task-view-range','home-tasks','home-task-activity','hierarchy-tasks','home-inbox','home-posts','home-meetings'].map(key=>qc.invalidateQueries({queryKey:[key]})))
+  const createTask=useMutation({mutationFn:()=>{const assignee_ids=[...new Set([...taskAssigneeIds,...(assignToMe&&user?.id?[user.id]:[])])],base=assignee_ids.length?Math.floor(100/assignee_ids.length):0,remainder=assignee_ids.length?100%assignee_ids.length:0;const payload:TaskCreatePayload={title:taskTitle.trim(),description:taskDescription,...(Object.keys(taskWatcherOverrides).length?{watcher_overrides:taskWatcherOverrides}:{}),...(checkpointTitles.length?{checkpoint_titles:checkpointTitles}:{}),...(taskCreatePortfolio ? {work_list:taskCreatePortfolio.id,...(portfolioStatus ? {status:portfolioStatus} : {})} : {status:taskCreateStatus}),priority:taskPriority,task_type:taskType,...(scheduleFromStart?{scheduled_work_days:Number(businessDays),planned_start_date:plannedStart}:{time_estimate_minutes:estimateToSave?Math.round(Number(estimateToSave)*60):null}),tags:taskTags.split(',').map(tag=>tag.trim()).filter(Boolean),checklist:taskChecklist.split('\n').map(text=>text.trim()).filter(Boolean).map(text=>({text,done:false})),dependency_ids:taskDependencies,...(scheduleFromStart?{}:{due_at:taskDue?(taskDue===parentDue?subtaskParent?.due_at||null:new Date(taskDue).toISOString()):null}),parent:subtaskParent?.id||null,team_id:taskTeamId||null,assignee_ids,assignee_allocations:assignee_ids.map((user_id,index)=>({user_id,allocation_percent:base+(index<remainder?1:0)})),reviewer_ids:taskReviewerIds,review_policy:taskReviewPolicy,...(taskAccountableId&&assignee_ids.length?{accountable_person_id:taskAccountableId,accountability_source:"MANUAL"}:{})};if(taskAttachments.length)return subtaskParent?homeApi.addSubtask(subtaskParent.id,payload,draftWorkspaceId,taskAttachments):homeApi.saveTask(payload,draftWorkspaceId,taskAttachments);return subtaskParent?homeApi.addSubtask(subtaskParent.id,payload,draftWorkspaceId):alternateTaskWorkspace?homeApi.saveTask(payload,draftWorkspaceId):homeApi.saveTask(payload)},onSuccess:created=>{
     if(subtaskParent){
       const attachChild=(item:Task):Task=>item.id===subtaskParent.id
         ? {...item,subtasks:[...(item.subtasks||[]).filter(child=>child.id!==created.id),created]}
         : {...item,subtasks:(item.subtasks||[]).map(attachChild)}
       setDialog(current=>current?.kind==='task'&&current.task?{...current,task:attachChild(current.task)}:current)
     }
-    setTaskCreatorOpen(false);void refresh();toast.success(subtaskParent?'Subtask created':'Task created')
+    setTaskCreatorOpen(false)
+    const key=taskAlertKey(user?.id||'', draftWorkspaceId||activeWorkspaceId)
+    if(created?.id)markTaskAlertSeen(key,created.id)
+    void refresh()
+    toast.success(subtaskParent?'Subtask created':'Task created',{
+      id:created?.id?key+':'+created.id:undefined, description:created?.title, position:'bottom-right',
+      action:{label:'Open Inbox',onClick:()=>navigate('/workspace/inbox?state=PRIMARY&workspace='+encodeURIComponent(draftWorkspaceId||activeWorkspaceId))},
+    })
   },onError:error=>setTaskCreateError(getApiError(error,'Could not add task. Check the details and try again.'))})
   const createPost=useMutation({mutationFn:()=>homeApi.savePost({title:title.trim(),body:body.trim(),channel:postChannel,post_type:postType,scheduled_for:null,mentioned_user_ids:postMentionIds,mention_all:postMentionAll}),onSuccess:()=>{setTitle('');setBody('');setPostMentionIds([]);setPostMentionAll(false);void refresh();toast.success('Post published')},onError:()=>toast.error('Could not publish post. Check that all mentioned people belong to this workspace.')})
   const publishTaskProgress=(saved:Task)=>{
     // Keep the board and popup in sync while background queries reload.
     const replace=(items:Task[]):Task[]=>items.map(item=>{
-      if(item.id===saved.id)return {...item,status:saved.status,progress_percent:saved.progress_percent??item.progress_percent,is_blocked:saved.is_blocked??item.is_blocked,is_waiting_buffer:saved.is_waiting_buffer??item.is_waiting_buffer,completed_at:saved.completed_at}
+      if(item.id===saved.id)return {...item,status:saved.status,available_statuses:saved.available_statuses??item.available_statuses,progress_percent:saved.progress_percent??item.progress_percent,progress_breakdown:saved.progress_breakdown??item.progress_breakdown,is_blocked:saved.is_blocked??item.is_blocked,is_waiting_buffer:saved.is_waiting_buffer??item.is_waiting_buffer,completed_at:saved.completed_at}
       return item.subtasks?.length?{...item,subtasks:replace(item.subtasks)}:item
     })
+    for(const key of ['home-tasks','hierarchy-tasks','developer-tasks']){
+      qc.setQueriesData<Task[]>({queryKey:[key]},items=>Array.isArray(items)?replace(items):items)
+    }
     for(const key of ['home-overview-all-tasks','overview-task-view-range']){
       qc.setQueriesData<OverviewTaskPage>({queryKey:[key]},page=>page?{...page,results:replace(page.results)}:page)
     }
   }
   const changeStatus=useMutation({
-    mutationFn:(task:Task)=>homeApi.updateTask(task,task.workspace_id),
-    onSuccess:saved=>{publishTaskProgress(saved);void refresh()},
+    mutationFn:(task:Task)=>task.linked_assignment?updatePersonalAssignment(task):homeApi.updateTask(task,task.workspace_id),
+    onSuccess:saved=>{
+      if(saved.linked_assignment)qc.setQueriesData<PersonalAssignment[]>({queryKey:['personal-assignments']},rows=>rows?.map(row=>row.id===saved.id?{...row,status:saved.status}:row))
+      publishTaskProgress(saved);void refresh()
+    },
     onError:error=>toast.error(getApiError(error,'Could not update task. Please try again.')),
+  })
+  const changeDeveloperStatus=useMutation({
+    mutationFn:({task,status,workspaceId}:{task:Task;status:string;workspaceId:string})=>updateAssignedTaskStatus(task.id,status,workspaceId),
+    onSuccess:(status,{task,workspaceId})=>{
+      const saved={...task,status}
+      publishTaskProgress(saved)
+      setDialog(current=>current?.kind==='task'&&current.task?.id===task.id?{...current,task:{...current.task,status}}:current)
+      void qc.invalidateQueries({queryKey:['developer-tasks',workspaceId]})
+      void refresh()
+    },
+    onError:error=>toast.error(getApiError(error,'Could not update task status.')),
   })
   const createWorkspace=useMutation({mutationFn:()=>workspaceApi.create(workspaceName.trim()),onSuccess:workspace=>{setWorkspaceName('');setWorkspaceOpen(false);qc.setQueryData<Workspace[]>(['workspaces'],old=>old?[...old,workspace]:[workspace]);localStorage.setItem('active-workspace-id',workspace.id);setActiveWorkspaceId(workspace.id);toast.success('Workspace created')}})
   const openWorkspaceCreator=()=>{createWorkspace.reset();setWorkspaceName('');setWorkspaceOpen(true)}
   const selectWorkspace=(id:string)=>{localStorage.setItem('active-workspace-id',id);setActiveWorkspaceId(id)}
+  useEffect(()=>{
+    if(page!=='inbox'||!linkedWorkspaceId||!workspaces.isSuccess)return
+    if(linkedWorkspaceId!==activeWorkspaceId&&workspaces.data?.some(w=>w.id===linkedWorkspaceId&&!w.access_scope))selectWorkspace(linkedWorkspaceId)
+    const params=new URLSearchParams(location.search);params.delete('workspace')
+    navigate('/workspace/inbox?'+params.toString(),{replace:true})
+  },[page,linkedWorkspaceId,activeWorkspaceId,workspaces.isSuccess,workspaces.data,location.search,navigate])
   const overviewTaskReturnWorkspace=useRef<string|null>(null)
+  const previousLocationKey=useRef(location.key)
+  useLayoutEffect(()=>{
+    if(previousLocationKey.current===location.key)return
+    previousLocationKey.current=location.key
+    // All sidebar destinations share this shell; leaving must not retain the task overlay.
+    setDialog(current=>current?.kind==='task'||current?.kind==='subtask'?null:current)
+    if(subtaskParent)setTaskCreatorOpen(false)
+    const restore=overviewTaskReturnWorkspace.current
+    if(!linkedTaskId){
+      overviewTaskReturnWorkspace.current=null
+      if(restore&&!linkedWorkspaceId&&restore!==activeWorkspaceId&&workspaces.data?.some(workspace=>workspace.id===restore))selectWorkspace(restore)
+    }
+  },[location.key,linkedTaskId,linkedWorkspaceId,activeWorkspaceId,workspaces.data,subtaskParent])
   useEffect(()=>{
     if(!linkedPortfolioWorkspace||linkedPortfolioWorkspace===activeWorkspaceId||!workspaces.data?.some(workspace=>workspace.id===linkedPortfolioWorkspace))return
     selectWorkspace(linkedPortfolioWorkspace)
   },[linkedPortfolioWorkspace,activeWorkspaceId,workspaces.data])
   const switchWorkspaceFromMenu=(id:string)=>{
-    if(linkedPortfolioId)navigate('/workspace/spaces',{replace:true})
+    if(id===activeWorkspaceId)return
+    overviewTaskReturnWorkspace.current=null
+    const params=new URLSearchParams(location.search)
+    if(params.has('workspace')||params.has('task')||params.has('portfolio')){
+      for(const field of ['workspace','task','portfolio','return'])params.delete(field)
+      navigate({pathname:location.pathname,search:params.toString()},{replace:true})
+    }
+    setQuery('')
     setDialog(null)
     setTaskCreatorOpen(false)
     selectWorkspace(id)
   }
   useEffect(()=>{if(page!=='my-tasks'||!linkedWorkspaceId||linkedWorkspaceId===activeWorkspaceId||!workspaces.data?.some(workspace=>workspace.id===linkedWorkspaceId))return;if(!overviewTaskReturnWorkspace.current)overviewTaskReturnWorkspace.current=activeWorkspaceId;selectWorkspace(linkedWorkspaceId)},[page,linkedWorkspaceId,activeWorkspaceId,workspaces.data])
-  const openTaskFromOverview=(task:Task)=>{if(page==='overview'&&task.workspace_id&&task.workspace_id!==activeWorkspaceId){if(!overviewTaskReturnWorkspace.current)overviewTaskReturnWorkspace.current=activeWorkspaceId;selectWorkspace(task.workspace_id)}setDialog({kind:'task',id:task.id,title:task.title,text:'',task})}
-  const closeTaskDialog=()=>{setDialog(null);const restore=overviewTaskReturnWorkspace.current;overviewTaskReturnWorkspace.current=null;if(restore&&restore!==activeWorkspaceId&&workspaces.data?.some(workspace=>workspace.id===restore))selectWorkspace(restore);if(new URLSearchParams(location.search).get('return')==='overview')navigate('/workspace/',{replace:true})}
+  const openOriginalAssignment=(task:Task)=>navigate('/workspace/my-tasks?view=all&task='+encodeURIComponent(task.id)+'&workspace='+encodeURIComponent(task.linked_assignment!.sourceId))
+  const openTaskFromOverview=(task:Task)=>{if(task.linked_assignment){openOriginalAssignment(task);return}if(task.workspace_id&&task.workspace_id!==activeWorkspaceId)return;setDialog({kind:'task',id:task.id,title:task.title,text:'',task})}
+  const closeTaskDialog=()=>{setDialog(null);const restore=overviewTaskReturnWorkspace.current;overviewTaskReturnWorkspace.current=null;if(restore&&restore!==activeWorkspaceId&&workspaces.data?.some(workspace=>workspace.id===restore))selectWorkspace(restore);const params=new URLSearchParams(location.search);if(params.get('return')==='overview')navigate('/workspace/',{replace:true});else if(params.has('task')){params.delete('task');params.delete('workspace');navigate({pathname:location.pathname,search:params.toString()},{replace:true})}}
   const taskFilter=new URLSearchParams(location.search).get('filter')||'all'
   const taskStatusOptions=useMemo(()=>{
     const defaults=[
@@ -243,12 +342,12 @@ export default function WorkspaceHome() {
   },[statuses.data,tasks.data])
   const taskCreateMembers=taskTeamId?(creationTeamMembers.data||[]):(draftMembers.data||[]).filter(member=>member.state==='ACTIVE')
   const currentUserInCreationTeam=taskCreateMembers.some(member=>member.user_id===user?.id)
-  const taskScopeLabels: Record<string,string>={all:'All tasks',assigned:'Assigned to me',today:'Today & overdue',personal:'Created by me'}
+  const taskScopeLabels: Record<string,string>={all:'All tasks',assigned:'Assigned to me',accountable:'Accountable to me',today:'Today & overdue',personal:'Created by me'}
   const unfilteredRootTasks=useMemo(()=>{const all=flattenTaskTree(tasks.data||[]);const ids=new Set(all.map(task=>task.id));return all.filter(task=>!task.parent||!ids.has(task.parent))},[tasks.data])
   const taskSearch=query.trim().toLowerCase()
   const taskFiltersActive=Boolean(taskSearch||taskStatusFilter!=='ALL'||taskPriorityFilter!=='ALL'||!showClosedTasks||taskFilter!=='all')
   const calendarTasks=useMemo(()=>{
-    const all=flattenTaskTree(tasks.data||[])
+    const all=flattenTaskTree(myViewTasks)
     const today=workspaceDateKey(new Date().toISOString(),activeWorkspace?.time_zone)
     const priorityRank={URGENT:0,HIGH:1,NORMAL:2,LOW:3}
     return all.filter(task=>{
@@ -257,14 +356,15 @@ export default function WorkspaceHome() {
       if(taskPriorityFilter!=='ALL'&&task.priority!==taskPriorityFilter)return false
       const complete=Boolean(task.completed_at||task.status==='DONE'||task.available_statuses?.some(option=>option.code===task.status&&['DONE','CLOSED'].includes(option.category)))
       if(!showClosedTasks&&complete)return false
-      if(taskFilter==='assigned'&&!task.assignee_ids.includes(user?.id||''))return false
+      if(taskFilter==='assigned'&&!(task.linked_assignment?.role==='ASSIGNED'||task.assignee_ids.includes(user?.id||'')))return false
+      if(taskFilter==='accountable'&&task.linked_assignment?.role!=='ACCOUNTABLE'&&task.accountable_person_id!==user?.id)return false
       if(taskFilter==='personal'&&task.owner_id!==user?.id)return false
       if(taskFilter==='today'){const due=workspaceDateKey(task.due_at,activeWorkspace?.time_zone);if(!due||!today||due>today||complete)return false}
       return true
     }).sort((a,b)=>taskSort==='TITLE'?a.title.localeCompare(b.title):taskSort==='DUE'?(a.due_at||'9999').localeCompare(b.due_at||'9999'):taskSort==='PRIORITY'?priorityRank[a.priority]-priorityRank[b.priority]:(b.updated_at||'').localeCompare(a.updated_at||''))
-  },[tasks.data,taskSearch,taskFilter,taskStatusFilter,taskPriorityFilter,taskSort,showClosedTasks,user?.id,activeWorkspace?.time_zone])
+  },[myViewTasks,taskSearch,taskFilter,taskStatusFilter,taskPriorityFilter,taskSort,showClosedTasks,user?.id,activeWorkspace?.time_zone])
   const taskListTree=useMemo(()=>{
-    const all=flattenTaskTree(tasks.data||[])
+    const all=flattenTaskTree(myViewTasks)
     const match=new Set(calendarTasks.map(task=>task.id))
     const order=new Map(calendarTasks.map((task,index)=>[task.id,index]))
     const ids=new Set(all.map(task=>task.id))
@@ -277,24 +377,25 @@ export default function WorkspaceHome() {
       return match.has(task.id)||subtasks.length?[{...task,subtasks}]:[]
     }
     return all.filter(task=>!task.parent||!ids.has(task.parent)).flatMap(task=>prune(task,new Set())).sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity))
-  },[tasks.data,calendarTasks])
+  },[myViewTasks,calendarTasks])
   const overviewStyleTasks=useMemo(()=>{
+    const members=new Map(workspaceMembers.data?.map(member=>[member.user_id,member]))
     const stage=(task:Task):Task=>({...task,workspace_time_zone:task.workspace_time_zone||activeWorkspace?.time_zone,
       available_statuses:task.available_statuses?.length?task.available_statuses:taskStatusOptions,
-      assignee_details:task.assignee_details?.length?task.assignee_details:task.assignee_ids.map(id=>{
-        const member=workspaceMembers.data?.find(person=>person.user_id===id)
-        return {id,name:member?.full_name||member?.email||(id===user?.id?user.full_name||user.email:'Workspace member')}
-      }),subtasks:(task.subtasks||[]).map(stage)})
-    return taskListTree.map(stage)
-  },[taskListTree,taskStatusOptions,workspaceMembers.data,activeWorkspace?.time_zone,user])
-  const openTaskFromMyTasks=(task:Task)=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})
-  const rootTasks=taskFiltersActive?calendarTasks:taskListTree
+      assignee_details:taskAssignees(task,members),subtasks:(task.subtasks||[]).map(stage)})
+    return taskView==='BOARD'||taskView==='CALENDAR'
+      ? calendarTasks.map(task=>stage({...task, subtasks:[]}))
+      : taskListTree.map(stage)
+  },[taskView,calendarTasks,taskListTree,taskStatusOptions,workspaceMembers.data,activeWorkspace?.time_zone])
+  const openTaskFromMyTasks=(task:Task)=>task.linked_assignment?openOriginalAssignment(task):setDialog({kind:'task',id:task.id,title:task.title,text:'',task})
   const resetTaskFilters=()=>{
     setQuery('');setTaskStatusFilter('ALL');setTaskPriorityFilter('ALL');setShowClosedTasks(true)
     if(taskFilter!=='all'){const params=new URLSearchParams(location.search);params.delete('filter');navigate({pathname:location.pathname,search:params.toString()},{replace:true})}
   }
   const taskPeopleUnavailable=Boolean(taskTeamId&&(creationTeamMembers.isLoading||creationTeamMembers.isError))
-  const draftStatusOptions=alternateTaskWorkspace?[
+  const portfolioOptions=portfolioStatuses.data?.statuses||[]
+  const portfolioStatus=portfolioOptions.some(status=>status.code===taskCreateStatus)?taskCreateStatus:portfolioOptions.find(status=>status.category==='NOT_STARTED')?.code||portfolioOptions[0]?.code
+  const draftStatusOptions=taskCreatePortfolio?portfolioOptions:alternateTaskWorkspace?[
     ...taskStatusOptions.filter(status=>['TODO','IN_PROGRESS','DEPLOYED','TESTING','DONE','BLOCKED'].includes(status.code)),
     ...(alternateCreationStatuses.data||[]).filter(status=>!taskStatusOptions.some(option=>['TODO','IN_PROGRESS','DEPLOYED','TESTING','DONE','BLOCKED'].includes(option.code)&&option.code.toLowerCase()===status.name.toLowerCase())).map(status=>({code:status.name,name:status.name})),
   ]:taskStatusOptions
@@ -313,11 +414,13 @@ export default function WorkspaceHome() {
   const creationManagerName=sharedTaskManager&&(sharedTaskManager.full_name||sharedTaskManager.email)
   const validTaskAccountableId=Boolean(taskAccountableId&&activeCreationMembers.some(member=>member.user_id===taskAccountableId))
   const taskNeedsAccountable=taskSelectedIds.length>0&&!sharedTaskManager&&!validTaskAccountableId
-  const canCreateTask=Boolean(taskTitle.trim()&&!createTask.isPending&&!taskPeopleUnavailable&&!taskNeedsReviewer&&!taskNeedsAccountable)
-  const openTaskCreator=(status='TODO',teamId='',workspaceId=activeWorkspaceId)=>{
+  const canCreateTask=Boolean((!scheduleFromStart||workdayPlan.due)&&taskTitle.trim()&&!createTask.isPending&&!taskPeopleUnavailable&&!taskNeedsReviewer&&!taskNeedsAccountable&&(!taskCreatePortfolio||portfolioStatuses.isSuccess))
+  const openTaskCreator=(status='TODO',teamId='',workspaceId=activeWorkspaceId,portfolio:WorkList|null=null)=>{
     setSubtaskParent(null)
+    setTaskCreatePortfolio(portfolio)
+    setTaskWatcherOverrides({})
     setTaskCreateWorkspaceId(workspaceId)
-    setTaskTitle('');setTaskDescription('');setTaskDue('');setTaskPriority('NORMAL');setTaskCreateStatus(status);setTaskType('TASK');setTaskEstimate(null);setTaskTags('');setTaskChecklist('');setTaskCheckpoints([]);focusCheckpoint.current=null;setTaskDependencies([]);setTaskTeamId(teamId);setTaskAssigneeIds([]);setTaskReviewerIds([]);setTaskReviewPolicy('NONE');setAssignToMe(false);setTaskAccountableId('');
+    setTaskTitle('');setTaskDescription('');setTaskAttachments([]);setScheduleFromStart(false);setPlannedStart('');setBusinessDays('');setTaskDue('');setTaskPriority('NORMAL');setTaskCreateStatus(status);setTaskType('TASK');setTaskEstimate(null);setTaskTags('');setTaskChecklist('');setTaskCheckpoints([]);focusCheckpoint.current=null;setTaskDependencies([]);setTaskTeamId(teamId);setTaskAssigneeIds([]);setTaskReviewerIds([]);setTaskReviewPolicy('NONE');setAssignToMe(false);setTaskAccountableId('');
     setTaskCreateError('')
     setTaskCreatorOpen(true)
   }
@@ -330,7 +433,7 @@ export default function WorkspaceHome() {
     if(parent.accountability_source==='MANUAL'&&parent.accountable_person_id)setTaskAccountableId(parent.accountable_person_id)
   }
   const createOverviewTask=(destinationWorkspaceId:string,status='TODO')=>{
-    if(!workspaces.data?.some(workspace=>workspace.id===destinationWorkspaceId)){toast.error('That workspace is not available.');return}
+    if(!workspaceReady||destinationWorkspaceId!==activeWorkspaceId){toast.error('That workspace is not available.');return}
     openTaskCreator(status,'',destinationWorkspaceId)
   }
   useEffect(()=>{
@@ -343,22 +446,10 @@ export default function WorkspaceHome() {
     openTaskCreator('TODO',team)
     navigate({pathname:location.pathname,search:params.toString()},{replace:true})
   },[page,workspaceReady,connectorOverlay,teamOnly,location.pathname,location.search,navigate])
-  const taskGroups=useMemo(()=>{
-    if(taskView==='CALENDAR')return Object.entries(rootTasks.reduce<Record<string,Task[]>>((groups,task)=>{const key=task.due_at?new Date(task.due_at).toLocaleDateString():'Unscheduled';(groups[key]??=[]).push(task);return groups},{}))
-    const lanes=[['TODO','To do'],['ASSIGNED','Assigned'],['IN_PROGRESS','In Progress'],['DEPLOYED','Deployed'],['TESTING','Testing'],['BLOCKED','Blocked'],['DONE','Done']] as const
-    const names=new Map(taskStatusOptions.map(option=>[option.code,option.name]))
-    const canonical=(task:Task)=>boardLaneCode(task.status,names.get(task.status))||task.status
-    const grouped=lanes.map(([code])=>[code,rootTasks.filter(task=>canonical(task)===code)] as [string,Task[]])
-    const laneCodes=new Set<string>(lanes.map(([code])=>code))
-    const extraCodes=[...new Set([...taskStatusOptions.map(option=>boardLaneCode(option.code,option.name)||option.code),...rootTasks.map(task=>canonical(task))].filter(code=>!laneCodes.has(code)))]
-    extraCodes.forEach(code=>grouped.push([code,rootTasks.filter(task=>canonical(task)===code)]))
-    return grouped
-  },[rootTasks,taskView,taskStatusOptions])
   const visiblePosts=useMemo(()=>[...(posts.data||[])].filter(post=>(postFilterChannel==='ALL'||post.channel===postFilterChannel)&&(postFilterType==='ALL'||post.post_type===postFilterType)).sort((a,b)=>postSort==='NEWEST'?b.created_at.localeCompare(a.created_at):a.created_at.localeCompare(b.created_at)),[posts.data,postFilterChannel,postFilterType,postSort])
   const visibleInbox=useMemo(()=>inbox.data?.filter(item=>inboxFilter==='ALL'||(inboxFilter==='UNREAD'?!item.is_read:item.is_read))||[],[inbox.data,inboxFilter])
   const initials=(user?.full_name||user?.email||'U').split(/[\s@.]+/).filter(Boolean).slice(0,2).map(s=>s[0].toUpperCase()).join('')
   const renderTask=(task:Task, taskStatuses=statuses.data||[])=><TaskRow key={task.id} task={task} statuses={taskStatuses} onChange={t=>changeStatus.mutate(t)} onDelete={id=>homeApi.deleteTask(id).then(()=>refresh()).catch(()=>toast.error('Could not archive task.'))} onAddSubtask={id=>setDialog({kind:'subtask',id,title:'',text:''})} onEdit={t=>setDialog({kind:'task',id:t.id,title:t.title,text:'',task:t})} onComment={id=>setDialog({kind:'comment',taskId:id,title:'',text:''})}/>
-  const renderBoardTask=(task:Task)=>{const assignees=workspaceMembers.data?.filter(member=>task.assignee_ids.includes(member.user_id))||[],done=task.checklist?.filter(item=>item.done).length||0,total=task.checklist?.length||0;return <article className="board-task-content" role="button" tabIndex={0} aria-label={`Open task ${task.title}`} onClick={()=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setDialog({kind:'task',id:task.id,title:task.title,text:'',task})}}}><div className="board-card-labels"><span className="board-project-tag">{task.team_name||task.work_list||'Workspace'}</span><code>#{task.id.slice(0,6).toUpperCase()}</code></div><h3>{task.title}</h3>{task.description&&<p>{task.description}</p>}{(task.is_blocked||task.is_waiting_buffer)&&<div className="board-blocked">{task.is_waiting_buffer?'Waiting for dependency buffer':'Blocked by dependency'}</div>}<div className="board-card-badges"><span className={`priority ${task.priority.toLowerCase()}`}>{task.priority[0]+task.priority.slice(1).toLowerCase()}</span>{task.due_at&&<span className="board-due">Due {new Date(task.due_at).toLocaleDateString(undefined,{month:'short',day:'numeric'})}</span>}{total>0&&<span className="board-checklist-count">{done}/{total} checklist</span>}</div>{visibleTaskProgress(task)>0&&<div className="board-progress"><span><i style={{width:`${Math.min(task.progress_percent||0,100)}%`}}/></span><b>{task.progress_percent}%</b></div>}{!!task.tags?.length&&<div className="board-task-tags">{task.tags.slice(0,3).map(tag=><span key={tag}>{tag}</span>)}</div>}<footer><div className="board-assignees">{assignees.length?assignees.slice(0,3).map(member=><span title={member.full_name||member.email} key={member.user_id}>{(member.full_name||member.email).split(/[\s@.]+/).filter(Boolean).slice(0,2).map(part=>part[0].toUpperCase()).join('')}</span>):<small>Unassigned</small>}{assignees.length>3&&<small>+{assignees.length-3}</small>}</div><span>{task.dependency_ids?.length?`${task.dependency_ids.length} dependencies`:''}</span></footer></article>}
   const toggleSidebar=()=>updatePreferences({sidebarCollapsed:!collapsed})
   const saveDialog=async()=>{
     if(!dialog)return
@@ -373,8 +464,9 @@ export default function WorkspaceHome() {
   }
   const signOut=async()=>{try{await logout();navigate('/login',{replace:true})}catch{toast.error('Could not sign out. Try again.')}}
   const content=()=>{
+    if(scopedWorkspace&&!scopedPageAllowed)return <div className="home-empty" role="status">Opening your scoped work.</div>
     if(teamOnly&&!teamViewAllowed)return <div className="home-empty"><b>Not available for your workspace role</b><p>Use My Tasks or Teams to find the work you have access to.</p><Link to="/workspace/my-tasks">Open My Tasks</Link></div>
-    if(page==='inbox'&&!inboxAvailable)return <div className="home-empty"><b>Inbox unavailable</b><p>Your account has Developer access. The workspace Inbox is not available with this role.</p></div>
+    if(page==='inbox'&&!inboxAvailable)return <div className="home-empty"><b>Inbox unavailable</b><p>The Inbox is not available with scoped workspace access.</p></div>
     if(teamOnly&&activeWorkspace&&(page==='overview'||page==='my-tasks'))return <DeveloperTasks workspace={activeWorkspace} view={page} userId={user?.id||''} search={query} onOpen={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})}/>
     if(page==='profile') return <WorkspaceProfilePage workspace={activeWorkspace||null} initials={initials}/>
     if(page==='settings') return <SettingsPage workspace={activeWorkspace||null} preferences={preferences} onPreferencesChange={updatePreferences}/>
@@ -385,18 +477,20 @@ export default function WorkspaceHome() {
     if(page==='planner'&&activeWorkspace) return <PlannerPage key={activeWorkspace.id+':'+(user?.id||'')} workspace={activeWorkspace} userId={user?.id||''} onOpenTask={openTaskFromOverview}/>
     if(page==='my-tasks'&&!allTasksView) return <MyTasksDashboard userId={user?.id||''} userName={user?.full_name||user?.email||'there'} tasks={tasks.data||[]} meetings={dashboardMeetings.data||[]} spaces={dashboardSpaces.data||[]} lists={dashboardLists.data||[]} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} loading={tasks.isLoading} error={tasks.isError} meetingsLoading={dashboardMeetings.isLoading} meetingsError={dashboardMeetings.isError} hierarchyError={dashboardSpaces.isError||dashboardLists.isError} onRetry={()=>void tasks.refetch()} onRetryMeetings={()=>void dashboardMeetings.refetch()} onRetryHierarchy={()=>{void dashboardSpaces.refetch();void dashboardLists.refetch()}} onEdit={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onChange={task=>changeStatus.mutate(task)} onArchive={id=>homeApi.deleteTask(id).then(()=>refresh()).catch(()=>toast.error('Could not archive task.'))} onShowAllTasks={()=>navigate('/workspace/my-tasks?view=all')}/>
     if(page==='members'&&activeWorkspace) return <WorkspaceMembersPage key={activeWorkspace.id} workspace={activeWorkspace}/>
-    if(page==='teams'&&activeWorkspace) return <TeamsPage defaultTeamLayout={preferences.teamLayout} workspace={activeWorkspace} currentUserId={user?.id||''} onOpenTask={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onCreateTask={teamOnly?undefined:teamId=>navigate('/workspace/my-tasks?view=all&create=1&createTeam='+encodeURIComponent(teamId))}/>
+    if(page==='delivery-insights'&&activeWorkspace)return canViewDelivery ? <DeliveryInsights key={activeWorkspace.id} workspace={activeWorkspace} userId={user?.id||''}/> : <div className="home-empty" role="alert">You do not have access to Performance Insights.</div>
+    if(page==='teams'&&activeWorkspace) return <TeamsPage key={activeWorkspace.id + ':' + location.key} initialView={new URLSearchParams(location.search).get('view') === 'members' ? 'All Members' : 'All Teams'} defaultTeamLayout={preferences.teamLayout} workspace={activeWorkspace} currentUserId={user?.id||''} onOpenTask={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onCreateTask={teamOnly?undefined:teamId=>navigate('/workspace/my-tasks?view=all&create=1&createTeam='+encodeURIComponent(teamId))}/>
     if(linkedPortfolioWorkspace&&linkedPortfolioWorkspace!==activeWorkspaceId){
       if(workspaces.isError)return <div className="hierarchy-load-error" role="alert">Could not look up the linked workspace. <button type="button" onClick={()=>void workspaces.refetch()}>Retry</button></div>
       if(workspaces.isSuccess&&!workspaces.data.some(workspace=>workspace.id===linkedPortfolioWorkspace))return <div className="hierarchy-load-error" role="alert">This portfolio is unavailable or you do not have access. <Link to="/workspace/spaces">Back to Spaces</Link></div>
       return <p className="spaces-list-loading" role="status">Opening portfolio…</p>
     }
-    if(page==='spaces'&&activeWorkspace) return <SpacesPage key={activeWorkspace.id} workspaceName={activeWorkspace.name} timeZone={activeWorkspace.time_zone} onCreateWorkspace={openWorkspaceCreator} workspaceId={activeWorkspace.id} workspaceRole={activeWorkspace.role} onOpenTask={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onAssignTask={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task,assignOnOpen:true})} onAddSubtask={task=>setDialog({kind:'subtask',id:task.id,title:'',text:''})} onComment={task=>setDialog({kind:'comment',taskId:task.id,title:'',text:''})}/>
-    if(page==='inbox') return <><h1>Inbox</h1><div className="home-tabs inbox-tabs">{['PRIMARY','OTHER','LATER','CLEARED'].map(state=><Link className={new URLSearchParams(location.search).get('state')===state||(!location.search&&state==='PRIMARY')?'selected':''} to={`/workspace/inbox?state=${state}`} key={state}>{state[0]+state.slice(1).toLowerCase()}</Link>)}</div><div className="home-toolbar"><label>Filter <select aria-label="Filter inbox" value={inboxFilter} onChange={e=>setInboxFilter(e.target.value)}><option value="ALL">All updates</option><option value="UNREAD">Unread</option><option value="READ">Read</option></select></label><button onClick={()=>homeApi.clearInbox().then(()=>refresh()).catch(()=>toast.error('Could not clear inbox.'))}>Clear all</button></div>{visibleInbox.map(item=><article className="home-row" key={item.id}><div><b>{item.title}</b><p>{item.summary}</p></div><button onClick={()=>homeApi.setInboxRead(item.id,!item.is_read).then(()=>refresh()).catch(()=>toast.error('Could not update inbox item.'))}>{item.is_read?'Mark unread':'Mark read'}</button>{item.state!=='LATER'&&item.state!=='CLEARED'&&<button onClick={()=>homeApi.moveInbox(item.id,'LATER').then(()=>refresh()).catch(()=>toast.error('Could not move item.'))}>Later</button>}{item.state!=='CLEARED'&&<button onClick={()=>homeApi.moveInbox(item.id,'CLEARED').then(()=>refresh()).catch(()=>toast.error('Could not clear item.'))}>Clear</button>}</article>)}{!inbox.isLoading&&!visibleInbox.length&&<Empty title="Inbox zero" text="Updates and mentions will appear here."/>}</>
-    if(page==='my-tasks') return <div className="workspace-task-page"><header className="workspace-task-heading"><div className="workspace-task-title"><h1>My Tasks</h1><span className="task-scope-caption">{taskScopeLabels[taskFilter]||taskScopeLabels.all} in {activeWorkspace?.name||"this workspace"}</span></div><button type="button" aria-haspopup="dialog" className="workspace-new-task" onClick={()=>openTaskCreator()}><Plus size={15}/> New Task</button></header><section className="overview-task-view-panel my-tasks-surface" aria-label="Task views" aria-busy={tasks.isLoading}>
+    if(page==='spaces'&&activeWorkspace) return <SpacesPage onCreateTask={portfolio=>openTaskCreator('TODO','',activeWorkspace.id,portfolio)} key={activeWorkspace.id} workspaceName={activeWorkspace.name} timeZone={activeWorkspace.time_zone} onCreateWorkspace={scopedWorkspace?undefined:openWorkspaceCreator} workspaceId={activeWorkspace.id} workspaceRole={activeWorkspace.role} readOnly={scopedWorkspace} onOpenTask={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onAssignTask={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task,assignOnOpen:true})} onAddSubtask={task=>setDialog({kind:'subtask',id:task.id,title:'',text:''})} onComment={task=>setDialog({kind:'comment',taskId:task.id,title:'',text:''})}/>
+    if(page==='inbox') return <><h1>Inbox</h1><div className="home-tabs inbox-tabs">{['PRIMARY','OTHER','LATER','CLEARED'].map(state=><Link className={new URLSearchParams(location.search).get('state')===state||(!location.search&&state==='PRIMARY')?'selected':''} to={`/workspace/inbox?state=${state}`} key={state}>{state[0]+state.slice(1).toLowerCase()}</Link>)}</div><div className="home-toolbar">{user?.id&&<TaskPushControl userId={user.id}/>}<label>Filter <select aria-label="Filter inbox" value={inboxFilter} onChange={e=>setInboxFilter(e.target.value)}><option value="ALL">All updates</option><option value="UNREAD">Unread</option><option value="READ">Read</option></select></label><button onClick={()=>homeApi.clearInbox().then(()=>refresh()).catch(()=>toast.error('Could not clear inbox.'))}>Clear all</button></div>{visibleInbox.map(item=><article className="home-row" key={item.id}><div><b>{item.title}</b><p>{item.summary}</p></div>{item.task_id&&<button onClick={()=>void openInboxTask(item,activeWorkspaceId)}>Open task</button>}<button onClick={()=>homeApi.setInboxRead(item.id,!item.is_read).then(()=>refresh()).catch(()=>toast.error('Could not update inbox item.'))}>{item.is_read?'Mark unread':'Mark read'}</button>{item.state!=='LATER'&&item.state!=='CLEARED'&&<button onClick={()=>homeApi.moveInbox(item.id,'LATER').then(()=>refresh()).catch(()=>toast.error('Could not move item.'))}>Later</button>}{item.state!=='CLEARED'&&<button onClick={()=>homeApi.moveInbox(item.id,'CLEARED').then(()=>refresh()).catch(()=>toast.error('Could not clear item.'))}>Clear</button>}</article>)}{!inbox.isLoading&&!visibleInbox.length&&<Empty title="Inbox zero" text="Updates and mentions will appear here."/>}</>
+    if(page==='my-tasks') return <div className="workspace-task-page"><section className="overview-task-view-panel my-tasks-surface" aria-label="Task views" aria-busy={tasks.isLoading}>
+<header className="overview-task-view-heading"><div className="overview-task-view-title"><h1>My Tasks</h1></div><div className="overview-task-view-actions"><button type="button" aria-haspopup="dialog" className="overview-task-create" onClick={()=>openTaskCreator()}><Plus size={16} aria-hidden="true"/> New Task</button></div></header>
 <div className="overview-task-controlbar my-tasks-controlbar">
   <nav className="overview-task-view-tabs" aria-label="Task layouts">
-    {([['TABLE','Table',Table2],['GANTT','Gantt',Clock3],['CALENDAR','Calendar',CalendarDays],['BOARD','Kanban',Columns3],['LIST','List',List]] as const).map(([value,label,Icon])=><button type="button" key={value} className={taskView===value?'selected':''} aria-pressed={taskView===value} onClick={()=>setTaskView(value)}><Icon size={16} aria-hidden="true"/>{label}</button>)}
+    {([['BOARD','Kanban',Columns3],['GANTT','Gantt',Clock3],['CALENDAR','Calendar',CalendarDays],['TABLE','Table',Table2],['LIST','List',List]] as const).map(([value,label,Icon])=><button type="button" key={value} className={taskView===value?'selected':''} aria-pressed={taskView===value} onClick={()=>setTaskView(value)}><Icon size={16} aria-hidden="true"/>{label}</button>)}
   </nav>
   <div className="overview-task-tools my-tasks-tools">
     <label className="overview-task-search"><Search size={16} aria-hidden="true"/><input aria-label="Search your tasks" placeholder="Search tasks…" value={query} onChange={e=>setQuery(e.target.value)}/></label>
@@ -409,15 +503,15 @@ export default function WorkspaceHome() {
       <div className="my-tasks-filter-fields"><label>Status <select aria-label="Filter tasks by status" value={taskStatusFilter} onChange={e=>setTaskStatusFilter(e.target.value)}><option value="ALL">All statuses</option>{taskStatusOptions.map(status=><option key={status.code} value={status.code}>{status.name}</option>)}</select></label><label>Priority <select aria-label="Filter tasks by priority" value={taskPriorityFilter} onChange={e=>setTaskPriorityFilter(e.target.value)}><option value="ALL">All priorities</option>{['URGENT','HIGH','NORMAL','LOW'].map(priority=><option key={priority} value={priority}>{priority[0]+priority.slice(1).toLowerCase()}</option>)}</select></label><div className="task-list-options"><label>Sort by <select aria-label="Sort tasks" value={taskSort} onChange={e=>setTaskSort(e.target.value as typeof taskSort)}><option value="UPDATED">Recently updated</option><option value="DUE">Due date</option><option value="PRIORITY">Priority</option><option value="TITLE">Name</option></select></label><label><input type="checkbox" checked={showClosedTasks} onChange={e=>setShowClosedTasks(e.target.checked)}/> Show closed</label></div></div>
       <TaskStatusManager statuses={statuses.data||[]} canManage={['OWNER','ADMIN'].includes(activeWorkspace?.role||'')} onChanged={async()=>{await qc.invalidateQueries({queryKey:['home-task-statuses',activeWorkspaceId]});await refresh()}}/>
     </TaskToolbarMenu>
-    {activeWorkspace&&<SavedTaskViews workspaceId={activeWorkspace.id} configuration={{view:taskView,search:query,status:taskStatusFilter,priority:taskPriorityFilter,sort:taskSort,show_closed:showClosedTasks,filter:taskFilter as 'all'|'assigned'|'today'|'personal'}} onApply={configuration=>{if(configuration.view)setTaskView(configuration.view);setQuery(configuration.search||'');setTaskStatusFilter(configuration.status||'ALL');setTaskPriorityFilter(configuration.priority||'ALL');if(configuration.sort)setTaskSort(configuration.sort);if(configuration.show_closed!==undefined)setShowClosedTasks(configuration.show_closed);if(configuration.filter)navigate(`/workspace/my-tasks?view=all&filter=${configuration.filter}`)}}/>}
+    {activeWorkspace&&<SavedTaskViews workspaceId={activeWorkspace.id} configuration={{view:taskView,search:query,status:taskStatusFilter,priority:taskPriorityFilter,sort:taskSort,show_closed:showClosedTasks,filter:taskFilter as 'all'|'assigned'|'accountable'|'today'|'personal'}} onApply={configuration=>{if(configuration.view)setTaskView(configuration.view);setQuery(configuration.search||'');setTaskStatusFilter(configuration.status||'ALL');setTaskPriorityFilter(configuration.priority||'ALL');if(configuration.sort)setTaskSort(configuration.sort);if(configuration.show_closed!==undefined)setShowClosedTasks(configuration.show_closed);if(configuration.filter)navigate(`/workspace/my-tasks?view=all&filter=${configuration.filter}`)}}/>}
   </div>
 </div>
-<div className="my-tasks-view-content">{taskView==='LIST'&&<TaskGroupedList tasks={taskListTree} rootsOnly expandMatches={taskFiltersActive} statuses={taskStatusOptions} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} onOpen={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})} onUpdate={task=>changeStatus.mutate(task)} onAddSubtask={task=>setDialog({kind:'subtask',id:task.id,title:'',text:''})} onComment={task=>setDialog({kind:'comment',taskId:task.id,title:'',text:''})}/>}{(taskView==='TABLE'||taskView==='GANTT')&&<OverviewTaskViews
-  embedded={{view:taskView,filtered:taskFiltersActive,onClearFilters:resetTaskFilters}}
+<div className="my-tasks-view-content">{taskView==='LIST'&&<TaskGroupedList tasks={taskListTree} rootsOnly expandMatches={taskFiltersActive} statuses={taskStatusOptions} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} onOpen={openTaskFromMyTasks} onUpdate={task=>changeStatus.mutate(task)} onAddSubtask={task=>setDialog({kind:'subtask',id:task.id,title:'',text:''})} onComment={task=>setDialog({kind:'comment',taskId:task.id,title:'',text:''})}/>}{taskView!=='LIST'&&<OverviewTaskViews
+  embedded={{view:taskView==='BOARD'?'KANBAN':taskView,filtered:taskFiltersActive,onClearFilters:resetTaskFilters,statuses:taskStatusOptions}}
   workspaceId={activeWorkspaceId} userId={user?.id||''} workspaces={[]} tasks={overviewStyleTasks}
   loading={tasks.isLoading} error={tasks.isError} nextOffset={null} onLoadMore={()=>{}}
-  onOpenTask={openTaskFromMyTasks} onUpdateTask={task=>changeStatus.mutate(task)} onCreateTask={()=>openTaskCreator()}
-/>}{taskView==='BOARD'&&<div className="task-view-grid board">{taskGroups.map(([group,items])=><section className={`task-view-column ${draggedTaskId?'board-drop-ready':''} ${dropTargetStatus===group?'drop-active':''}`} key={group} data-stage={group} onDragOver={event=>{event.preventDefault();if(event.dataTransfer)try{event.dataTransfer.dropEffect='move'}catch{}setDropTargetStatus(group)}} onDrop={event=>{event.preventDefault();const droppedId=event.dataTransfer?.getData?.('text/plain')||event.dataTransfer?.getData?.('application/x-workboard-task')||draggedTaskRef.current||draggedTaskId;const moved=flattenTaskTree(tasks.data||[]).find(task=>task.id===droppedId);const scopedOption=(moved?.available_statuses?.length?moved.available_statuses:taskStatusOptions).find(option=>option.code===group)|| (moved?.available_statuses||[]).find(option=>boardLaneCode(option.code,option.name)===group);const blockedTarget=Boolean(moved&&(moved.is_blocked||moved.is_waiting_buffer)&&scopedOption?.category==='ACTIVE'&&!/block|wait|hold/i.test(scopedOption.code+' '+scopedOption.name));if(moved?.assignee_ids?.length&&scopedOption&&moved.status!==scopedOption.code&&!blockedTarget)changeStatus.mutate({...moved,status:scopedOption.code});setDraggedTaskId(null);setDropTargetStatus(null);draggedTaskRef.current=null}}><h2>{boardStatusName(group)!==group?boardStatusName(group):taskStatusOptions.find(option=>option.code===group)?.name||group} <span>{items.length}</span></h2>{items.map(task=><div className="board-task-card" key={task.id} draggable={Boolean(task.assignee_ids?.length)} onDragStart={event=>{draggedTaskRef.current=task.id;try{event.dataTransfer.setData('text/plain',task.id);event.dataTransfer.setData('application/x-workboard-task',task.id);event.dataTransfer.effectAllowed='move'}catch{}setDraggedTaskId(task.id)}} onDragEnd={()=>{draggedTaskRef.current=null;setDraggedTaskId(null);setDropTargetStatus(null)}}>{renderBoardTask(task)}</div>)}<button type="button" aria-haspopup="dialog" className="board-add-task" aria-label={'Add task to '+(taskStatusOptions.find(option=>option.code===group)?.name||boardStatusName(group))} onClick={()=>openTaskCreator(group)}><Plus size={14}/> Add task</button></section>)}</div>}{taskView==='CALENDAR'&&<TaskCalendar tasks={calendarTasks} month={calendarMonth} setMonth={setCalendarMonth} timeZone={activeWorkspace?.time_zone} onOpen={task=>setDialog({kind:'task',id:task.id,title:task.title,text:'',task})}/> }{tasks.isLoading&&<p className="task-module-notice" role="status">Loading tasks.</p>}{tasks.isError&&<div className="task-module-notice" role="alert">Could not load tasks. <button type="button" onClick={()=>void tasks.refetch()}>Retry tasks</button></div>}{taskView!=='TABLE'&&taskView!=='GANTT'&&!tasks.isLoading&&!tasks.isError&&!rootTasks.length&&<Empty title={taskFiltersActive?'No matching tasks':'Nothing on your list yet'} text={taskFiltersActive?'Try a different search or clear the filters.':'Select New Task to get started.'}/>}
+  onOpenTask={openTaskFromMyTasks} onUpdateTask={task=>changeStatus.mutate(task)} onCreateTask={createOverviewTask}
+/>}{tasks.isLoading&&<p className="task-module-notice" role="status">Loading tasks.</p>}{tasks.isError&&<div className="task-module-notice" role="alert">Could not load tasks. <button type="button" onClick={()=>void tasks.refetch()}>Retry tasks</button></div>}{taskView==='LIST'&&!tasks.isLoading&&!tasks.isError&&!taskListTree.length&&<Empty title={taskFiltersActive?'No matching tasks':'Nothing on your list yet'} text={taskFiltersActive?'Try a different search or clear the filters.':'Create a task here, or use the workspace menu to find work in another workspace.'}/>}
 </div><footer className="overview-task-view-footer"><span aria-live="polite">{calendarTasks.length} {calendarTasks.length===1?'task':'tasks'} shown</span>{taskFiltersActive&&<button type="button" className="task-reset-filters" onClick={resetTaskFilters}>Clear filters</button>}</footer></section></div>
     if(page==='posts') return <section className="posts-page">
       <header className="posts-page-heading"><h1>Posts</h1><button className="posts-new-post" onClick={()=>{postComposerRef.current?.scrollIntoView({behavior:'smooth',block:'center'});window.setTimeout(()=>postTitleRef.current?.focus(),180)}}><Plus size={16}/> New Post</button></header>
@@ -447,16 +541,16 @@ export default function WorkspaceHome() {
     </section>
     if(page==='meetings'&&activeWorkspace) return <MeetingMomPage key={activeWorkspace.id} workspaceId={activeWorkspace.id} workspaceName={activeWorkspace.name} userId={user?.id||''} canPublish={activeWorkspace.role==='OWNER'||activeWorkspace.role==='ADMIN'} onOpenTask={taskId=>navigate(`/workspace/my-tasks?view=all&task=${taskId}`)}/>
     if(page==='replies'||page==='assigned-comments') return <><h1>{page==='replies'?'Replies':'Assigned Comments'}</h1><div className="home-tabs"><button className={!commentRead?'selected':''} onClick={()=>setCommentRead(false)}>Unread</button><button className={commentRead?'selected':''} onClick={()=>setCommentRead(true)}>Read</button>{!commentRead&&<button className="read-old" onClick={()=>setCommentRead(true)}>Read old replies</button>}</div>{comments.data?.map(comment=><article className="home-row" key={comment.id}><div><b>{comment.body}</b><p>Task · {comment.task.slice(0,8)} · {new Date(comment.created_at).toLocaleString()}</p></div><button onClick={()=>setDialog({kind:'comment',taskId:comment.task,parentId:comment.id,title:'',text:''})}>Reply</button><button onClick={()=>homeApi.setCommentRead(comment.id,!comment.is_read).then(()=>qc.invalidateQueries({queryKey:['home-comments',page]})).catch(()=>toast.error('Could not update reply.'))}>{comment.is_read?'Mark unread':'Mark read'}</button><button onClick={()=>homeApi.resolveComment(comment.id).then(()=>qc.invalidateQueries({queryKey:['home-comments',page]})).catch(()=>toast.error('Could not update comment.'))}>{comment.resolved_at?'Reopen':'Resolve'}</button></article>)}{!comments.isLoading&&!comments.data?.length&&<Empty title="You're all caught up" text={commentRead?'There are no older replies.':'You do not have unread replies.'}/>}</>
-    return <OverviewDashboard workspaceId={activeWorkspaceId} userId={user?.id||''} data={overviewTasks.data} taskPage={overviewTasks.data} tasks={overviewTasks.data?.results||[]} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} workspaces={overviewTasks.data?.workspaces||[]} priorityColors={priorityColors} isLoading={overviewTasks.isLoading} isError={overviewTasks.isError} isRefreshing={overviewTasks.isFetching} tasksLoading={overviewTasks.isLoading||overviewPaging} membersLoading={workspaceMembers.isLoading} onRetry={()=>void overviewTasks.refetch()} tasksError={overviewTasks.isError||workspaceMembers.isError} onRetryTasks={()=>{void overviewTasks.refetch();void workspaceMembers.refetch()}} onOpenTask={openTaskFromOverview} onUpdateTask={task=>changeStatus.mutate(task)} onLoadMore={loadMoreOverviewTasks} onCreateTask={createOverviewTask} userName={user?.full_name||user?.email||'there'} workspaceName="All workspaces" workspaceRole="Overview" renderTask={renderTask}/>
+    return <OverviewDashboard key={activeWorkspaceId} workspaceId={activeWorkspaceId} userId={user?.id||''} data={overviewTasks.data} taskPage={overviewTasks.data} sharedTasks={sharedTasks} tasks={overviewTasks.data?.results||[]} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} workspaces={overviewTasks.data?.workspaces||[]} priorityColors={priorityColors} isLoading={overviewTasks.isLoading} isError={overviewTasks.isError} isRefreshing={overviewTasks.isFetching} tasksLoading={overviewTasks.isLoading||overviewPaging} membersLoading={workspaceMembers.isLoading} onRetry={()=>{void overviewTasks.refetch();void assignments.refetch()}} tasksError={overviewTasks.isError||workspaceMembers.isError} onRetryTasks={()=>{void overviewTasks.refetch();void workspaceMembers.refetch()}} onOpenTask={openTaskFromOverview} onUpdateTask={task=>changeStatus.mutate(task)} onLoadMore={loadMoreOverviewTasks} onCreateTask={createOverviewTask} userName={user?.full_name||user?.email||'there'} workspaceName={activeWorkspace?.name||"Workspace"} workspaceRole="Overview" renderTask={renderTask}/>
   }
-  return <><div data-personal-accent={preferences.accent} className={`workboard-app ${page==='teams'?'teams-shell':''} ${collapsed?'rail-collapsed':''} ${mobileNavOpen?'mobile-nav-open':''} ${darkMode?'dark':''}`} style={priorityColorStyle}><aside className="app-rail"><button type="button" className="rail-logo rail-sidebar-toggle" aria-label={collapsed?"Expand Home sidebar":"Collapse workspace sidebar"} aria-expanded={!collapsed || mobileNavOpen} aria-controls="workspace-side-navigation" onClick={()=>{if(window.matchMedia?.("(max-width: 640px)").matches){if(collapsed)updatePreferences({sidebarCollapsed:false});setMobileNavOpen(open=>!open)}else toggleSidebar()}}>W</button><button className="rail-item mobile-nav-toggle" aria-label={mobileNavOpen?"Close workspace navigation":"Open workspace navigation"} aria-expanded={mobileNavOpen} onClick={()=>setMobileNavOpen(open=>!open)}><Menu size={19}/><span>Menu</span></button><button className={`rail-item ${sidebarSection==='home'?'active':''}`} title="Home" onMouseEnter={()=>setHoveredSection('home')} onFocus={()=>setHoveredSection('home')} onClick={()=>{if(collapsed){updatePreferences({sidebarCollapsed:false});if(window.matchMedia?.('(max-width: 640px)').matches)setMobileNavOpen(true)}setHoveredSection('home');if(sidebarSection!=='home'||!collapsed)navigate('/workspace/')}}><Home size={19}/><span>Home</span></button>{primarySections.filter(({key})=>!teamOnly||key==='teams'||key==='more').map(({key,label,icon:Icon})=><button key={key} className={`rail-item ${sidebarSection===key?'active':''}`} title={label} aria-label={label} onMouseEnter={()=>setHoveredSection(key)} onFocus={()=>setHoveredSection(key)} onClick={()=>{if(collapsed){updatePreferences({sidebarCollapsed:false});if(window.matchMedia?.('(max-width: 640px)').matches)setMobileNavOpen(true)}setHoveredSection(key);if(key==='spaces')navigate('/workspace/spaces');else if(key==='teams')navigate('/workspace/teams');else if(key==='connectors')navigate('/workspace/connectors',{state:{backgroundLocation:location}});else if(key==='planner')navigate('/workspace/planner');else if(key==='more'){if(teamOnly)navigate('/workspace/settings?section=personal');else setMoreMenuOpen(open=>!open)}else if(key==='chat'){setMobileNavOpen(false);navigate('/workspace/chat')}else if(key==='ai'||key==='docs')toast(`${label} options are shown in the sidebar.`)}}><Icon size={19}/><span>{label}</span></button>)}<div className="rail-spacer"/><button className="rail-item" title="Help" onClick={()=>toast('Help & support: Home includes Overview, Dashboard & reporting, Inbox, Replies, Assigned Comments, Posts, Meetings, and My Tasks.')}><CircleHelp size={19}/><span>Help</span></button></aside>{!teamOnly&&moreMenuOpen&&<div className="more-apps-popover" role="dialog" aria-label="More workspace apps"><button className="more-apps-close" aria-label="Close more apps" onClick={()=>setMoreMenuOpen(false)}>×</button><div className="more-apps-grid">{[{label:'Dashboards',icon:Activity},{label:'Whiteboards',icon:Layers3},{label:'Forms',icon:Check},{label:'Sheets',icon:CalendarDays},{label:'Clips',icon:Video},{label:'Goals',icon:Check},{label:'Timesheets',icon:CalendarDays},{label:'Apps',icon:Link2}].map(({label,icon:Icon})=><button key={label} onClick={()=>{setMoreMenuOpen(false);if(label==='Apps')navigate('/workspace/connectors',{state:{backgroundLocation:location}});else toast(`${label} will be available in a later module.`)}}><span><Icon size={19}/></span>{label}</button>)}</div><button className="more-customize" onClick={()=>{setMoreMenuOpen(false);navigate('/workspace/settings?section=personal')}}><Settings size={15}/> Customize navigation</button></div>}<aside className="home-nav" id="workspace-side-navigation"><div className="nav-brand"><div><b>{sidebarSection==='home'?'Home':primarySections.find(item=>item.key===sidebarSection)?.label||'Home'}</b><button aria-label="Collapse Home sidebar" onClick={toggleSidebar}><ChevronLeft size={16}/></button></div></div>{sidebarSection==='home'?<>
+  return <>{user?.id&&inboxAvailable&&page!=='inbox'&&<TaskPushControl userId={user.id} showControl={false}/>}<div data-personal-accent={preferences.accent} className={`workboard-app ${page==='teams'?'teams-shell':''} ${collapsed?'rail-collapsed':''} ${mobileNavOpen?'mobile-nav-open':''} ${darkMode?'dark':''}`} style={priorityColorStyle}><aside className="app-rail"><button type="button" className="rail-logo rail-sidebar-toggle" aria-label={collapsed?"Expand Home sidebar":"Collapse workspace sidebar"} aria-expanded={!collapsed || mobileNavOpen} aria-controls="workspace-side-navigation" onClick={()=>{if(window.matchMedia?.("(max-width: 640px)").matches){if(collapsed)updatePreferences({sidebarCollapsed:false});setMobileNavOpen(open=>!open)}else toggleSidebar()}}>W</button><button className="rail-item mobile-nav-toggle" aria-label={mobileNavOpen?"Close workspace navigation":"Open workspace navigation"} aria-expanded={mobileNavOpen} onClick={()=>setMobileNavOpen(open=>!open)}><Menu size={19}/><span>Menu</span></button><button className={`rail-item ${sidebarSection==='home'?'active':''}`} title="Home" onMouseEnter={()=>setHoveredSection('home')} onFocus={()=>setHoveredSection('home')} onClick={()=>{if(collapsed){updatePreferences({sidebarCollapsed:false});if(window.matchMedia?.('(max-width: 640px)').matches)setMobileNavOpen(true)}setHoveredSection('home');if(dialog?.kind==='task'||sidebarSection!=='home'||!collapsed)navigate('/workspace/')}}><Home size={19}/><span>Home</span></button>{primarySections.filter(({key})=>scopedWorkspace?key==='spaces':(!teamOnly||key==='teams'||key==='more')).map(({key,label,icon:Icon})=><button key={key} className={`rail-item ${sidebarSection===key?'active':''}`} title={label} aria-label={label} onMouseEnter={()=>setHoveredSection(key)} onFocus={()=>setHoveredSection(key)} onClick={()=>{if(collapsed){updatePreferences({sidebarCollapsed:false});if(window.matchMedia?.('(max-width: 640px)').matches)setMobileNavOpen(true)}setHoveredSection(key);if(key==='spaces')navigate('/workspace/spaces');else if(key==='teams')navigate(teamOnly?'/workspace/teams':'/workspace/teams?view=members');else if(key==='connectors')navigate('/workspace/connectors',{state:{backgroundLocation:location}});else if(key==='planner')navigate('/workspace/planner');else if(key==='more'){if(teamOnly)navigate('/workspace/settings?section=personal');else setMoreMenuOpen(open=>!open)}else if(key==='chat'){setMobileNavOpen(false);navigate('/workspace/chat')}else if(key==='ai'||key==='docs')toast(`${label} options are shown in the sidebar.`)}}><Icon size={19}/><span>{label}</span></button>)}<div className="rail-spacer"/><button className="rail-item" title="Help" onClick={()=>toast('Help & support: Home includes Overview, Dashboard & reporting, Inbox, Replies, Assigned Comments, Posts, Meetings, and My Tasks.')}><CircleHelp size={19}/><span>Help</span></button></aside>{!teamOnly&&moreMenuOpen&&<div className="more-apps-popover" role="dialog" aria-label="More workspace apps"><button className="more-apps-close" aria-label="Close more apps" onClick={()=>setMoreMenuOpen(false)}>×</button><div className="more-apps-grid">{[{label:'Dashboards',icon:Activity},{label:'Whiteboards',icon:Layers3},{label:'Forms',icon:Check},{label:'Sheets',icon:CalendarDays},{label:'Clips',icon:Video},{label:'Goals',icon:Check},{label:'Timesheets',icon:CalendarDays},{label:'Apps',icon:Link2}].map(({label,icon:Icon})=><button key={label} onClick={()=>{setMoreMenuOpen(false);if(label==='Apps')navigate('/workspace/connectors',{state:{backgroundLocation:location}});else toast(`${label} will be available in a later module.`)}}><span><Icon size={19}/></span>{label}</button>)}</div><button className="more-customize" onClick={()=>{setMoreMenuOpen(false);navigate('/workspace/settings?section=personal')}}><Settings size={15}/> Customize navigation</button></div>}<aside className="home-nav" id="workspace-side-navigation"><div className="nav-brand"><div><b>{sidebarSection==='home'?'Home':primarySections.find(item=>item.key===sidebarSection)?.label||'Home'}</b><button aria-label="Collapse Home sidebar" onClick={toggleSidebar}><ChevronLeft size={16}/></button></div></div>{sidebarSection==='home'?<>
 <nav className="home-nav-groups" aria-label="Home navigation">
   {[
     {title:'Work',keys:['overview','my-tasks','meetings','dashboard']},
     {title:'Communicate',keys:['inbox','replies','assigned-comments','posts']},
-  ].filter(group=>!teamOnly||group.title==='Work').map(group=><details key={group.title} className="home-nav-section" open>
+  ].filter(group=>!teamOnly||group.title==='Work'||group.title==='Communicate').map(group=><details key={group.title} className="home-nav-section" open>
     <summary>{group.title}<ChevronDown size={14} aria-hidden="true"/></summary>
-    <div>{group.keys.filter(key=>(inboxAvailable||key!=='inbox')&&(!teamOnly||['overview','my-tasks'].includes(key))).map(key=>pages.find(item=>item.key===key)!).map(({key,label,icon:Icon})=><Link key={key} className={'home-nav-link'+(page===key?' selected':'')} aria-current={page===key?'page':undefined} to={key==='overview'?'/workspace/':'/workspace/'+key} onClick={()=>setMobileNavOpen(false)}><Icon size={17}/><span>{label}</span></Link>)}
+    <div>{group.keys.filter(key=>(inboxAvailable||key!=='inbox')&&(!teamOnly||['overview','my-tasks','inbox'].includes(key))).map(key=>pages.find(item=>item.key===key)!).map(({key,label,icon:Icon})=><Link key={key} className={'home-nav-link'+(page===key?' selected':'')} aria-current={page===key?'page':undefined} to={key==='overview'?'/workspace/':'/workspace/'+key} onClick={()=>setMobileNavOpen(false)}><Icon size={17}/><span>{label}</span></Link>)}
     {group.title==='Communicate'&&<Link className="home-nav-link" to="/workspace/chat" onClick={()=>setMobileNavOpen(false)}><MessageSquare size={17}/><span>Chat &amp; channels</span></Link>}</div>
   </details>)}
   <details className="home-nav-section"><summary>Task shortcuts<ChevronDown size={14} aria-hidden="true"/></summary><div className="task-shortcuts"><Link to="/workspace/my-tasks?view=all&amp;filter=assigned" onClick={()=>setMobileNavOpen(false)}>Assigned to me</Link><Link to="/workspace/my-tasks?view=all&amp;filter=today" onClick={()=>setMobileNavOpen(false)}>Today &amp; Overdue</Link><Link to="/workspace/my-tasks?view=all&amp;filter=personal" onClick={()=>setMobileNavOpen(false)}>Personal List</Link></div></details>
@@ -470,7 +564,7 @@ export default function WorkspaceHome() {
 </>:sidebarSection==='spaces'?<>
 <div className="sidebar-section-intro"><span>YOUR WORKSPACE</span><p>Organize work by space, folder, and list.</p></div><nav aria-label="Spaces navigation"><Link className={`home-nav-link ${page==='spaces'?'selected':''}`} to="/workspace/spaces" onClick={()=>setMobileNavOpen(false)}><Layers3 size={17}/><span>All spaces</span></Link><Link className={`home-nav-link ${page==='my-tasks'?'selected':''}`} to="/workspace/my-tasks?view=all" onClick={()=>setMobileNavOpen(false)}><Check size={17}/><span>All tasks</span></Link></nav><div className="nav-group"><b>QUICK ACTIONS</b><button onClick={()=>{navigate('/workspace/spaces');setMobileNavOpen(false)}}><Plus size={14}/> Browse spaces</button></div>
 </>:sidebarSection==='teams'?<>
-<div className="sidebar-section-intro"><span>PEOPLE &amp; TEAMS</span><p>Manage teams, members, and workload.</p></div><nav aria-label="Teams navigation">{!teamOnly&&<Link className={`home-nav-link ${page==='members'?'selected':''}`} to="/workspace/members" onClick={()=>setMobileNavOpen(false)}><Users size={17}/><span>All Members</span></Link>}<Link className={`home-nav-link ${page==='teams'?'selected':''}`} to="/workspace/teams" onClick={()=>setMobileNavOpen(false)}><Users size={17}/><span>{teamOnly?'My teams':'All teams'}</span></Link></nav>
+<div className="sidebar-section-intro"><span>PEOPLE &amp; TEAMS</span><p>Manage teams, members, and workload.</p></div><nav aria-label="Teams navigation">{!teamOnly&&<Link className={`home-nav-link ${page==='members'?'selected':''}`} to="/workspace/members" onClick={()=>setMobileNavOpen(false)}><Users size={17}/><span>All Members</span></Link>}<Link className={`home-nav-link ${page==='teams'?'selected':''}`} to="/workspace/teams" onClick={()=>setMobileNavOpen(false)}><Users size={17}/><span>{teamOnly?'My teams':'All teams'}</span></Link>{canViewDelivery&&<Link className={"home-nav-link"+(page==='delivery-insights'?' selected':'')} aria-current={page==='delivery-insights'?'page':undefined} to="/workspace/delivery-insights" onClick={()=>setMobileNavOpen(false)}><BarChart3 size={17}/><span>Performance Insights</span></Link>}</nav>
 </>:sidebarSection==='planner'?<>
 <div className="sidebar-section-intro"><span>PLAN YOUR WORK</span><p>Review deadlines and keep work moving.</p></div><nav aria-label="Planner navigation"><Link className={"home-nav-link"+(page==="projects"?" selected":"")} to="/workspace/projects" onClick={()=>setMobileNavOpen(false)}><Layers3 size={17}/><span>Projects</span></Link><Link className={"home-nav-link"+(page==="planner"?" selected":"")} to="/workspace/planner" onClick={()=>setMobileNavOpen(false)}><CalendarDays size={17}/><span>My plan</span></Link><Link className="home-nav-link" to="/workspace/my-tasks?view=all" onClick={()=>setMobileNavOpen(false)}><Check size={17}/><span>All tasks</span></Link><Link className="home-nav-link" to="/workspace/my-tasks?view=all&amp;filter=today" onClick={()=>setMobileNavOpen(false)}><CalendarDays size={17}/><span>Today &amp; overdue</span></Link><Link className="home-nav-link" to="/workspace/my-tasks?view=all&amp;filter=assigned" onClick={()=>setMobileNavOpen(false)}><Users size={17}/><span>Assigned to me</span></Link><Link className="home-nav-link" to="/workspace/meetings" onClick={()=>setMobileNavOpen(false)}><CalendarDays size={17}/><span>Meetings</span></Link></nav>
 </>:sidebarSection==='chat'?<>
@@ -488,12 +582,13 @@ export default function WorkspaceHome() {
   workspaces={workspaces.data||[]} workspaceId={activeWorkspace?.id||''} onWorkspaceChange={switchWorkspaceFromMenu}
   onCreateWorkspace={openWorkspaceCreator}
   user={user} initials={initials} query={query} onQueryChange={setQuery} onSearch={()=>navigate('/workspace/my-tasks')}
-  teamOnly={teamOnly} inboxAvailable={inboxAvailable}
+  teamOnly={teamOnly||scopedWorkspace} inboxAvailable={inboxAvailable}
   onCreateTask={()=>openTaskCreator()} hasUnread={Boolean(primaryInbox.data?.some(item=>!item.is_read))}
   notificationDot={preferences.notificationDot} darkMode={darkMode} onToggleTheme={()=>updatePreferences({theme:darkMode?'light':'dark'})}
   onSignOut={()=>void signOut()}
 /><section className={`home-content ${page==='my-tasks'?'task-page':page==='spaces'?'hierarchy-page':''} ${page==='teams'?'teams-content':''}`} >{page==='profile'?content():workspaces.isLoading?<div className="home-empty" role="status" aria-busy="true"><b>Loading your workspaces…</b></div>:workspaces.isError?<div className="home-empty workspace-load-error" role="alert"><b>Your workspaces could not be loaded.</b><button onClick={()=>void workspaces.refetch()}>Retry</button></div>:!workspaces.data?.length?<div className="home-empty"><b>No workspace is available yet.</b><p>Create a workspace to begin.</p><button className="home-primary" onClick={openWorkspaceCreator}><Plus size={15}/> Create workspace</button></div>:!workspaceReady?<div className="home-empty" role="status" aria-busy="true"><b>Opening your workspace…</b></div>:content()}</section></main>{!teamOnly&&taskCreatorOpen&&draftWorkspace&&<TaskCreateDialog
       workspace={draftWorkspace.name}
+      portfolio={taskCreatePortfolio?.name}
       parentTitle={subtaskParent?.title}
       busy={createTask.isPending}
       canSubmit={canCreateTask}
@@ -502,6 +597,7 @@ export default function WorkspaceHome() {
       feedback={<>
         {taskNeedsReviewer&&<p className="task-create-feedback" role="status">Select at least one reviewer or choose No review.</p>}
         {taskTeamId&&creationTeamMembers.isError&&<p className="task-create-feedback" role="alert">Could not load team members. <button type="button" onClick={()=>void creationTeamMembers.refetch()}>Retry</button></p>}
+        {taskCreatePortfolio&&portfolioStatuses.isError&&<p className="task-create-feedback" role="alert">Could not load portfolio statuses. <button type="button" onClick={()=>void portfolioStatuses.refetch()}>Retry</button></p>}
         {taskCreateError&&<p className="task-create-feedback" role="alert">{taskCreateError}</p>}
       </>}
     >
@@ -510,6 +606,7 @@ export default function WorkspaceHome() {
         <label className="task-create-field"><span>Task name <small aria-hidden="true">*</small></span><input required maxLength={240} data-task-autofocus placeholder="Task name" value={taskTitle} onChange={e=>setTaskTitle(e.target.value)}/></label>
       </div>
       <label className="task-create-field task-create-wide"><span>Description <small>Optional</small></span><textarea rows={2} placeholder="Add context or instructions" value={taskDescription} onChange={e=>setTaskDescription(e.target.value)} /></label>
+      <TaskAttachmentPicker files={taskAttachments} onChange={setTaskAttachments}/>
         <section className="task-create-wide task-create-checkpoints" aria-label="Checkpoints">
           <div className="task-create-checkpoints-heading"><strong>Checkpoints <small>Optional</small></strong>
             <button type="button" disabled={taskCheckpoints.length >= 100} onClick={() => addTaskCheckpoint()}><Plus size={14} aria-hidden="true"/> Add checkpoint</button>
@@ -536,7 +633,22 @@ export default function WorkspaceHome() {
           </div>)}
         </section>
       <label className="task-create-field"><span>Team</span><select value={taskTeamId} onChange={e=>{setTaskTeamId(e.target.value);setTaskAssigneeIds([]);setTaskReviewerIds([]);setAssignToMe(false);setTaskAccountableId("")}}><option value="">No team</option>{(draftTeams.data||[]).map(team=><option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
-      <label className="task-create-field"><span>Status</span><select value={taskCreateStatus} onChange={e=>setTaskCreateStatus(e.target.value)}>{draftStatusOptions.map(status=><option key={status.code} value={status.code}>{status.name}</option>)}</select></label>
+      <label className="task-create-field"><span>Status</span><select value={taskCreatePortfolio?portfolioStatus||'':taskCreateStatus} disabled={Boolean(taskCreatePortfolio&&!portfolioOptions.length)} onChange={e=>setTaskCreateStatus(e.target.value)}>{taskCreatePortfolio&&!portfolioOptions.length&&<option value="">{portfolioStatuses.isPending?'Loading statuses…':'Default status'}</option>}{draftStatusOptions.map(status=><option key={status.code} value={status.code}>{status.name}</option>)}</select></label>
+      <label className="task-create-field task-create-wide"><span>Schedule</span>
+        <select value={scheduleFromStart?'business':'fixed'} onChange={e=>{
+          const enabled=e.target.value==='business'
+          setScheduleFromStart(enabled)
+          if(enabled&&!plannedStart)setPlannedStart(creationToday||'')
+        }}><option value="fixed">Fixed due date</option><option value="business">Business days from start</option></select>
+      </label>
+      {scheduleFromStart ? <>
+        <label className="task-create-field"><span>Planned start date</span><input type="date" required value={plannedStart} onChange={e=>setPlannedStart(e.target.value)}/></label>
+        <label className="task-create-field"><span>Business days</span><input type="number" min="1" max="365" step="1" required value={businessDays} onChange={e=>setBusinessDays(e.target.value)}/></label>
+        <div className="task-create-wide task-create-helper" role="status">
+          {workdayPlan.hours!==null ? <><strong>Planned work: {new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format(workdayPlan.hours)} hours</strong><br/>Planned due date: <time dateTime={workdayPlan.due}>{new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(workdayPlan.due+'T00:00:00Z'))}</time><br/></> : null}
+          {workdayPlan.offDays.length?('Days off: '+workdayPlan.offDays.join(', ')+'. '):null}Workspace holidays also do not count. The deadline is recalculated once, when an assigned task first enters In Progress.
+        </div>
+      </> : <>
       <label className="task-create-field"><span>Due date</span><input type="date" value={taskDue} onInput={e=>setTaskDue(e.currentTarget.value)} onChange={e=>setTaskDue(e.target.value)}/></label>
       <label className="task-create-field"><span>Estimate (hours)</span>
         <input type="number" min="0" step="any" placeholder="Hours" value={estimateHours} onChange={e=>setTaskEstimate(e.target.value)} onBlur={()=>{if(taskEstimate==='')setTaskEstimate(null)}} aria-describedby="task-estimate-note"/>
@@ -548,6 +660,7 @@ export default function WorkspaceHome() {
             : taskDue ? 'Past due dates do not set an automatic estimate. You can enter hours manually.'
               : 'Choose a due date to estimate 8 hours per day, starting today.'}
       </small>
+      </>}
       <label className="task-create-field"><span>Priority</span><select value={taskPriority} onChange={e=>setTaskPriority(e.target.value as Task['priority'])}><option value="URGENT">Urgent</option><option value="HIGH">High</option><option value="NORMAL">Normal</option><option value="LOW">Low</option></select></label>
       <details ref={creationAssigneePicker} className="task-create-options task-create-assignees" onKeyDown={event=>{
         if(event.key==='Escape'&&event.currentTarget.open){event.preventDefault();event.stopPropagation();dismissCreationAssignees(true)}
@@ -576,6 +689,7 @@ export default function WorkspaceHome() {
               :'These assignees do not share an active reporting manager. Choose an accountable person.'}
         </small>
       </label>}
+      {canConfigureTaskWatchers&&<TaskWatcherPicker key={draftWorkspaceId+'-'+(subtaskParent?.id||watcherPortfolioId||'workspace')} data={watcherOptions.data} overrides={taskWatcherOverrides} onChange={setTaskWatcherOverrides} loading={watcherOptions.isPending} error={watcherOptions.isError} retry={()=>void watcherOptions.refetch()}/>}
       <details className="task-create-options task-create-wide">
         <summary><span>Dependencies · {taskDependencies.length||'None'}</span><ChevronDown size={15} aria-hidden="true"/></summary>
         <div className="task-create-checks" role="group" aria-label="Tasks this depends on">
@@ -593,7 +707,7 @@ export default function WorkspaceHome() {
           <details className="task-create-options"><summary><span>Reviewers · {taskReviewerIds.length||'None'}</span><ChevronDown size={15} aria-hidden="true"/></summary><div className="task-create-checks" role="group" aria-label="Task reviewers">{taskCreateMembers.map(member=><label key={member.user_id}><input type="checkbox" checked={taskReviewerIds.includes(member.user_id)} onChange={()=>setTaskReviewerIds(ids=>ids.includes(member.user_id)?ids.filter(id=>id!==member.user_id):[...ids,member.user_id])}/><span>{member.full_name||member.email}</span></label>)}{!taskCreateMembers.length&&<small>{taskTeamId?(creationTeamMembers.isLoading?'Loading team members.':'No active members in this team yet.'):'No active workspace members.'}</small>}</div></details>
         </div>
       </details>
-    </TaskCreateDialog>}{activeWorkspace&&user?.id&&page!=='chat'&&!teamOnly&&<FloatingChat key={activeWorkspace.id+':'+user.id} workspaceId={activeWorkspace.id} currentUserId={user.id}/>}</div>{connectorOverlay&&activeWorkspace&&!teamOnly&&<ConnectorsPage workspaceId={activeWorkspace.id} onClose={()=>{if(backgroundPath)navigate(-1);else navigate('/workspace/')}}/>}{teamOnly&&dialog?.kind==='task'&&dialog.task&&<DeveloperTaskDetails task={dialog.task} dark={darkMode} onClose={closeTaskDialog}/>}{!teamOnly&&dialog?.kind==='task'&&dialog.task&&<TaskDetailsWorkspace assignOnOpen={dialog.assignOnOpen} canManageCollaboration={Boolean(activeWorkspace?.effective_permissions?.manage_tasks || activeWorkspace?.role==='OWNER' || activeWorkspace?.role==='ADMIN')} task={dialog.task} workspaceId={activeWorkspaceId} currentUserId={user?.id||''} teams={workspaceTeams.data||[]} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} candidates={tasks.data||[]} statuses={statuses.data||[]} workdayMinutes={workdayMinutes} sidebarCollapsed={collapsed} docked={page==="my-tasks"} popup={page==="overview"} dark={darkMode} onClose={closeTaskDialog} onSaved={updated=>{publishTaskProgress(updated);setDialog(current=>current?.kind==='task'&&current.task?.id===updated.id?{...current,task:updated,title:updated.title}:current);void refresh()}} onOpenTask={next=>openTaskFromOverview(next)} onCreateSubtask={openSubtaskCreator} onRefresh={()=>void refresh()}/>}{dialog&&dialog.kind!=='task'&&<div className="home-modal-backdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setDialog(null)}}><section className="home-modal" role="dialog" aria-modal="true" aria-labelledby="home-modal-title"><h2 id="home-modal-title">{dialog.kind==='subtask'?'Add subtask':dialog.kind==='post'?'Edit post':dialog.kind==='comment'?'Add a comment':'Meeting notes'}</h2>{dialog.kind==='subtask'||dialog.kind==='post'?<input aria-label="Title" value={dialog.title} onChange={e=>setDialog({...dialog,title:e.target.value})} autoFocus/>:null}{dialog.kind==='post'||dialog.kind==='meeting'||dialog.kind==='comment'?<textarea aria-label={dialog.kind==='post'?'Post body':dialog.kind==='comment'?'Comment':'Meeting notes'} value={dialog.text} onChange={e=>setDialog({...dialog,text:e.target.value})} autoFocus={dialog.kind==='comment'}/>:null}<div><button onClick={()=>setDialog(null)}>Cancel</button><button className="home-primary" disabled={(dialog.kind==='meeting'&&!dialog.id)||((dialog.kind==='post'||dialog.kind==='comment')&&!dialog.text.trim())||(dialog.kind==='subtask'&&!dialog.title.trim())} onClick={()=>void saveDialog()}>{dialog.kind==='subtask'?'Add subtask':dialog.kind==='comment'?'Post comment':'Save'}</button></div></section></div>}{!teamOnly&&workspaceOpen&&<CreateWorkspaceDialog
+    </TaskCreateDialog>}{activeWorkspace&&user?.id&&page!=='chat'&&!teamOnly&&!scopedWorkspace&&<FloatingChat key={activeWorkspace.id+':'+user.id} workspaceId={activeWorkspace.id} currentUserId={user.id}/>}</div>{connectorOverlay&&activeWorkspace&&!teamOnly&&<ConnectorsPage workspaceId={activeWorkspace.id} onClose={()=>{if(backgroundPath)navigate(-1);else navigate('/workspace/')}}/>}{(teamOnly||scopedWorkspace)&&dialog?.kind==='task'&&dialog.task&&<DeveloperTaskDetails task={dialog.task} dark={darkMode} onClose={closeTaskDialog} busy={changeDeveloperStatus.isPending} onStatusChange={teamOnly&&!scopedWorkspace&&dialog.task.can_update_assigned_status?status=>changeDeveloperStatus.mutate({task:dialog.task!,status,workspaceId:activeWorkspaceId}):undefined}/>}{!teamOnly&&!scopedWorkspace&&dialog?.kind==='task'&&dialog.task&&<TaskDetailsWorkspace assignOnOpen={dialog.assignOnOpen} canManageCollaboration={Boolean(activeWorkspace?.effective_permissions?.manage_tasks || activeWorkspace?.role==='OWNER' || activeWorkspace?.role==='ADMIN')} task={dialog.task} workspaceId={activeWorkspaceId} currentUserId={user?.id||''} teams={workspaceTeams.data||[]} members={workspaceMembers.data?.filter(member=>member.state==='ACTIVE')||[]} candidates={tasks.data||[]} statuses={statuses.data||[]} workdayMinutes={workdayMinutes} sidebarCollapsed={collapsed} popup={page==="overview"||page==="my-tasks"} dark={darkMode} onClose={closeTaskDialog} onSaved={updated=>{publishTaskProgress(updated);setDialog(current=>current?.kind==='task'&&current.task?.id===updated.id?{...current,task:updated,title:updated.title}:current);void refresh()}} onOpenTask={next=>openTaskFromOverview(next)} onCreateSubtask={openSubtaskCreator} onRefresh={()=>void refresh()}/>}{dialog&&dialog.kind!=='task'&&<div className="home-modal-backdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setDialog(null)}}><section className="home-modal" role="dialog" aria-modal="true" aria-labelledby="home-modal-title"><h2 id="home-modal-title">{dialog.kind==='subtask'?'Add subtask':dialog.kind==='post'?'Edit post':dialog.kind==='comment'?'Add a comment':'Meeting notes'}</h2>{dialog.kind==='subtask'||dialog.kind==='post'?<input aria-label="Title" value={dialog.title} onChange={e=>setDialog({...dialog,title:e.target.value})} autoFocus/>:null}{dialog.kind==='post'||dialog.kind==='meeting'||dialog.kind==='comment'?<textarea aria-label={dialog.kind==='post'?'Post body':dialog.kind==='comment'?'Comment':'Meeting notes'} value={dialog.text} onChange={e=>setDialog({...dialog,text:e.target.value})} autoFocus={dialog.kind==='comment'}/>:null}<div><button onClick={()=>setDialog(null)}>Cancel</button><button className="home-primary" disabled={(dialog.kind==='meeting'&&!dialog.id)||((dialog.kind==='post'||dialog.kind==='comment')&&!dialog.text.trim())||(dialog.kind==='subtask'&&!dialog.title.trim())} onClick={()=>void saveDialog()}>{dialog.kind==='subtask'?'Add subtask':dialog.kind==='comment'?'Post comment':'Save'}</button></div></section></div>}{!teamOnly&&workspaceOpen&&<CreateWorkspaceDialog
       name={workspaceName} dark={darkMode} pending={createWorkspace.isPending}
       error={createWorkspace.isError ? getApiError(createWorkspace.error,'Could not create the workspace. Please try again.') : undefined}
       onChange={value=>{if(createWorkspace.isError)createWorkspace.reset();setWorkspaceName(value)}}
@@ -642,20 +756,7 @@ function SavedTaskViews({workspaceId,configuration,onApply}:{workspaceId:string;
   </TaskToolbarMenu>
 }
 
-function TaskCalendar({tasks,month,setMonth,onOpen,timeZone}:{tasks:Task[];month:Date;setMonth:(month:Date)=>void;onOpen:(task:Task)=>void;timeZone?:string}) {
-  const start=new Date(month.getFullYear(),month.getMonth(),1)
-  const mondayOffset=(start.getDay()+6)%7
-  const cells=Math.ceil((mondayOffset+new Date(month.getFullYear(),month.getMonth()+1,0).getDate())/7)*7
-  const days=Array.from({length:cells},(_,index)=>new Date(month.getFullYear(),month.getMonth(),index-mondayOffset+1))
-  const key=(date:Date)=>`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`
-  const events=tasks.map(task=>{const plannedStart=task.planned_start_date||workspaceDateKey(task.planned_start_at,timeZone);const due=workspaceDateKey(task.due_at,timeZone);const forecastStart=workspaceDateKey(task.forecast_start_at,timeZone);const forecastEnd=workspaceDateKey(task.forecast_end_at,timeZone);const start=plannedStart||due||forecastStart||forecastEnd;const end=due||forecastEnd||start;return {task,start,end,forecast:!plannedStart&&!due&&Boolean(forecastStart||forecastEnd)}}).filter(event=>event.start&&event.end).map(event=>({...event,start:event.start as string,end:event.end as string}))
-  const unscheduled=tasks.filter(task=>!events.some(event=>event.task.id===task.id)).map(task=>({task}))
-  return <div className="task-calendar"><div className="calendar-toolbar"><button aria-label="Previous month" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()-1,1))}>‹</button><h2>{month.toLocaleDateString(undefined,{month:'long',year:'numeric'})}</h2><button aria-label="Next month" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()+1,1))}>›</button><button onClick={()=>setMonth(new Date(new Date().getFullYear(),new Date().getMonth(),1))}>Today</button></div><div className="calendar-grid">{['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map(day=><b className="calendar-weekday" key={day}>{day}</b>)}{days.map(day=>{const dayKey=key(day);const dayTasks=events.filter(event=>event.start<=dayKey&&event.end>=dayKey);return <section className={`calendar-day ${day.getMonth()===month.getMonth()?'':'outside-month'} ${dayKey===key(new Date())?'is-today':''}`} key={dayKey}><time dateTime={dayKey}>{day.getDate()}</time>{dayTasks.map(({task,start,end,forecast})=><button key={task.id} type="button" className={`calendar-task ${start===dayKey?'starts':''} ${end===dayKey?'ends':''} ${forecast?'forecast':''} ${task.is_blocked||task.is_waiting_buffer?'blocked':''}`} aria-label={`${task.parent?'Subtask: ':''}${task.title}${task.completed_at?`, completed ${formatCalendarDate(task.completed_at)}`:''}`} title={`${task.title}${start!==end?` · ${formatCalendarDate(start)} – ${formatCalendarDate(end)}`:''}${task.completed_at?` · Completed ${formatCalendarDate(task.completed_at)}`:''}`} onClick={()=>onOpen(task)}><span className="calendar-task-status" style={{backgroundColor:task.available_statuses?.find(option=>option.code===task.status)?.color||calendarStatusColor(task.status)}}/><span className="calendar-task-title">{start===dayKey?task.title:(task.parent?'↳ Subtask':'Continues')}</span>{task.completed_at&&start===dayKey?<small>Completed {formatCalendarDate(task.completed_at)}</small>:!task.due_at&&!forecast&&start===end&&start===dayKey?<small>No target date</small>:null}</button>)}</section>})}</div><section className="calendar-unscheduled"><h3>Unscheduled <span>{unscheduled.length}</span></h3>{unscheduled.length?unscheduled.map(({task})=><button className="calendar-unscheduled-task" key={task.id} onClick={()=>onOpen(task)}><span>{task.parent?'↳ ':''}{task.title}</span><small>{task.completed_at?`Completed ${formatCalendarDate(task.completed_at)}`:'Add a target date in task details'}</small></button>):<p>All visible tasks have a schedule.</p>}</section></div>
-}
-
 function flattenTaskTree(tasks:Task[]):Task[]{const flattened:Task[]=[];const seen=new Set<string>();const visit=(items:Task[])=>items.forEach(task=>{if(seen.has(task.id))return;seen.add(task.id);flattened.push(task);visit(task.subtasks||[])});visit(tasks);return flattened}
-function formatCalendarDate(value:string):string{const date=workspaceDateKey(value);if(!date)return value;const [year,month,day]=date.split('-').map(Number);return new Date(year,month-1,day).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})}
-function calendarStatusColor(status:string):string{return ({TODO:'#7d8798',ASSIGNED:'#7d8798',IN_PROGRESS:'#4f6bed',DEPLOYED:'#8b5cf6',TESTING:'#ed9a36',BLOCKED:'#e05252',DONE:'#21a675',CLOSED:'#21a675'} as Record<string,string>)[status]||'#7d8798'}
 
 function TaskRow({task,onChange,statuses,onDelete,onAddSubtask,onEdit,onComment}:{task:Task;onChange:(task:Task)=>void;statuses:TaskStatus[];onDelete?:(id:string)=>void;onAddSubtask?:(id:string,title:string)=>void;onEdit?:(task:Task)=>void;onComment?:(id:string)=>void}) {
   const [subtasksOpen,setSubtasksOpen]=useState(false)
@@ -667,6 +768,5 @@ function TaskRow({task,onChange,statuses,onDelete,onAddSubtask,onEdit,onComment}
   return <div className="task-row-tree"><article className="home-row"><button className={`task-check ${complete?'done':''}`} aria-label={`Toggle ${task.title} complete`} disabled={!task.assignee_ids?.length || !next} onClick={()=>next&&onChange({...task,status:next.code})}>{complete?<Check size={14}/>:null}</button>{!!task.subtasks?.length&&<button className="subtask-toggle" aria-label={`${subtasksOpen?'Hide':'Show'} subtasks for ${task.title}`} aria-expanded={subtasksOpen} onClick={()=>setSubtasksOpen(open=>!open)}>{subtasksOpen?'⌄':'›'} {task.subtasks.length}</button>}<div className="task-copy"><b>{task.title}</b>{task.description&&<p>{task.description}</p>}<small>{task.task_type&&task.task_type!=='TASK'?statusName(task.task_type):''}{task.time_estimate_minutes?` · ${task.time_estimate_minutes} min`:''}{task.due_at?` · Due ${new Date(task.due_at).toLocaleDateString()}`:''}{task.dependency_ids?.length?` · Depends on ${task.dependency_ids.length} task(s)`:''}</small>{!!task.tags?.length&&<div className="task-tags">{task.tags.map(tag=><span key={tag}>{tag}</span>)}</div>}{!!task.checklist?.length&&<div className="task-checklist">{task.checklist.map((item,index)=><label key={`${item.text}-${index}`}><input type="checkbox" checked={item.done} onChange={()=>onChange({...task,checklist:task.checklist?.map((entry,i)=>i===index?{...entry,done:!entry.done}:entry)})}/>{item.text}</label>)}</div>}</div><TaskStatusPicker requiresAssignee={!task.assignee_ids?.length} label={`Status for ${task.title}`} value={task.status} options={choices} onChange={value=>onChange({...task,status:value})} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)}/><span className={`priority ${task.priority.toLowerCase()}`}>{task.priority}</span><button onClick={()=>onEdit?.(task)}>Edit</button><button onClick={()=>onAddSubtask?.(task.id,'')}><Plus size={14}/> Subtask</button>{onComment&&<button onClick={()=>onComment(task.id)}>Comment</button>}{onDelete&&<button onClick={()=>onDelete(task.id)}>Archive</button>}</article>{subtasksOpen&&!!task.subtasks?.length&&<div className="task-subtasks" aria-label={`Subtasks of ${task.title}`}>{task.subtasks.map(subtask=><TaskRow key={subtask.id} task={subtask} statuses={statuses} onChange={onChange} onDelete={onDelete} onAddSubtask={onAddSubtask} onEdit={onEdit} onComment={onComment}/>)}</div>}</div>
 }
 function boardLaneCode(status:string,name?:string){const value=(name||status).trim().toLowerCase();if(status==='BLOCKED'||value==='blocked')return 'BLOCKED';if(status==='TODO'||value==='to do')return 'TODO';if(status==='ASSIGNED'||value==='assigned')return 'ASSIGNED';if(status==='IN_PROGRESS'||value==='in progress')return 'IN_PROGRESS';if(status==='DEPLOYED'||value==='deployed')return 'DEPLOYED';if(status==='TESTING'||value==='testing')return 'TESTING';if(status==='DONE'||value==='done'||value==='complete'||value==='completed')return 'DONE';return null}
-function boardStatusName(status:string){return ({TODO:'To do',ASSIGNED:'Assigned',IN_PROGRESS:'In Progress',DEPLOYED:'Deployed',TESTING:'Testing',BLOCKED:'Blocked',DONE:'Done'} as Record<string,string>)[status]||status}
 function statusName(status:string){return ({TODO:'To do',ASSIGNED:'Assigned',IN_PROGRESS:'In Progress',DEPLOYED:'Deployed',TESTING:'Testing',BLOCKED:'Blocked',DONE:'Done'} as Record<string,string>)[status]||status}
 function Empty({title,text}:{title:string;text:string}) { return <div className="home-empty"><div aria-hidden="true">✓</div><b>{title}</b><p>{text}</p></div> }

@@ -10,6 +10,7 @@ import { homeApi } from '../../home/homeService'
 import { hierarchyApi } from '../../hierarchy/hierarchyService'
 import { workspaceApi } from '../../workspaces/workspaceService'
 import { chatApi, type ChatMessage } from '../../chat/chatService'
+import { http } from '../../../core/api/http'
 import WorkspaceHome from './WorkspaceHome'
 
 vi.mock('../../auth/services/authService', () => ({
@@ -27,7 +28,7 @@ vi.mock('../../home/homeService', () => ({
   },
 }))
 vi.mock('../../workspaces/workspaceService', () => ({
-  workspaceApi: { invitations: vi.fn(), list: vi.fn(), create: vi.fn(), update: vi.fn(), members: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), teamBookmarks: vi.fn(), teamActivity: vi.fn(), heartbeat: vi.fn(), presence: vi.fn(), memberTaskPriorities: vi.fn(), memberActivity: vi.fn(), timeOff: vi.fn() },
+  workspaceApi: { agents: vi.fn(), roles: vi.fn(), invitations: vi.fn(), list: vi.fn(), create: vi.fn(), update: vi.fn(), members: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), teamBookmarks: vi.fn(), teamActivity: vi.fn(), heartbeat: vi.fn(), presence: vi.fn(), memberTaskPriorities: vi.fn(), memberActivity: vi.fn(), timeOff: vi.fn() },
 }))
 
 const profile: UserProfile = { id: 'local-user', email: 'home@example.test', full_name: 'Home Member', role: 'MEMBER', avatar_url: '', permissions: [], created_at: '2026-11-26T00:00:00Z' }
@@ -41,17 +42,180 @@ function renderHome(path = '/workspace/my-tasks?view=all&layout=list') {
 }
 
 describe('Workboard Home interactions', () => {
-  it('opens All Teams from the rail and then All Members from the Teams sidebar', async () => {
+  it('shows Performance Insights after All Teams with View permission', async () => {
+    const mock = vi.spyOn(http, 'get').mockResolvedValue({data: {can_manage: false, commitments: [], profiles: [], tasks: [], members: []}})
+    try {
+      renderHome('/workspace/delivery-insights')
+      expect(await screen.findByRole('heading', {name: 'Performance Insights'})).toBeVisible()
+      const links = within(screen.getByRole('navigation', {name: 'Teams navigation'})).getAllByRole('link')
+      expect(links.map(link => link.textContent?.toLowerCase())).toEqual(['all members', 'all teams', 'performance insights'])
+      expect(screen.queryByText('Add commitment')).not.toBeInTheDocument()
+    } finally { mock.mockRestore() }
+  })
+
+  it('does not fetch Performance Insights when View is denied', async () => {
+    vi.mocked(workspaceApi.list).mockResolvedValue([{...workspace, role: 'MEMBER', effective_permissions: {view_delivery_insights: false}}])
+    const mock = vi.spyOn(http, 'get')
+    try {
+      renderHome('/workspace/delivery-insights')
+      expect(await screen.findByText('You do not have access to Performance Insights.')).toBeVisible()
+      expect(screen.queryByRole('link', {name: 'Performance Insights'})).toBeNull()
+      expect(mock.mock.calls.filter(([url]) => String(url).includes('/delivery-insights/'))).toHaveLength(0)
+    } finally { mock.mockRestore() }
+  })
+  it('shows full names for all task assignees in My Tasks List', async () => {
+    vi.mocked(homeApi.tasks).mockResolvedValue([{ ...task, assignee_ids: ['external-a','external-b','external-c','external-d'],
+      assignee_details: [{id:'external-a',name:'Amira Hasan'},{id:'external-b',name:'Naveen Shukla'},
+        {id:'external-c',name:'Ruby Chen'},{id:'external-d',name:'Hannah Rossi'}] }])
     const user = userEvent.setup()
+    renderHome('/workspace/my-tasks?view=all')
+    const layouts = within(await screen.findByRole('navigation', { name: 'Task layouts' }))
+    await user.click(layouts.getByRole('button', { name: 'List' }))
+    for (const name of ['Amira Hasan', 'Naveen Shukla', 'Ruby Chen', 'Hannah Rossi'])
+      expect(await screen.findByText(name)).toBeVisible()
+  })
+
+  it('shows full assignee names on My Tasks Kanban cards, including linked workspace names', async () => {
+    vi.mocked(homeApi.tasks).mockResolvedValue([{ ...task, assignee_ids: ['external-a','external-b'],
+      assignee_details: [{id:'external-a',name:'Amira Hasan'},{id:'external-b',name:'Naveen Shukla'}] }])
+    renderHome('/workspace/my-tasks?view=all')
+    const card = within((await screen.findByRole('button', { name: 'Plan launch' })).closest('article')!)
+    expect(card.getByText('Amira Hasan')).toBeVisible()
+    expect(card.getByText('Naveen Shukla')).toBeVisible()
+  })
+
+  it('defaults My Tasks to Kanban and keeps the other layouts selectable', async () => {
+    const user = userEvent.setup()
+    renderHome('/workspace/my-tasks?view=all')
+    const layouts = within(await screen.findByRole('navigation', { name: 'Task layouts' }))
+    expect(layouts.getAllByRole('button').map(button=>button.textContent?.trim())).toEqual(['Kanban', 'Gantt', 'Calendar', 'Table', 'List'])
+    expect(layouts.getByRole('button', { name: 'Kanban' })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(layouts.getByRole('button', { name: 'Table' }))
+    expect(layouts.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('uses Overview board controls without querying or displaying unrelated tasks', async () => {
+    vi.mocked(homeApi.tasks).mockResolvedValue([
+      { ...task, status: 'ASSIGNED', assignee_ids: [profile.id] },
+      { ...task, id: 'other-task', title: 'Someone else’s task' },
+    ])
+    const user = userEvent.setup()
+    renderHome('/workspace/my-tasks?view=all&filter=assigned')
+    const board = await screen.findByRole('region', { name: 'Kanban board' })
+    expect(await within(board).findByRole('button', { name: 'Plan launch' })).toBeVisible()
+    expect(within(board).queryByRole('button', { name: 'Someone else’s task' })).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Group by' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Due' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Compact cards' }))
+    expect(screen.getByRole('button', { name: 'Compact cards' })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('checkbox', { name: 'Hide empty columns' }))
+    expect(within(board).queryByRole('region', { name: 'Done column' })).not.toBeInTheDocument()
+    expect(homeApi.overviewAllTasks).not.toHaveBeenCalled()
+    expect(homeApi.saveOverviewTaskViewPreference).not.toHaveBeenCalled()
+  })
+
+  it('honors an explicit My Tasks List link instead of the default', async () => {
+    renderHome('/workspace/my-tasks?view=all&layout=list')
+    const layouts = within(await screen.findByRole('navigation', { name: 'Task layouts' }))
+    expect(layouts.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('attaches selected files when creating a task and clears them for the next draft', async () => {
+    const user = userEvent.setup()
+    vi.mocked(homeApi.saveTask).mockResolvedValue({ ...task, id: 'new-with-files', title: 'Task with files' })
+    renderHome()
+    const trigger = await screen.findByRole('button', { name: /^New Task$/i })
+    await user.click(trigger)
+    const modal = within(await screen.findByRole('dialog', { name: 'Create a task' }))
+    const brief = new File(['%PDF-1.7'], 'brief.pdf', { type: 'application/pdf' })
+    const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+    await user.upload(modal.getByLabelText('Choose task attachments'), [brief, notes])
+    expect(modal.getByText('brief.pdf')).toBeVisible()
+    await user.click(modal.getByRole('button', { name: 'Remove notes.txt' }))
+    expect(modal.queryByText('notes.txt')).not.toBeInTheDocument()
+    await user.type(modal.getByRole('textbox', { name: 'Task name' }), 'Task with files')
+    await user.click(modal.getByRole('button', { name: 'Create task' }))
+    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Task with files' }), workspace.id, [brief]))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create a task' })).not.toBeInTheDocument())
+    await user.click(trigger)
+    expect(screen.queryByText('brief.pdf')).not.toBeInTheDocument()
+  })
+
+  it('opens the attachment list from the paperclip alongside the title in the task preview', async () => {
+    const user = userEvent.setup()
+    const endpoint = '/home/tasks/' + task.id + '/attachments/'
+    const originalGet = http.get.bind(http)
+    const get = vi.spyOn(http, 'get').mockImplementation((url, config) => url === endpoint
+      ? Promise.resolve({ data: [{ id: 1, name: 'notes.txt', size: 42 }] })
+      : url === endpoint + '1/download/' ? Promise.resolve({ data: { size: 42, slice: () => ({ text: async () => 'Document preview content' }) } })
+      : originalGet(url, config))
+    try {
+      renderHome()
+      await user.click(await screen.findByRole('button', { name: task.title }))
+      const preview = within(await screen.findByRole('dialog', { name: 'Task preview: ' + task.title }))
+      const title = preview.getByRole('heading', { name: task.title, level: 1 })
+      const button = preview.getByRole('button', { name: 'Task attachments' })
+      expect(title.parentElement).toContainElement(button)
+      expect(preview.queryByText('notes.txt')).not.toBeInTheDocument()
+      await user.click(button)
+      expect(await preview.findByRole('button', { name: 'Download notes.txt' })).toBeVisible()
+      expect(get).toHaveBeenCalledWith(endpoint, { headers: { 'X-Workspace-ID': workspace.id } })
+      const eye = preview.getByRole('button', { name: 'Preview notes.txt' })
+      const download = preview.getByRole('button', { name: 'Download notes.txt' })
+      expect(eye).toHaveTextContent(/^$/)
+      expect(download).toHaveTextContent(/^$/)
+      await user.click(eye)
+      const filePreview = within(await screen.findByRole('dialog', { name: 'notes.txt' }))
+      expect(await filePreview.findByText('Document preview content')).toBeVisible()
+      await user.click(filePreview.getByRole('button', { name: 'Close preview' }))
+      expect(screen.queryByRole('dialog', { name: 'notes.txt' })).not.toBeInTheDocument()
+      expect(eye).toHaveFocus()
+
+      await user.click(button)
+      expect(preview.queryByText('notes.txt')).not.toBeInTheDocument()
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  it('opens a scoped membership in read-only Spaces rather than workspace-wide Overview', async () => {
+    vi.mocked(workspaceApi.list).mockResolvedValue([{ ...workspace, name: 'Scoped Product', role: 'MEMBER', access_scope: 'PORTFOLIO' }])
+    const spies = [
+      vi.spyOn(hierarchyApi, 'spaces').mockResolvedValue([{ id:'s1', name:'Product design', position:0, can_edit:false }]),
+      vi.spyOn(hierarchyApi, 'folders').mockResolvedValue([]),
+      vi.spyOn(hierarchyApi, 'lists').mockResolvedValue([]),
+      vi.spyOn(hierarchyApi, 'groups').mockResolvedValue([]),
+    ]
+    try {
+      renderHome('/workspace/')
+      expect(await screen.findByRole('heading', { name: 'Scoped Product' })).toBeVisible()
+      expect(await screen.findByRole('button', { name: 'Open Product design space' })).toBeVisible()
+      expect(screen.queryByRole('button', { name: /New Space|Quick create task|Create workspace/ })).not.toBeInTheDocument()
+      expect(homeApi.overviewAllTasks).not.toHaveBeenCalled()
+    } finally {
+      spies.forEach(spy => spy.mockRestore())
+    }
+  })
+
+  it('opens the Teams member table from the rail and keeps the other directory views available', async () => {
+    const user = userEvent.setup()
+    vi.mocked(workspaceApi.agents).mockResolvedValue([])
     vi.mocked(workspaceApi.invitations).mockResolvedValue([])
     renderHome()
-    await user.click(await screen.findByRole('button', { name: /^Teams$/ }))
-    expect(await screen.findByRole('heading', { name: /^All Teams$/ })).toBeVisible()
+    const rail = await screen.findByRole('button', { name: /^Teams$/ })
+    await user.click(rail)
+    expect(await screen.findByRole('heading', { name: 'All Members' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Create team$/ })).not.toBeInTheDocument()
+    expect(await screen.findByRole('searchbox', { name: /^Search people$/ })).toBeVisible()
+    expect(await screen.findByRole('table', { name: 'Workspace members' })).toBeVisible()
     const links = within(screen.getByRole('navigation', { name: 'Teams navigation' })).getAllByRole('link')
     expect(links[0]).toHaveAccessibleName('All Members')
-    expect(links[1]).toHaveAttribute('href', '/workspace/teams')
-    await user.click(links[0])
+    await user.click(links[1])
+    expect(await screen.findByRole('heading', { name: /^All Teams$/ })).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Create team$/ })).toBeVisible()
+    await user.click(rail)
     expect(await screen.findByRole('heading', { name: 'All Members' })).toBeVisible()
+    await user.click(within(screen.getByRole('navigation', { name: 'Teams navigation' })).getByRole('link', { name: 'All Members' }))
     expect(await screen.findByRole('table', { name: 'Workspace members' })).toBeVisible()
   })
 
@@ -424,6 +588,75 @@ describe('Workboard Home interactions', () => {
     expect(homeApi.updateWorkItem).toHaveBeenCalledWith(task.id, 'step1', { is_completed: true }, workspace.id)
   }, 15000)
 
+  it('updates the open parent progress when a subtask is completed or reopened', async () => {
+    const user = userEvent.setup()
+    const statuses = [
+      { code: 'IN_PROGRESS', name: 'In progress', category: 'ACTIVE' as const, color: '#3978e5', position: 1 },
+      { code: 'DONE', name: 'Done', category: 'DONE' as const, color: '#278455', position: 2 },
+    ]
+    const child = { ...task, id: 'subtask-progress', title: 'Implement checklist', parent: task.id, status: 'IN_PROGRESS', available_statuses: statuses, progress_percent: 33, assignee_ids: [profile.id] }
+    const parent = { ...task, subtasks: [child], progress_breakdown: { checkpoints: 0, completed_checkpoints: 0 }, progress_percent: 33 }
+    let persisted = [parent]
+    vi.mocked(homeApi.tasks).mockImplementation(async () => persisted)
+    vi.mocked(homeApi.tasksForWorkspace).mockImplementation(async () => persisted)
+    vi.mocked(homeApi.updateTaskStatus).mockImplementation(async (_id, status) => {
+      const updated = { ...child, status }
+      persisted = [{ ...parent, subtasks: [updated], progress_percent: status === 'DONE' ? 100 : 33 }]
+      return updated
+    })
+    renderHome()
+    await user.click(await screen.findByRole('button', { name: task.title }))
+    const panel = within(await screen.findByRole('region', { name: 'Task details: Plan launch' }))
+    const progress = panel.getByRole('progressbar', { name: 'Work progress' })
+    expect(progress).toHaveAttribute('aria-valuenow', '33')
+    await user.click(panel.getByRole('button', { name: 'Status for Implement checklist' }))
+    await user.click(panel.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(progress).toHaveAttribute('aria-valuenow', '100'))
+    await user.click(panel.getByRole('button', { name: 'Status for Implement checklist' }))
+    await user.click(panel.getByRole('button', { name: 'In progress' }))
+    await waitFor(() => expect(progress).toHaveAttribute('aria-valuenow', '33'))
+    await user.click(panel.getByRole('button', { name: 'Close task details' }))
+    await user.click(await screen.findByRole('button', { name: task.title }))
+    expect(await screen.findByRole('progressbar', { name: 'Work progress' })).toHaveAttribute('aria-valuenow', '33')
+  }, 15000)
+
+  it('opens the full task popup from a portfolio and shows the new task there after saving', async () => {
+    const user = userEvent.setup()
+    const space = { id: 'space-1', name: 'Delivery', position: 0 }
+    const list = { id: 'portfolio-1', name: 'PM_Tool', space: space.id, folder: null, position: 0 }
+    const created = { id: 'task-portfolio', title: 'Plan the release', description: 'Scope the release', status: 'BACKLOG', priority: 'NORMAL' as const, due_at: null, parent: null, assignee_ids: [], subtasks: [], work_list: list.id, list_ids: [list.id] }
+    vi.spyOn(hierarchyApi, 'spaces').mockResolvedValue([space])
+    vi.spyOn(hierarchyApi, 'folders').mockResolvedValue([])
+    vi.spyOn(hierarchyApi, 'groups').mockResolvedValue([])
+    vi.spyOn(hierarchyApi, 'lists').mockResolvedValue([list])
+    vi.spyOn(hierarchyApi, 'statuses').mockResolvedValue({ inherited: false, statuses: [{ code: 'BACKLOG', name: 'Backlog', category: 'NOT_STARTED', color: '#555555', position: 0 }] })
+    vi.mocked(homeApi.tasks).mockResolvedValue([])
+    vi.mocked(homeApi.saveTask).mockImplementationOnce(async () => {
+      vi.mocked(homeApi.tasks).mockResolvedValue([created])
+      return created
+    })
+    renderHome('/workspace/spaces?workspace='+workspace.id+'&portfolio='+list.id)
+    expect(await screen.findByRole('heading', { name: 'PM_Tool' })).toBeVisible()
+    const trigger = screen.getByRole('button', { name: 'New task' })
+    await user.click(trigger)
+    let popup = screen.getByRole('dialog', { name: 'Create a task' })
+    expect(popup).toHaveAttribute('open')
+    expect(within(popup).getByText('PM_Tool')).toBeVisible()
+    expect(within(popup).getByRole('textbox', { name: 'Task name' })).toHaveFocus()
+    expect(within(popup).getByRole('combobox', { name: 'Status' })).toHaveValue('BACKLOG')
+    await user.click(within(popup).getByRole('button', { name: 'Cancel' }))
+    expect(trigger).toHaveFocus()
+    expect(homeApi.saveTask).not.toHaveBeenCalled()
+    await user.click(trigger)
+    popup = screen.getByRole('dialog', { name: 'Create a task' })
+    await user.type(within(popup).getByRole('textbox', { name: 'Task name' }), created.title)
+    await user.type(within(popup).getByPlaceholderText('Add context or instructions'), created.description)
+    await user.click(within(popup).getByRole('button', { name: 'Create task' }))
+    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: created.title, description: created.description, work_list: list.id, status: 'BACKLOG' })))
+    await waitFor(() => expect(popup).not.toBeInTheDocument())
+    expect(await screen.findByText(created.title)).toBeVisible()
+  })
+
   it('opens a modal without replacing the task list and returns focus when canceled', async () => {
     const user = userEvent.setup()
     renderHome()
@@ -450,7 +683,7 @@ describe('Workboard Home interactions', () => {
     renderHome()
     const board = await screen.findByRole('button', { name: /^Kanban$/ })
     await user.click(board)
-    const lane = screen.getByRole('button', { name: 'Add task to Blocked' })
+    const lane = screen.getByRole('button', { name: 'New task in Blocked' })
     await user.click(lane)
     const modal = screen.getByRole('dialog', { name: 'Create a task' })
     expect(within(modal).getByLabelText('Status')).toHaveValue('BLOCKED')
@@ -578,8 +811,8 @@ describe('Workboard Home interactions', () => {
       {code:'IN_PROGRESS',name:'In progress',category:'ACTIVE' as const,color:'#6655dd',position:1},
       {code:'BLOCKED',name:'Blocked',category:'ACTIVE' as const,color:'#b12848',position:2},
     ]
-    const waiting = {...task,id:'waiting',title:'Waiting card',is_blocked:true,due_at:'2010-01-01',workspace_id:workspace.id,workspace_name:workspace.name,available_statuses:statuses}
-    const clear = {...task,id:'ready',title:'Ready card',workspace_id:workspace.id,workspace_name:workspace.name,available_statuses:statuses}
+    const waiting = {...task,id:'waiting',title:'Waiting card',assignee_ids:[profile.id],is_blocked:true,due_at:'2010-01-01',workspace_id:workspace.id,workspace_name:workspace.name,available_statuses:statuses}
+    const clear = {...task,id:'ready',title:'Ready card',assignee_ids:[profile.id],workspace_id:workspace.id,workspace_name:workspace.name,available_statuses:statuses}
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue({counts:{open_tasks:2,overdue_tasks:1,completed_tasks:0,unread_inbox:0},recent_tasks:[waiting,clear],upcoming_meetings:[],task_statuses:[],workspaces:[{id:workspace.id,name:workspace.name,role:'OWNER',time_zone:'Asia/Kolkata'}],count:2,task_count:2,limit:200,offset:0,next_offset:null,results:[waiting,clear]})
     renderHome('/workspace/')
     await screen.findByRole('navigation',{name:'Task views'})
@@ -659,32 +892,32 @@ describe('Workboard Home interactions', () => {
     expect(homeApi.saveTask).not.toHaveBeenCalled()
   })
 
-  it('creates from Overview in the selected workspace without switching the active workspace', async () => {
+  it('isolates Overview results when switching workspaces and creates only in the selected workspace', async () => {
     const user = userEvent.setup()
     const other = { ...workspace, id:'workspace-2', name:'Second workspace', slug:'second' }
     vi.mocked(workspaceApi.list).mockResolvedValue([workspace,other])
-    vi.mocked(homeApi.overviewAllTasks).mockImplementation(async ()=>({ counts:{open_tasks:0,overdue_tasks:0,completed_tasks:0,unread_inbox:0},recent_tasks:[],upcoming_meetings:[],task_statuses:[],workspaces:[workspace,other].map(({id,name,role})=>({id,name,role,time_zone:'UTC'})),count:0,task_count:0,limit:200,offset:0,next_offset:null,results:[] }))
+    vi.mocked(homeApi.overviewAllTasks).mockImplementation(async params=>{
+      const active=params?.workspace===other.id?other:workspace
+      const task={id:active.id+'-task',workspace_id:active.id,title:active===other?'Task in second workspace':'Task in first workspace',description:'',status:'TODO',priority:'NORMAL' as const,due_at:null,parent:null,assignee_ids:[],subtasks:[]}
+      return {counts:{open_tasks:1,overdue_tasks:0,completed_tasks:0,unread_inbox:0},recent_tasks:[task],upcoming_meetings:[],task_statuses:[],workspaces:[{id:active.id,name:active.name,role:active.role,time_zone:'UTC'}],count:1,task_count:1,limit:200,offset:0,next_offset:null,results:[task]}
+    })
     renderHome('/workspace/')
-    await screen.findByRole('combobox', { name: 'Filter by workspace' })
-    const panel = await screen.findByRole('region', { name: 'All workspace tasks' })
-    const scope = within(panel).getByRole('combobox', { name: 'Filter by workspace' })
-    await user.selectOptions(scope, other.id)
-    const trigger = within(panel).getByRole('button', { name: 'New task' })
-    await user.click(trigger)
-    const popup = screen.getByRole('dialog', { name: 'Create a task' })
+    expect(await screen.findByRole('button',{name:'Task in first workspace'})).toBeVisible()
+    expect(screen.queryByRole('combobox',{name:'Filter by workspace'})).not.toBeInTheDocument()
+    await user.click(document.querySelector<HTMLButtonElement>('.workspace-switcher-trigger')!)
+    await user.click(within(screen.getByRole('region',{name:'Available workspaces'})).getByRole('button',{name:other.name}))
+    expect(await screen.findByRole('button',{name:'Task in second workspace'})).toBeVisible()
+    expect(screen.queryByRole('button',{name:'Task in first workspace'})).not.toBeInTheDocument()
+    expect(homeApi.overviewAllTasks).toHaveBeenCalledWith(expect.objectContaining({workspace:other.id}))
+    const panel = screen.getByRole('region', { name: 'All workspace tasks' })
+    await user.click(within(panel).getByRole('button',{name:'New task'}))
+    const popup=screen.getByRole('dialog',{name:'Create a task'})
     expect(within(popup).getByText(other.name)).toBeVisible()
-    await user.type(within(popup).getByRole('textbox', { name: 'Task name' }), 'Prepare second workspace launch')
-    await user.click(within(popup).getByRole('button', { name: 'Create task' }))
-    await waitFor(()=>expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({title:'Prepare second workspace launch'}),other.id))
-    expect(homeApi.statusesForWorkspace).toHaveBeenCalledWith(other.id)
-    expect(homeApi.tasksForWorkspace).toHaveBeenCalledWith(other.id)
-    expect(workspaceApi.members).toHaveBeenCalledWith(other.id)
-    expect(localStorage.getItem('active-workspace-id')).toBe(workspace.id)
-    await waitFor(()=>expect(popup).not.toBeInTheDocument())
-    expect(scope).toHaveValue(other.id)
-    expect(trigger).toHaveFocus()
+    await user.type(within(popup).getByRole('textbox',{name:'Task name'}),'Prepare second workspace launch')
+    await user.click(within(popup).getByRole('button',{name:'Create task'}))
+    await waitFor(()=>expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({title:'Prepare second workspace launch'})))
+    expect(localStorage.getItem('active-workspace-id')).toBe(other.id)
   })
-
 
   it('opens the task board first and keeps Overview cards in a separate Insights tab', async () => {
     const user = userEvent.setup()
@@ -771,6 +1004,24 @@ describe('Workboard Home interactions', () => {
     expect(screen.queryByText('Prepare launch notes')).not.toBeInTheDocument()
   })
 
+  it('previews work hours and sends only business-day schedule inputs', async () => {
+    const user=userEvent.setup()
+    renderHome()
+    await user.click(await screen.findByRole('button', { name:'New Task' }))
+    const modal=within(screen.getByRole('dialog', { name:'Create a task' }))
+    await user.selectOptions(modal.getByRole('combobox', { name:'Schedule' }), 'business')
+    fireEvent.change(modal.getByLabelText('Planned start date'), {target:{value:'2026-12-02'}})
+    fireEvent.change(modal.getByRole('spinbutton', {name:'Business days'}), {target:{value:'4'}})
+    expect(modal.getByText('Planned work: 32 hours')).toBeVisible()
+    expect(modal.getByText(/Days off: Sat, Sun/)).toBeVisible()
+    await user.type(modal.getByRole('textbox', {name:'Task name'}), 'Business schedule task')
+    await user.click(modal.getByRole('button', {name:'Create task'}))
+    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({
+      title:'Business schedule task', scheduled_work_days:4, planned_start_date:'2026-12-02',
+    })))
+    expect(vi.mocked(homeApi.saveTask).mock.calls.at(-1)?.[0]).not.toHaveProperty('due_at')
+  }, 15000)
+
   it('sets an 8-hour-per-day estimate from the due date and saves it in minutes', async () => {
     const user = userEvent.setup()
     renderHome()
@@ -842,7 +1093,7 @@ describe('Workboard Home interactions', () => {
   })
 
 
-  it('groups secondary task controls and offers a docked or expanded detail panel', async () => {
+  it('groups secondary task controls and opens My Tasks details in a centered dialog', async () => {
     const user = userEvent.setup()
     renderHome()
     const taskButton = await screen.findByRole('button', { name: 'Plan launch' })
@@ -861,11 +1112,11 @@ describe('Workboard Home interactions', () => {
     const detail = await screen.findByRole('region', { name: 'Task details: Plan launch' })
     const close = within(detail).getByRole('button', { name: 'Close task details' })
     expect(close).toHaveFocus()
-    expect(detail.parentElement).toHaveClass('task-workspace-docked')
-    await user.click(within(detail).getByRole('button', { name: 'Expand task details' }))
-    expect(detail.parentElement).not.toHaveClass('task-workspace-docked')
-    await user.click(within(detail).getByRole('button', { name: 'Dock task details' }))
-    expect(detail.parentElement).toHaveClass('task-workspace-docked')
+    const popup = screen.getByRole('dialog', { name: 'Task preview: Plan launch' })
+    expect(popup).toHaveClass('task-workspace-popup')
+    expect(popup).toHaveAttribute('open')
+    expect(popup).toContainElement(detail)
+    expect(within(popup).queryByRole('button', { name: 'Expand task details' })).not.toBeInTheDocument()
     await user.click(close)
     expect(taskButton).toHaveFocus()
   })
@@ -1140,14 +1391,14 @@ describe('Workboard Home interactions', () => {
 
   it('switches task views and groups board tasks by status', async () => {
     const user = userEvent.setup()
-    vi.mocked(homeApi.tasks).mockResolvedValue([task, { ...task, id: 'task-blocked', title: 'Waiting on handoff', status: 'BLOCKED' }])
+    vi.mocked(homeApi.tasks).mockResolvedValue([{ ...task, status: 'ASSIGNED', assignee_ids: [profile.id] }, { ...task, id: 'task-blocked', title: 'Waiting on handoff', status: 'BLOCKED' }])
     renderHome()
     await user.click(await screen.findByRole('button', { name: 'Kanban' }))
-    const lane = (await screen.findByRole('heading', { name: /^assigned\s+1$/i })).closest('section')!
-    expect(within(lane).getByRole('button', { name: 'Open task Plan launch' })).toBeVisible()
-    const blockedLane = screen.getByRole('heading', { name: /^blocked\s+1$/i }).closest('section')!
-    expect(within(blockedLane).getByRole('button', { name: 'Open task Waiting on handoff' })).toBeVisible()
-    expect(within(lane).queryByRole('button', { name: 'Open task Waiting on handoff' })).not.toBeInTheDocument()
+    const lane = await screen.findByRole('region', { name: 'Assigned column' })
+    expect(within(lane).getByRole('button', { name: 'Plan launch' })).toBeVisible()
+    const blockedLane = screen.getByRole('region', { name: 'Blocked column' })
+    expect(within(blockedLane).getByRole('button', { name: 'Waiting on handoff' })).toBeVisible()
+    expect(within(lane).queryByRole('button', { name: 'Waiting on handoff' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Calendar' }))
     expect(await screen.findByText(/^Unscheduled$/i)).toBeInTheDocument()
   })
@@ -1155,14 +1406,14 @@ describe('Workboard Home interactions', () => {
   it('moves a task to another Board status column by drag and drop', async () => {
     const user = userEvent.setup()
     vi.mocked(homeApi.tasks).mockResolvedValue([
-      task,
+      { ...task, assignee_ids: [profile.id] },
       { ...task, id: 'task-2', title: 'In progress task', status: 'IN_PROGRESS' },
     ])
     const rendered = renderHome()
     await waitFor(() => expect(rendered.client.getQueryState(['home-tasks', workspace.id])?.status).toBe('success'))
     await user.click(screen.getByRole('button', { name: 'Kanban' }))
-    const card = screen.getAllByText('Plan launch').find(element => element.tagName === 'H3')?.closest('.board-task-card')
-    const target = screen.getAllByRole('heading', { name: /in progress/i }).find(element => element.tagName === 'H2')?.closest('section')
+    const card = screen.getByRole('button', { name: 'Plan launch' }).closest('article')
+    const target = screen.getByRole('region', { name: 'In Progress column' })
     expect(card).toHaveAttribute('draggable', 'true')
     const dragPayload = new Map<string, string>()
     const dataTransfer = {
@@ -1178,11 +1429,11 @@ describe('Workboard Home interactions', () => {
 
   it('uses the active drag ref when the drop event omits DataTransfer', async () => {
     const user = userEvent.setup()
-    vi.mocked(homeApi.tasks).mockResolvedValue([task])
+    vi.mocked(homeApi.tasks).mockResolvedValue([{ ...task, assignee_ids: [profile.id] }])
     renderHome()
     await user.click(await screen.findByRole('button', { name: 'Kanban' }))
-    const card = (await screen.findAllByText('Plan launch')).find(element => element.tagName === 'H3')?.closest('.board-task-card')
-    const target = screen.getAllByRole('heading', { name: /in progress/i }).find(element => element.tagName === 'H2')?.closest('section')
+    const card = (await screen.findByRole('button', { name: 'Plan launch' })).closest('article')
+    const target = screen.getByRole('region', { name: 'In Progress column' })
     fireEvent.dragStart(card!, { dataTransfer: { setData: vi.fn(), effectAllowed: '' } })
     fireEvent.dragOver(target!, { preventDefault: vi.fn() })
     fireEvent.drop(target!, { preventDefault: vi.fn() })
@@ -1212,11 +1463,11 @@ describe('Workboard Home interactions', () => {
     await user.click(screen.getByRole('button', { name: 'Calendar' }))
     const currentMonth = new Date().toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
     expect(await screen.findByRole('heading', { name: currentMonth })).toBeInTheDocument()
-    expect(rendered.container.querySelectorAll('.calendar-day .calendar-task').length).toBe(1)
+    expect(rendered.container.querySelectorAll('.overview-calendar-grid .overview-calendar-event').length).toBe(1)
     await user.click(screen.getByRole('button', { name: 'Next month' }))
     const next = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
     expect(screen.getByRole('heading', { name: next })).toBeInTheDocument()
-    expect(rendered.container.querySelectorAll('.calendar-day .calendar-task').length).toBe(0)
+    expect(rendered.container.querySelectorAll('.overview-calendar-grid .overview-calendar-event').length).toBe(0)
   })
 
   it('shows scheduled nested tasks and opens task details with its completion date', async () => {
@@ -1227,10 +1478,10 @@ describe('Workboard Home interactions', () => {
     const rendered = renderHome()
     await waitFor(() => expect(rendered.client.getQueryState(['home-tasks', workspace.id])?.status).toBe('success'))
     await user.click(screen.getByRole('button', { name: 'Calendar' }))
-    const parentCard = await screen.findByRole('button', { name: /Plan launch, completed/ })
+    const parentCard = await screen.findByRole('button', { name: /Plan launch, completed/i })
     expect(screen.getByRole('button', { name: /Subtask: Prepare checklist/ })).toBeInTheDocument()
     await user.click(parentCard)
-    expect(await screen.findByText('Completed')).toBeInTheDocument()
+    expect(await screen.findByText('Completed', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Subtasks' })).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /Prepare checklist/ }).length).toBeGreaterThan(0)
   })
@@ -1319,11 +1570,45 @@ describe('Workboard Home interactions', () => {
     expect(within(teamSettings).getByRole('radio', {name:'Hierarchy'})).toBeChecked()
   }, 15000)
 
-  it('keeps an open task editor aligned when the sidebar is toggled', async () => {
+  it.each([{name:'All spaces', rail:false, edit:false, destination:'Open Delivery space'}, {name:'All tasks', rail:false, edit:true, destination:'My Tasks'}, {name:'Home', rail:true, edit:true, destination:'All workspace tasks'}])(
+    'closes portfolio task details when navigating to $name from the sidebar', async ({name,rail,edit,destination})=>{
+      const user=userEvent.setup()
+      const space={id:'nav-space',name:'Delivery',position:0}
+      const list={id:'nav-list',name:'PM_Tool',space:space.id,folder:null,position:0}
+      vi.spyOn(hierarchyApi,'spaces').mockResolvedValue([space])
+      vi.spyOn(hierarchyApi,'folders').mockResolvedValue([])
+      vi.spyOn(hierarchyApi,'groups').mockResolvedValue([])
+      vi.spyOn(hierarchyApi,'lists').mockResolvedValue([list])
+      vi.spyOn(hierarchyApi,'statuses').mockResolvedValue({inherited:true,statuses:[]})
+      vi.mocked(homeApi.tasks).mockResolvedValue([{...task,work_list:list.id,list_ids:[list.id]}])
+      renderHome('/workspace/spaces?workspace='+workspace.id+'&portfolio='+list.id)
+      await user.click(await screen.findByRole('button',{name:task.title}))
+      expect(await screen.findByRole('button',{name:'Close task details'})).toBeVisible()
+      if(edit){
+        await user.click(screen.getByRole('button',{name:/^Edit$/}))
+        fireEvent.change(screen.getByRole('textbox',{name:'Task title'}),{target:{value:'Unsaved draft'}})
+      }
+      const sidebar=rail?document.querySelector<HTMLElement>('.app-rail')!:screen.getByRole('navigation',{name:'Spaces navigation'})
+      await user.click(within(sidebar).getByRole(rail?'button':'link',{name}))
+      if(name==='All spaces')expect(await screen.findByRole('button',{name:destination})).toBeVisible()
+      else if(name==='Home')expect(await screen.findByRole('region',{name:destination})).toBeVisible()
+      else expect(await screen.findByRole('heading',{name:destination})).toBeVisible()
+      expect(screen.queryByRole('button',{name:'Close task details'})).not.toBeInTheDocument()
+      expect(homeApi.updateTask).not.toHaveBeenCalled()
+  },15000)
+
+  it('keeps the Spaces task editor aligned when the sidebar is toggled', async () => {
     const user = userEvent.setup()
-    renderHome()
+    const space={id:'layout-space',name:'Delivery',position:0}
+    const list={id:'layout-list',name:'PM_Tool',space:space.id,folder:null,position:0}
+    vi.spyOn(hierarchyApi,'spaces').mockResolvedValue([space])
+    vi.spyOn(hierarchyApi,'folders').mockResolvedValue([])
+    vi.spyOn(hierarchyApi,'groups').mockResolvedValue([])
+    vi.spyOn(hierarchyApi,'lists').mockResolvedValue([list])
+    vi.spyOn(hierarchyApi,'statuses').mockResolvedValue({inherited:true,statuses:[]})
+    vi.mocked(homeApi.tasks).mockResolvedValue([{...task,work_list:list.id,list_ids:[list.id]}])
+    renderHome('/workspace/spaces?workspace='+workspace.id+'&portfolio='+list.id)
     await user.click(await screen.findByRole('button', { name: 'Plan launch' }))
-    await user.click(screen.getByRole('button', { name: 'Expand task details' }))
     await user.click(screen.getByRole('button', { name: /^Edit$/i }))
     const title = screen.getByRole('textbox', { name: 'Task title' })
     await user.clear(title)

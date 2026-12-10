@@ -19,9 +19,38 @@ class ManualWorkspaceOnboardingTests(APITestCase):
         self.client.force_authenticate(self.owner)
 
     def submit(self, **changes):
-        data = {"email":"manual-member@example.test","full_name":"New Hire","phone_number":"+91 98765 00004","role":"MEMBER","team_id":str(self.team.id)}
+        data = {"email":"manual-member@example.test","full_name":"New Hire","employee_id":"emp-123","phone_number":"+91 98765 00004","role":"MEMBER","team_id":str(self.team.id)}
         data.update(changes)
         return self.client.post(self.path, data, format="json")
+
+    @patch("apps.workspaces.views.send_member_setup_email")
+    def test_missing_blank_or_duplicate_employee_id_is_rejected(self, send):
+        data = {"full_name": "New Hire", "email": "manual-member@example.test", "phone_number": "+91 98765 00004"}
+        for fields in ({}, {"employee_id": ""}, {"employee_id": "   "}):
+            response = self.client.post(self.path, {**data, **fields}, format="json")
+            self.assertEqual(response.status_code, 400, response.data)
+            self.assertIn("employee_id", response.data)
+        self.workspace.memberships.filter(user=self.owner).update(employee_id="EMP-123")
+        duplicate = self.submit(employee_id=" emp-123 ")
+        self.assertEqual(duplicate.status_code, 409, duplicate.data)
+        self.assertFalse(self.User.objects.filter(email=data["email"]).exists())
+        send.assert_not_called()
+
+    @patch("apps.workspaces.views.send_member_setup_email")
+    def test_requires_contact_fields_and_valid_mobile_before_creating_account(self, send):
+        data = {"full_name": "New Hire", "email": "manual-member@example.test",
+                "employee_id": "EMP-123", "phone_number": "+91 98765 00004"}
+        for field in ("full_name", "email", "phone_number"):
+            for payload in ({k: v for k, v in data.items() if k != field}, {**data, field: "   "}):
+                response = self.client.post(self.path, payload, format="json")
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn(field, response.data)
+        for invalid in ("123", "no mobile", "+91"):
+            response = self.submit(phone_number=invalid)
+            self.assertEqual(response.status_code, 400, response.data)
+            self.assertIn("phone_number", response.data)
+        self.assertFalse(self.User.objects.filter(email=data["email"]).exists())
+        send.assert_not_called()
 
     @patch("apps.workspaces.views.send_member_setup_email", return_value=True)
     def test_manual_onboarding_assigns_custom_role_and_external_company_manager(self, send):
@@ -31,6 +60,7 @@ class ManualWorkspaceOnboardingTests(APITestCase):
         self.assertTrue(response.data["account_created"])
         self.assertTrue(response.data["password_setup_email_sent"])
         member=self.workspace.memberships.get(user__email="manual-member@example.test")
+        self.assertEqual(member.employee_id, "EMP-123")
         self.assertEqual(member.custom_role_id,role.id)
         self.assertTrue(member.has_permission("manage_projects"))
         self.assertEqual(member.manager.user_id,self.owner.id)

@@ -26,7 +26,7 @@ type Kind = 'space'|'folder'|'list'|'group'
 type OrderKind = 'spaces'|'folders'|'lists'|'groups'
 type Draft = { kind: Kind; space?: string; folder?: string|null; parent?: string|null; list?: string }
 
-export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', timeZone, onCreateWorkspace, workspaceRole = 'OWNER', onOpenTask, onAssignTask, onAddSubtask, onComment }: { workspaceId: string; workspaceName?: string; timeZone?:string; onCreateWorkspace?: () => void; workspaceRole?: 'OWNER'|'ADMIN'|'MEMBER'; onOpenTask?: (task: Task) => void; onAssignTask?: (task: Task) => void; onAddSubtask?: (task: Task) => void; onComment?: (task: Task) => void }) {
+export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', timeZone, onCreateWorkspace, onCreateTask, workspaceRole = 'OWNER', readOnly = false, onOpenTask, onAssignTask, onAddSubtask, onComment }: { workspaceId: string; workspaceName?: string; timeZone?:string; onCreateWorkspace?: () => void; onCreateTask?: (list: WorkList) => void; workspaceRole?: 'OWNER'|'ADMIN'|'MEMBER'; readOnly?: boolean; onOpenTask?: (task: Task) => void; onAssignTask?: (task: Task) => void; onAddSubtask?: (task: Task) => void; onComment?: (task: Task) => void }) {
   const client = useQueryClient()
   const [params, setParams] = useSearchParams()
   const openedList = params.get('portfolio')
@@ -43,8 +43,6 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     const next = new URLSearchParams(params)
     if (id) { next.set('workspace', workspaceId); next.set('portfolio', id) }
     else { next.delete('workspace'); next.delete('portfolio') }
-    setTaskDraft(null)
-    setTaskTitle('')
     setListView('List')
     setParams(next)
   }
@@ -57,10 +55,8 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
   const tasks = useQuery({ queryKey: ['hierarchy-tasks', workspaceId], queryFn: homeApi.tasks })
   const [draft, setDraft] = useState<Draft|null>(null)
   const [name, setName] = useState('')
-  const [taskDraft, setTaskDraft] = useState<string|null>(null)
   const [openedContainer, setOpenedContainer] = useState<{ kind: 'space'|'folder'; id: string }|null>(null)
   const [listView, setListView] = useState<ListView>('List')
-  const [taskTitle, setTaskTitle] = useState('')
   const [statusEditor, setStatusEditor] = useState<{ kind: 'spaces'|'lists'; id: string }|null>(null)
   const [accessEditor, setAccessEditor] = useState<{ kind: 'spaces'|'folders'|'lists'; id: string }|null>(null)
   const [spaceVisibility, setSpaceVisibility] = useState<'WORKSPACE'|'PRIVATE'>('WORKSPACE')
@@ -80,8 +76,8 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     }
   }
   const listStatuses = useQuery({ queryKey: ['hierarchy-statuses', workspaceId, 'lists', openedList], queryFn: () => hierarchyApi.statuses('lists', openedList!), enabled: Boolean(currentList) })
-  const listMembers = useQuery({ queryKey: ['workspace-members', workspaceId], queryFn: () => workspaceApi.members(workspaceId), enabled: Boolean(currentList) })
-  const canEdit = (spaceId: string) => spaces.data?.find(space => space.id === spaceId)?.can_edit !== false
+  const listMembers = useQuery({ queryKey: ['workspace-members', workspaceId], queryFn: () => workspaceApi.members(workspaceId), enabled: Boolean(currentList) && !readOnly })
+  const canEdit = (spaceId: string) => !readOnly && spaces.data?.find(space => space.id === spaceId)?.can_edit !== false
   const refresh = () => Promise.all(['spaces','folders','lists','groups','hierarchy-tasks','home-tasks','home-overview','home-overview-all-tasks'].map(key => client.invalidateQueries({ queryKey: [key] })))
   const taskBelongsToPortfolio = (task: Task, listId: string) => task.work_list === listId || Boolean(task.list_ids?.includes(listId))
   const create = useMutation({
@@ -95,7 +91,6 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     onSuccess: () => { setDraft(null); setName(''); setSpaceVisibility('WORKSPACE'); void refresh(); toast.success('Added to workspace.') },
     onError: () => toast.error('Could not create this item.'),
   })
-  const createTask = useMutation({ mutationFn: ({ title, listId }: { title: string; listId: string }) => homeApi.saveTask({ title, work_list: listId, priority: 'NORMAL' }), onSuccess: () => { setTaskDraft(null); setTaskTitle(''); void refresh(); toast.success('Task added.') }, onError: () => toast.error('Could not add task.') })
   const updateListTask = useMutation({ mutationFn: (task:Task) => homeApi.updateTask(task, task.workspace_id), onSuccess: () => void refresh(), onError: () => toast.error('Could not update task.') })
   const updateListStatus = useMutation({
     mutationFn: ({ task, status }: { task: Task; status: string }) => homeApi.updateTaskStatus(task.id, status, task.workspace_id || workspaceId),
@@ -150,10 +145,9 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return
     openPortfolio(list.id)
   }}>
-    <div className={`hierarchy-node-title ${dropTarget === `lists:${list.id}` ? 'hierarchy-drop-target' : ''}`} {...dropControls('lists', list.id, lists.data?.filter(item => item.space === list.space && item.folder === list.folder) || [])}><b><small className="hierarchy-kind">Portfolio</small> <BriefcaseBusiness size={17}/> {list.name} {list.visibility === 'PRIVATE' && <small>🔒 Private</small>}</b><button onClick={() => openPortfolio(list.id)} aria-label={`Open ${list.name} portfolio`}>Open Portfolio <ArrowUpRight size={14}/></button><div className="hierarchy-node-controls">{moveControls('lists', list, lists.data?.filter(item => item.space === list.space && item.folder === list.folder) || [], (list.can_edit ?? canEdit(list.space)))}{(list.can_manage ?? (workspaceRole !== 'MEMBER' && canEdit(list.space))) && <button onClick={() => setAccessEditor({ kind: 'lists', id: list.id })} aria-label={`Access ${list.name}`}>Access</button>}{!list.archived_at && (list.can_edit ?? canEdit(list.space)) && <>{workspaceRole !== 'MEMBER' && <button onClick={() => setStatusEditor({ kind: 'lists', id: list.id })}>Statuses</button>}<button onClick={() => start({ kind: 'group', list: list.id })}>+ Group</button><button onClick={() => { setTaskDraft(list.id); setTaskTitle('') }}>+ Task</button><select aria-label={`Add existing task to ${list.name}`} value="" disabled={addTaskToList.isPending} onChange={event => addTaskToList.mutate({ id: event.target.value, list: list.id })}><option value="">+ Existing task</option>{tasks.data?.filter(task => !task.parent && !taskBelongsToPortfolio(task, list.id)).map(task => <option key={task.id} value={task.id}>{task.title}</option>)}</select></>}{(list.can_edit ?? canEdit(list.space)) && archiveButton('lists', list.id, list.archived_at)}</div></div>
+    <div className={`hierarchy-node-title ${dropTarget === `lists:${list.id}` ? 'hierarchy-drop-target' : ''}`} {...dropControls('lists', list.id, lists.data?.filter(item => item.space === list.space && item.folder === list.folder) || [])}><b><small className="hierarchy-kind">Portfolio</small> <BriefcaseBusiness size={17}/> {list.name} {list.visibility === 'PRIVATE' && <small>🔒 Private</small>}</b><button onClick={() => openPortfolio(list.id)} aria-label={`Open ${list.name} portfolio`}>Open Portfolio <ArrowUpRight size={14}/></button><div className="hierarchy-node-controls">{moveControls('lists', list, lists.data?.filter(item => item.space === list.space && item.folder === list.folder) || [], (list.can_edit ?? canEdit(list.space)))}{(list.can_manage ?? (workspaceRole !== 'MEMBER' && canEdit(list.space))) && <button onClick={() => setAccessEditor({ kind: 'lists', id: list.id })} aria-label={`Access ${list.name}`}>Access</button>}{!list.archived_at && (list.can_edit ?? canEdit(list.space)) && <>{workspaceRole !== 'MEMBER' && <button onClick={() => setStatusEditor({ kind: 'lists', id: list.id })}>Statuses</button>}<button onClick={() => start({ kind: 'group', list: list.id })}>+ Group</button>{onCreateTask && <button type="button" aria-haspopup="dialog" onClick={() => onCreateTask(list)}>+ Task</button>}<select aria-label={`Add existing task to ${list.name}`} value="" disabled={addTaskToList.isPending} onChange={event => addTaskToList.mutate({ id: event.target.value, list: list.id })}><option value="">+ Existing task</option>{tasks.data?.filter(task => !task.parent && !taskBelongsToPortfolio(task, list.id)).map(task => <option key={task.id} value={task.id}>{task.title}</option>)}</select></>}{(list.can_edit ?? canEdit(list.space)) && archiveButton('lists', list.id, list.archived_at)}</div></div>
     {accessEditor?.kind === 'lists' && accessEditor.id === list.id && <ScopeAccessEditor kind="lists" id={list.id} name={list.name} visibility={list.visibility ?? null} workspaceId={workspaceId} onClose={() => setAccessEditor(null)}/>}{statusEditor?.kind === 'lists' && statusEditor.id === list.id && <StatusEditor kind="lists" id={list.id} name={list.name} onClose={() => setStatusEditor(null)}/>}
     {form({ kind: 'group', list: list.id })}
-    {taskDraft === list.id && <form className="hierarchy-create" onSubmit={event => { event.preventDefault(); if (taskTitle.trim() && !createTask.isPending && taskDraft) createTask.mutate({ title: taskTitle.trim(), listId: taskDraft }) }}><input aria-label={`New task in ${list.name}`} autoFocus value={taskTitle} onChange={event => setTaskTitle(event.target.value)} placeholder="Task name"/><button className="home-primary" disabled={!taskTitle.trim() || createTask.isPending}>Add task</button><button type="button" onClick={() => setTaskDraft(null)}>Cancel</button></form>}
     {groups.data?.filter(group => group.list === list.id).map(group => <div className={`hierarchy-group ${dropTarget === `groups:${group.id}` ? 'hierarchy-drop-target' : ''}`} key={group.id} {...dropControls('groups', group.id, groups.data?.filter(item => item.list === list.id) || [])}>◇ {group.name} {moveControls('groups', group, groups.data?.filter(item => item.list === list.id) || [], canEdit(list.space))} {canEdit(list.space) && archiveButton('groups', group.id, group.archived_at)}</div>)}
     {tasks.data?.filter(task => !task.parent && taskBelongsToPortfolio(task, list.id)).map(task => <div className="hierarchy-task" key={task.id}><button type="button" className="hierarchy-task-open" onClick={() => onOpenTask?.(task)}>◯ {task.title}{!!task.subtasks?.length && <small>{task.subtasks.length} subtasks</small>}</button>{canEdit(list.space) && (task.work_list === list.id ? <select aria-label={`Move ${task.title} to portfolio`} value={list.id} onChange={event => moveTask.mutate({ id: task.id, list: event.target.value })}>{lists.data?.filter(option => !option.archived_at && canEdit(option.space)).map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select> : <button aria-label={`Remove ${task.title} from ${list.name}`} disabled={removeTaskFromList.isPending} onClick={() => removeTaskFromList.mutate({ id: task.id, list: list.id })}>Remove from portfolio</button>)}</div>)}
   </article>
@@ -184,7 +178,7 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
       folderId = folder.parent
     }
     const portfolioPath = [workspaceName, currentSpace?.name, ...ancestors].filter(Boolean).join(' / ')
-    const editable = !currentList.archived_at && (currentList.can_edit ?? canEdit(currentList.space))
+    const editable = !readOnly && !currentList.archived_at && (currentList.can_edit ?? canEdit(currentList.space))
     const changeListStatus = (task: Task, status: string) => {
       if (editable && task.assignee_ids.length && task.status !== status) updateListStatus.mutate({ task, status })
     }
@@ -194,7 +188,7 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
         <header className="spaces-list-header">
           <div className="spaces-list-heading"><button type="button" className="spaces-back" onClick={() => openPortfolio(null)}><ChevronLeft size={16} aria-hidden="true" /> Spaces</button><div className="spaces-list-title"><span>{portfolioPath}</span><h1>{currentList.name}</h1></div></div>
           <div className="spaces-list-actions">
-            {editable && <button type="button" className="spaces-add-task" onClick={() => { setTaskDraft(currentList.id); setTaskTitle('') }}><Plus size={16} aria-hidden="true" /> New task</button>}
+            {editable && onCreateTask && <button type="button" className="spaces-add-task" aria-haspopup="dialog" onClick={() => onCreateTask(currentList)}><Plus size={16} aria-hidden="true" /> New task</button>}
             <details key={currentList.id} className="spaces-more"
               onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
               onKeyDown={event => {
@@ -216,7 +210,6 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
       </div>
       {manualLink?.id === currentList.id && <div className="spaces-share-field"><label>Portfolio link<input readOnly autoFocus value={manualLink.url} onFocus={event => event.currentTarget.select()} /></label><button type="button" onClick={() => setManualLink(null)}>Done</button></div>}
       <div className="spaces-list-toolbar"><span>◈ Group: Status</span><span>Subtasks</span><small>{listTasks.length} tasks · {listTasks.reduce((sum, task) => sum + (task.subtasks?.length || 0), 0)} direct subtasks</small></div>
-      {taskDraft === currentList.id && <form className="spaces-list-add" onSubmit={event => { event.preventDefault(); if (taskTitle.trim() && !createTask.isPending && taskDraft) createTask.mutate({ title: taskTitle.trim(), listId: taskDraft }) }}><input aria-label={`New task in ${currentList.name}`} autoFocus placeholder="Task name" value={taskTitle} onChange={event => setTaskTitle(event.target.value)}/><button type="submit" disabled={!taskTitle.trim() || createTask.isPending}>Create task</button><button type="button" onClick={() => setTaskDraft(null)}>Cancel</button></form>}
       {!editable && <p className="spaces-list-note">{currentList.archived_at ? 'This portfolio is archived. You can still view its tasks.' : 'View only. Ask a portfolio manager for edit access.'}</p>}
       {tasks.isError || listStatuses.isError ? <div role="alert" className="spaces-list-note">Could not load portfolio tasks or statuses. <button type="button" onClick={() => { if (tasks.isError) void tasks.refetch(); if (listStatuses.isError) void listStatuses.refetch() }}>Retry</button></div> : tasks.isLoading || listStatuses.isLoading ? <p className="spaces-list-loading">Loading portfolio statuses…</p> : listView === 'List' ? <TaskGroupedList readOnly={!editable} tasks={listTasks} statuses={listStatuses.data?.statuses || []} members={listMembers.data?.filter(member => member.state === 'ACTIVE') || []} onOpen={task => onOpenTask?.(task)} onUpdate={task => { if (editable) updateListTask.mutate(task) }} onStatusChange={changeListStatus} onAssign={onAssignTask} onAddSubtask={task => { if (editable) onAddSubtask?.(task) }} onComment={task => onComment?.(task)} onEditStatuses={!editable || workspaceRole === 'MEMBER' || currentList.can_manage === false ? undefined : editListStatuses}/> : <HierarchyListViews readOnly={!editable} view={listView} tasks={listTasks} statuses={listStatuses.data?.statuses || []} members={listMembers.data?.filter(member => member.state === 'ACTIVE') || []} timeZone={timeZone} onOpen={task => onOpenTask?.(task)} onStatusChange={changeListStatus} onEditStatuses={!editable || workspaceRole === 'MEMBER' || currentList.can_manage === false ? undefined : editListStatuses}/>}
       {statusEditor?.kind === 'lists' && statusEditor.id === currentList.id && <StatusEditor kind="lists" id={currentList.id} name={currentList.name} onClose={() => setStatusEditor(null)}/>}
@@ -266,7 +259,7 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     ? activePortfolios.map(list => ({ key: list.id, name: list.name, context: spaces.data?.find(space => space.id === list.space)?.name || 'Portfolio', open: () => openPortfolio(list.id) }))
     : portfolioTasks.map(({ task, portfolio }) => ({ key: task.id, name: task.title, context: portfolio.name, open: () => onOpenTask ? onOpenTask(task) : openPortfolio(portfolio.id) }))
   const filteredSummary = summaryResults.filter(item => (item.name + ' ' + item.context).toLowerCase().includes(searchTerm))
-  return <div className="spaces-page"><header className="spaces-heading"><div><small className="hierarchy-workspace-label"><Building2 size={14}/> WORKSPACE</small><h1>{workspaceName}</h1><p className="home-muted">Browse spaces, subspaces, portfolios, and their work.</p></div>{onCreateWorkspace && <button type="button" className="hierarchy-new-workspace" onClick={onCreateWorkspace}>+ Create workspace</button>}{!openedContainer && <button className="home-primary" onClick={() => start({ kind: 'space' })}>+ New Space</button>}</header>
+  return <div className="spaces-page"><header className="spaces-heading"><div><small className="hierarchy-workspace-label"><Building2 size={14}/> WORKSPACE</small><h1>{workspaceName}</h1><p className="home-muted">Browse spaces, subspaces, portfolios, and their work.</p></div>{onCreateWorkspace && <button type="button" className="hierarchy-new-workspace" onClick={onCreateWorkspace}>+ Create workspace</button>}{!readOnly && !openedContainer && <button className="home-primary" onClick={() => start({ kind: 'space' })}>+ New Space</button>}</header>
     <nav className="hierarchy-overview" aria-label="Workspace structure">
       {[
         { key: 'spaces', label: 'Spaces', count: spaces.data?.filter(item => !item.archived_at).length || 0, icon: Layers3 },

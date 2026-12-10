@@ -73,6 +73,60 @@ class HomeApiTests(APITestCase):
         self.assertEqual(bad.status_code, 400)
         self.assertFalse(HomeTask.objects.filter(title="Invalid checkpoints").exists())
 
+    def test_task_progress_rolls_up_visible_nested_tasks_and_own_checkpoints(self):
+        base = "/api/v1/home/tasks/"
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, manager=WorkspaceMembership.objects.get(workspace=self.workspace, user=self.user))
+
+        def new_task(title, parent=None, checkpoints=None):
+            path = f"{base}{parent}/subtasks/" if parent else base
+            response = self.client.post(path, {
+                "title": title, "checkpoint_titles": checkpoints or [], "assignee_ids": [str(self.other.pk)],
+            }, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+            return response.data["id"]
+
+        def toggle(task_id, index):
+            path = f"{base}{task_id}/work-items/"
+            row = self.client.get(path).data["results"][index]
+            response = self.client.patch(path, {"work_item_id": row["id"], "is_completed": True}, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+
+        def task_status(task_id, status):
+            response = self.client.patch(f"{base}{task_id}/", {"status": status}, format="json")
+            self.assertEqual(response.status_code, 200, response.data)
+
+        def progress(task_id):
+            response = self.client.get(f"{base}{task_id}/")
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.data["progress_percent"]
+
+        root = new_task("Portfolio work", checkpoints=["Kickoff"])
+        middle = new_task("Work stream", parent=root)
+        leaf = new_task("Implement", parent=middle, checkpoints=["First", "Second", "Third"])
+        empty = new_task("Test independently", parent=root)
+        task_status(empty, "IN_PROGRESS")
+        self.assertEqual(progress(root), 0)
+
+        toggle(leaf, 1)
+        self.assertEqual(progress(leaf), 33)
+        self.assertEqual(progress(middle), 33)
+        self.assertEqual(progress(root), 11)
+
+        toggle(root, 0)
+        self.assertEqual(progress(root), 44)
+        task_status(empty, "DONE")
+        self.assertEqual(progress(root), 78)
+        task_status(empty, "IN_PROGRESS")
+        self.assertEqual(progress(root), 44)
+
+        # Archiving a child removes it from the denominator without overwriting history.
+        HomeTask.objects.filter(pk=empty).update(archived_at=timezone.now())
+        self.assertEqual(progress(root), 67)
+        self.assertEqual(HomeTask.objects.get(pk=root).progress_percent, 100)
+        listing = self.client.get(base)
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(next(item for item in listing.data if item["id"] == root)["progress_percent"], 67)
+
     def test_starting_status_follows_person_assignment(self):
         WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, manager=WorkspaceMembership.objects.get(workspace=self.workspace, user=self.user))
         url = "/api/v1/home/tasks/"
@@ -110,8 +164,8 @@ class HomeApiTests(APITestCase):
         HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Done task", status=HomeTask.Status.DONE, due_at=timezone.now() - timedelta(days=1))
         HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Completed from workflow", status=HomeTask.Status.IN_PROGRESS, completed_at=timezone.now())
         HomeTask.objects.create(owner=self.user, workspace=self.workspace, title="Archived task", due_at=timezone.now() - timedelta(days=2), archived_at=timezone.now())
-        HomeInboxItem.objects.create(user=self.user, title="Update")
-        HomeInboxItem.objects.create(user=self.user, title="Read update", is_read=True)
+        HomeInboxItem.objects.create(user=self.user, workspace=self.workspace, title="Update")
+        HomeInboxItem.objects.create(user=self.user, workspace=self.workspace, title="Read update", is_read=True)
         starts = timezone.now() + timedelta(days=1)
         upcoming = HomeMeeting.objects.create(owner=self.user, workspace=self.workspace, title="Upcoming review", starts_at=starts, ends_at=starts + timedelta(hours=1))
         HomeMeeting.objects.create(owner=self.user, workspace=self.workspace, title="Past review", starts_at=timezone.now() - timedelta(days=1), ends_at=timezone.now() - timedelta(days=1) + timedelta(hours=1))
@@ -128,15 +182,30 @@ class HomeApiTests(APITestCase):
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.get("/api/v1/home/overview/").status_code, 401)
 
-    def test_overview_all_tasks_returns_visible_workspace_hierarchies_only(self):
+    def test_overview_all_tasks_only_returns_selected_workspace_for_multi_workspace_admin(self):
         second_workspace = self.other.owned_workspaces.get()
-        WorkspaceMembership.objects.create(workspace=second_workspace, user=self.user)
+        WorkspaceMembership.objects.create(workspace=second_workspace, user=self.user, role=WorkspaceMembership.Role.ADMIN)
+        local = self.client.post("/api/v1/home/tasks/", {"title": "Only in first workspace"}, format="json", HTTP_X_WORKSPACE_ID=str(self.workspace.id))
+        self.assertEqual(local.status_code, 201, local.data)
         root = HomeTask.objects.create(owner=self.other, workspace=second_workspace, title="Cross workspace parent")
         child = HomeTask.objects.create(owner=self.other, workspace=second_workspace, parent=root, title="Cross workspace child")
         private_workspace = Workspace.objects.create(name="Not joined", slug="not-joined-home-test", owner=self.other)
         HomeTask.objects.create(owner=self.other, workspace=private_workspace, title="Must stay hidden")
 
-        response = self.client.get("/api/v1/home/overview/all-tasks/?limit=20")
+        starts = timezone.now() + timedelta(days=1)
+        for workspace, title in ((self.workspace, "Local meeting"), (second_workspace, "Second meeting")):
+            HomeMeeting.objects.create(owner=self.user, workspace=workspace, title=title,
+                                       starts_at=starts, ends_at=starts+timedelta(hours=1))
+        url = "/api/v1/home/overview/all-tasks/"
+        initial = self.client.get(url, HTTP_X_WORKSPACE_ID=str(self.workspace.id))
+        self.assertEqual(initial.status_code, 200, initial.data)
+        self.assertEqual([row["title"] for row in initial.data["results"]], ["Only in first workspace"])
+        self.assertEqual([row["title"] for row in initial.data["upcoming_meetings"]], ["Local meeting"])
+        self.assertEqual(self.client.get(url, {"workspace": str(second_workspace.id)}, HTTP_X_WORKSPACE_ID=str(self.workspace.id)).status_code, 403)
+        response = self.client.get(url, {"limit":20}, HTTP_X_WORKSPACE_ID=str(second_workspace.id))
+        self.assertEqual([row["title"] for row in response.data["upcoming_meetings"]], ["Second meeting"])
+        self.assertEqual([row["id"] for row in response.data["workspaces"]], [str(second_workspace.id)])
+        self.assertEqual(self.client.get(f"/api/v1/home/tasks/{local.data['id']}/", HTTP_X_WORKSPACE_ID=str(second_workspace.id)).status_code, 404)
 
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["count"], 1)
@@ -721,7 +790,7 @@ class HomeApiTests(APITestCase):
         self.assertEqual(response.status_code, 400)
 
     def test_inbox_state_actions_and_owner_isolation(self):
-        item = HomeInboxItem.objects.create(user=self.user, title="Mention")
+        item = HomeInboxItem.objects.create(user=self.user, workspace=self.workspace, title="Mention")
         response = self.client.post(f"/api/v1/home/inbox/{item.id}/state/", {"state": "LATER"}, format="json")
         self.assertEqual(response.status_code, 200)
         item.refresh_from_db()
@@ -732,6 +801,24 @@ class HomeApiTests(APITestCase):
         self.assertEqual(self.client.post(f"/api/v1/home/inbox/{item.id}/read/", {"is_read": True}, format="json").status_code, 200)
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.post(f"/api/v1/home/inbox/{item.id}/state/", {"state": "CLEARED"}, format="json").status_code, 404)
+
+    def test_inbox_notifications_and_clear_all_follow_selected_workspace(self):
+        second = self.other.owned_workspaces.get()
+        WorkspaceMembership.objects.create(workspace=second, user=self.user, role=WorkspaceMembership.Role.ADMIN)
+        first = HomeInboxItem.objects.create(user=self.user, workspace=self.workspace, title="First workspace update")
+        other = HomeInboxItem.objects.create(user=self.user, workspace=second, title="Second workspace update")
+        legacy = HomeInboxItem.objects.create(user=self.user, title="Unassigned historical update")
+        headers = {"HTTP_X_WORKSPACE_ID": str(self.workspace.id)}
+        url = "/api/v1/home/inbox/"
+        response = self.client.get(url, **headers)
+        rows = response.data.get("results", []) if isinstance(response.data, dict) else response.data
+        self.assertEqual([row["id"] for row in rows], [str(first.id)])
+        self.assertEqual(self.client.get("/api/v1/home/overview/all-tasks/", **headers).data["counts"]["unread_inbox"], 1)
+        self.assertEqual(self.client.post(f"{url}{other.id}/read/", {"is_read": True}, format="json", **headers).status_code, 404)
+        self.assertEqual(self.client.post(url + "clear_all/", **headers).status_code, 204)
+        self.assertEqual(HomeInboxItem.objects.get(pk=first.id).state, HomeInboxItem.State.CLEARED)
+        self.assertFalse(HomeInboxItem.objects.get(pk=other.id).is_read)
+        self.assertTrue(HomeInboxItem.objects.filter(pk=legacy.id).exists())
 
     def test_posts_and_meetings_are_saved_and_meeting_times_validated(self):
         post = self.client.post("/api/v1/home/posts/", {"title": "Update", "body": "Release is ready"}, format="json")

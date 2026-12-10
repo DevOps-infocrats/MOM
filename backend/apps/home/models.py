@@ -54,6 +54,9 @@ class HomeTask(models.Model):
     task_type = models.CharField(max_length=20, choices=TaskType.choices, default=TaskType.TASK)
     project_wbs_position = models.PositiveIntegerField(null=True, blank=True)
     due_at = models.DateTimeField(null=True, blank=True)
+    scheduled_work_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    planned_due_at = models.DateTimeField(null=True, blank=True)
+    actual_start_at = models.DateTimeField(null=True, blank=True)
     # Planned duration is wall-clock working time; estimated effort remains separate.
     planned_start_date = models.DateField(null=True, blank=True)
     planned_start_at = models.DateTimeField(null=True, blank=True)
@@ -78,6 +81,13 @@ class HomeTask(models.Model):
         ordering = ("due_at", "created_at")
         indexes = [models.Index(fields=("owner", "status", "due_at"))]
         constraints = [models.CheckConstraint(condition=models.Q(progress_percent__lte=100), name="home_task_progress_percent_lte_100")]
+
+
+class HomeTaskAttachment(models.Model):
+    task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="attachments")
+    name = models.CharField(max_length=255)
+    size = models.PositiveIntegerField()
+    content = models.BinaryField(editable=False)
 
 
 class HomeTaskBrdVersion(models.Model):
@@ -140,7 +150,9 @@ class HomeTaskAgentAssignment(models.Model):
 
 class HomeTaskDependency(models.Model):
     class RelationType(models.TextChoices):
-        FINISH_TO_START = "FS", "Finish to start"
+        FINISH_TO_START = "FS", "Blocks start"
+        FINISH_TO_FINISH = "FF", "Blocks completion"
+        INFORMATIONAL = "IN", "Informational"
 
     class ReleaseCondition(models.TextChoices):
         COMPLETE = "COMPLETE", "Predecessor complete"
@@ -410,6 +422,10 @@ class HomeComment(models.Model):
 
 
 class HomeInboxItem(models.Model):
+    class Kind(models.TextChoices):
+        GENERAL = "GENERAL", "General update"
+        TASK_CREATED = "TASK_CREATED", "Task created"
+
     class State(models.TextChoices):
         PRIMARY = "PRIMARY", "Primary"
         OTHER = "OTHER", "Other"
@@ -418,6 +434,10 @@ class HomeInboxItem(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_inbox")
+    # Legacy notifications have no reliable workspace attribution. Keep them stored but out of scoped feeds.
+    workspace = models.ForeignKey("workspaces.Workspace", null=True, on_delete=models.CASCADE, related_name="inbox_items")
+    kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.GENERAL)
+    task = models.ForeignKey(HomeTask, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     title = models.CharField(max_length=240)
     summary = models.TextField(blank=True)
     state = models.CharField(max_length=8, choices=State.choices, default=State.PRIMARY)
@@ -748,3 +768,33 @@ class HomeTaskTeamShare(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("task", "team"), name="home_task_team_share_uniq")]
+
+class WatcherGrant(models.Model):
+    class Mode(models.TextChoices):
+        VIEW = "VIEW", "View only"
+        MANAGE = "MANAGE", "Manage work"
+        EXCLUDE = "EXCLUDE", "Excluded from task"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    member = models.ForeignKey("workspaces.WorkspaceMembership", on_delete=models.CASCADE, related_name="watcher_grants")
+    task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, null=True, blank=True, related_name="watcher_grants")
+    portfolio = models.ForeignKey("hierarchy.WorkList", on_delete=models.CASCADE, null=True, blank=True, related_name="watcher_grants")
+    whole_workspace = models.BooleanField(default=False)
+    mode = models.CharField(max_length=7, choices=Mode.choices, default=Mode.VIEW)
+    granted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(Q(whole_workspace=True, task__isnull=True, portfolio__isnull=True)
+                                              | Q(whole_workspace=False, task__isnull=False, portfolio__isnull=True)
+                                              | Q(whole_workspace=False, task__isnull=True, portfolio__isnull=False)),
+                                   name="watcher_exactly_one_target"),
+            models.CheckConstraint(condition=~Q(mode="EXCLUDE") | Q(task__isnull=False), name="watcher_exclusion_requires_task"),
+            models.UniqueConstraint(fields=("member",), condition=Q(whole_workspace=True), name="watcher_unique_member_workspace"),
+            models.UniqueConstraint(fields=("member", "task"), condition=Q(task__isnull=False), name="watcher_unique_member_task"),
+            models.UniqueConstraint(fields=("member", "portfolio"), condition=Q(portfolio__isnull=False), name="watcher_unique_member_portfolio"),
+        ]
+
+# Register the Delivery Insights models with this Django app.
+from .delivery_models import DeliveryCommitment, DeliveryWait  # noqa: E402,F401

@@ -1,4 +1,5 @@
 import re
+from fractions import Fraction
 import nh3
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import urlparse
@@ -91,6 +92,7 @@ class TaskSerializer(serializers.ModelSerializer):
     forecast_end_at = serializers.SerializerMethodField()
     subtasks = serializers.SerializerMethodField()
     list_ids = serializers.SerializerMethodField()
+    watcher_overrides = serializers.DictField(child=serializers.ChoiceField(choices=["VIEW", "MANAGE", "EXCLUDE"]), required=False, write_only=True)
     checkpoint_titles = serializers.ListField(
         child=serializers.CharField(max_length=180), max_length=100, required=False, write_only=True,
     )
@@ -104,16 +106,18 @@ class TaskSerializer(serializers.ModelSerializer):
         if workspace_key not in cache:
             cache[workspace_key] = set(accessible_lists(request, workspace=workspace).values_list("id", flat=True))
         return cache[workspace_key]
+    scheduled_work_days = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=365)
     available_statuses = serializers.SerializerMethodField()
+    can_update_assigned_status = serializers.SerializerMethodField()
 
     class Meta:
         model = HomeTask
-        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "completed_at", "priority", "task_type", "due_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
-        read_only_fields = ("id", "owner_id", "completed_at", "progress_percent", "created_at", "updated_at")
+        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "can_update_assigned_status", "completed_at", "priority", "task_type", "due_at", "scheduled_work_days", "planned_due_at", "actual_start_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "watcher_overrides", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
+        read_only_fields = ("id", "owner_id", "completed_at", "actual_start_at", "planned_due_at", "progress_percent", "created_at", "updated_at")
 
     def get_subtasks(self, obj):
         request = self.context.get("request")
-        queryset = obj.subtasks.filter(archived_at__isnull=True)
+        queryset = obj.subtasks.filter(workspace_id=obj.workspace_id, archived_at__isnull=True)
         if request:
             queryset = queryset.filter(visible_task_filter(request, workspace=obj.workspace)).distinct()
         return TaskSerializer(queryset, many=True, context=self.context).data
@@ -129,11 +133,15 @@ class TaskSerializer(serializers.ModelSerializer):
                  "allocation_percent": row.allocation_percent, "state": row.agent.state}
                 for row in obj.agent_assignments.select_related("agent").all()]
 
+    def _start_dependencies(self, obj):
+        edges = {edge.predecessor_id: edge for edge in obj.predecessor_edges.all()}
+        for predecessor in obj.blocked_by.all():
+            edge = edges.get(predecessor.pk)
+            if edge is None or edge.relation_type == HomeTaskDependency.RelationType.FINISH_TO_START:
+                yield predecessor, edge
+
     def get_is_blocked(self, obj):
-        edges = list(obj.predecessor_edges.select_related("predecessor").all())
-        if edges:
-            return any(self._edge_release_at(edge) is None for edge in edges)
-        return any(not self._is_task_complete(item) for item in obj.blocked_by.all())
+        return any(self._release_at(predecessor, edge) is None for predecessor, edge in self._start_dependencies(obj))
 
     def get_is_waiting_buffer(self, obj):
         ready_at = self.get_ready_at(obj)
@@ -178,21 +186,14 @@ class TaskSerializer(serializers.ModelSerializer):
         return attempt.attempted_at if attempt and attempt.outcome == HomeTaskDeploymentAttempt.Outcome.SUCCEEDED else None
 
     def get_ready_at(self, obj):
-        edges = list(obj.predecessor_edges.select_related("predecessor__workspace").all())
-        if edges:
-            eligible = []
-            for edge in edges:
-                released_at = self._edge_release_at(edge)
-                if released_at is None:
-                    return None
-                buffer_minutes = edge.buffer_override_minutes if edge.buffer_override_minutes is not None else obj.dependency_buffer_minutes
-                eligible.append(add_dependency_buffer(released_at, buffer_minutes, obj.workspace))
-            return max(eligible).isoformat()
-        predecessors = list(obj.blocked_by.all())
-        if not predecessors or any(not self._is_task_complete(item) for item in predecessors):
-            return None
-        anchors = [item.completed_at or item.updated_at for item in predecessors]
-        return max(add_dependency_buffer(anchor, obj.dependency_buffer_minutes, obj.workspace) for anchor in anchors).isoformat()
+        eligible = []
+        for predecessor, edge in self._start_dependencies(obj):
+            released_at = self._release_at(predecessor, edge)
+            if released_at is None:
+                return None
+            lag = edge.buffer_override_minutes if edge and edge.buffer_override_minutes is not None else obj.dependency_buffer_minutes
+            eligible.append(add_dependency_buffer(released_at, lag, obj.workspace))
+        return max(eligible).isoformat() if eligible else None
 
     def get_forecast_start_at(self, obj):
         start = self._forecast_start(obj, set())
@@ -207,28 +208,18 @@ class TaskSerializer(serializers.ModelSerializer):
         if cache_key in cache:
             return cache[cache_key]
         visiting.add(obj.pk)
-        start = workday_start_on_or_after(obj.planned_start_date, obj.workspace) if obj.planned_start_date else obj.planned_start_at
+        start = obj.actual_start_at if obj.actual_start_at and obj.scheduled_work_days else (workday_start_on_or_after(obj.planned_start_date, obj.workspace) if obj.planned_start_date else obj.planned_start_at)
         dependency_times = []
-        edges = list(obj.predecessor_edges.select_related("predecessor__workspace").all())
-        if edges:
-            for edge in edges:
-                release = self._edge_release_at(edge)
-                if release is None:
-                    release = self._forecast_finish(edge.predecessor, visiting)
-                if release is None:
-                    visiting.remove(obj.pk)
-                    cache[cache_key] = None
-                    return None
-                buffer_minutes = edge.buffer_override_minutes if edge.buffer_override_minutes is not None else obj.dependency_buffer_minutes
-                dependency_times.append(add_dependency_buffer(release, buffer_minutes, obj.workspace))
-        else:
-            for predecessor in obj.blocked_by.select_related("workspace").all():
-                release = (predecessor.completed_at or predecessor.updated_at) if self._is_task_complete(predecessor) else self._forecast_finish(predecessor, visiting)
-                if release is None:
-                    visiting.remove(obj.pk)
-                    cache[cache_key] = None
-                    return None
-                dependency_times.append(add_dependency_buffer(release, obj.dependency_buffer_minutes, obj.workspace))
+        for predecessor, edge in self._start_dependencies(obj):
+            released = self._release_at(predecessor, edge)
+            if released is None:
+                released = self._forecast_finish(predecessor, visiting)
+            if released is None:
+                visiting.remove(obj.pk)
+                cache[cache_key] = None
+                return None
+            lag = edge.buffer_override_minutes if edge and edge.buffer_override_minutes is not None else obj.dependency_buffer_minutes
+            dependency_times.append(add_dependency_buffer(released, lag, obj.workspace))
         if dependency_times:
             dependency_start = max(dependency_times)
             if start is None or dependency_start > start:
@@ -251,6 +242,19 @@ class TaskSerializer(serializers.ModelSerializer):
         else:
             start = self._forecast_start(obj, visiting)
             finish = add_working_minutes(start, obj.planned_duration_minutes, obj.workspace) if start else obj.due_at
+        finish_edges = [edge for edge in obj.predecessor_edges.select_related("predecessor")
+                        if edge.relation_type == HomeTaskDependency.RelationType.FINISH_TO_FINISH]
+        if finish_edges and obj.pk not in visiting:
+            visiting.add(obj.pk)
+            for edge in finish_edges:
+                ready = self._edge_release_at(edge) or self._forecast_finish(edge.predecessor, visiting)
+                if ready is None:
+                    finish = None
+                    break
+                lag = edge.buffer_override_minutes if edge.buffer_override_minutes is not None else obj.dependency_buffer_minutes
+                ready = add_dependency_buffer(ready, lag, obj.workspace)
+                finish = max(finish, ready) if finish else ready
+            visiting.remove(obj.pk)
         cache[cache_key] = finish
         return finish
 
@@ -261,6 +265,21 @@ class TaskSerializer(serializers.ModelSerializer):
     @staticmethod
     def _is_task_complete(task):
         return bool(task.completed_at) or any(option["code"] == task.status and option["category"] in ("DONE", "CLOSED") for option in task_status_options(task.work_list, task.workspace))
+
+    def get_can_update_assigned_status(self, obj):
+        from .access import may_update_assigned_status
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        if not any(user.pk == request.user.pk for user in obj.assignees.all()):
+            return False
+        members = getattr(self, "_assigned_status_members", {})
+        if obj.workspace_id not in members:
+            members[obj.workspace_id] = WorkspaceMembership.objects.filter(
+                user=request.user, workspace_id=obj.workspace_id, state=WorkspaceMembership.State.ACTIVE,
+            ).first()
+            self._assigned_status_members = members
+        return may_update_assigned_status(request, members[obj.workspace_id], obj)
 
     def get_available_statuses(self, obj):
         cache = self.context.setdefault("status_options_by_list", {})
@@ -274,6 +293,21 @@ class TaskSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        children = data.get("subtasks", ())
+        # Use the same visible children already returned by this serializer; private
+        # or archived work must neither affect the denominator nor disclose progress.
+        precise = self.context.setdefault("_task_rollup_progress", {})
+        status = next((item for item in data["available_statuses"] if item["code"] == instance.status), None)
+        complete = status["category"] in ("DONE", "CLOSED") if status else bool(instance.completed_at)
+        score = Fraction(instance.progress_percent)
+        if children:
+            checkpoints = list(instance.work_items.values_list("is_completed", flat=True))
+            done = sum(checkpoints)
+            data["progress_breakdown"] = {"checkpoints": len(checkpoints), "completed_checkpoints": done, "subtasks": len(children)}
+            score = (done * 100 + sum(precise[str(child["id"])] for child in children)) / (len(checkpoints) + len(children))
+            # Round only for display; ancestors use the exact child contribution.
+            data["progress_percent"] = int(score + Fraction(1, 2))
+        precise[str(instance.pk)] = Fraction(100) if complete else score
         request = self.context.get("request")
         related_ids = list(data.get("dependency_ids", []))
         if data.get("parent"):
@@ -327,6 +361,7 @@ class TaskSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
+        watcher_overrides = validated_data.pop("watcher_overrides", {})
         checkpoint_titles = validated_data.pop("checkpoint_titles", [])
         accountability_explicit = "accountable_membership" in validated_data
         requested_accountable = validated_data.get("accountable_membership")
@@ -337,6 +372,9 @@ class TaskSerializer(serializers.ModelSerializer):
         agent_ids = validated_data.pop("agent_assignee_ids", [])
         agent_allocations = validated_data.pop("agent_assignee_allocations", None)
         task = super().create(validated_data)
+        if watcher_overrides:
+            from .watching import save_task_watcher_overrides
+            save_task_watcher_overrides(self.context["request"], task, watcher_overrides)
         self._save_assignee_allocations(task, allocations)
         self._save_agent_assignments(task, agent_ids, agent_allocations)
         self._apply_accountability(task, requested_accountable, requested_source, explicit=accountability_explicit or requested_source is not None, assignment_changed=True, reason="TASK_CREATED")
@@ -537,6 +575,30 @@ class TaskSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         workspace = active_workspace_for(self.context["request"])
+        existing_days = getattr(self.instance, "scheduled_work_days", None)
+        days = attrs.get("scheduled_work_days", existing_days)
+        if existing_days and not days:
+            raise serializers.ValidationError({"scheduled_work_days": "This task already uses a workday schedule."})
+        if days:
+            previous_start = getattr(self.instance, "planned_start_date", None)
+            start_date = attrs.get("planned_start_date", previous_start)
+            if not start_date:
+                raise serializers.ValidationError({"planned_start_date": "Choose a planned start date."})
+            changed = days != existing_days or start_date != previous_start
+            if changed and getattr(self.instance, "actual_start_at", None):
+                raise serializers.ValidationError({"scheduled_work_days": "The workday plan cannot be changed after work starts."})
+            for field in ("due_at", "planned_start_at", "planned_duration_minutes", "time_estimate_minutes"):
+                attrs.pop(field, None)
+            if changed:
+                date_time = timezone.datetime.combine
+                shift = int((date_time(start_date, workspace.workday_end) - date_time(start_date, workspace.workday_start)).total_seconds() // 60)
+                if shift <= 0 or not workspace.work_days:
+                    raise serializers.ValidationError({"scheduled_work_days": "Configure valid business days and hours in Workspace Settings."})
+                start_at = workday_start_on_or_after(start_date, workspace)
+                minutes = days * shift
+                due = add_working_minutes(start_at, minutes, workspace)
+                attrs.update(planned_start_at=start_at, planned_duration_minutes=minutes,
+                             time_estimate_minutes=minutes, planned_due_at=due, due_at=due)
         team = attrs.get("team", getattr(self.instance, "team", None))
         if team and team.workspace_id != workspace.id:
             raise serializers.ValidationError({"team_id": "Choose a team in the active workspace."})
@@ -635,6 +697,8 @@ class TaskSerializer(serializers.ModelSerializer):
             if work_list or not HomeTaskStatus.objects.filter(workspace=workspace, name=status_code).exists():
                 raise serializers.ValidationError({"status": "Choose a status available in the selected List."})
         target_status = next((item for item in options if item["code"] == status_code), None)
+        if "watcher_overrides" in attrs and self.instance:
+            raise serializers.ValidationError({"watcher_overrides": "Use Teams → Watchers to edit grants for existing tasks."})
         if "checkpoint_titles" in attrs:
             if self.instance:
                 raise serializers.ValidationError({"checkpoint_titles": "Add checkpoints at task creation or edit the existing work plan."})
@@ -668,6 +732,11 @@ class TaskSerializer(serializers.ModelSerializer):
                 blocking_predecessors = []
                 for predecessor in proposed_dependencies:
                     edge = edges.get(predecessor.pk)
+                    if edge and (edge.relation_type == HomeTaskDependency.RelationType.INFORMATIONAL or (
+                        edge.relation_type == HomeTaskDependency.RelationType.FINISH_TO_FINISH
+                        and target["category"] == "ACTIVE"
+                    )):
+                        continue
                     released_at = self._release_at(predecessor, edge)
                     if released_at is None:
                         release_condition = edge.release_condition if edge else HomeTaskDependency.ReleaseCondition.COMPLETE
@@ -768,9 +837,11 @@ class TaskStatusSerializer(serializers.ModelSerializer):
 
 
 class InboxSerializer(serializers.ModelSerializer):
+    task_id = serializers.UUIDField(read_only=True, allow_null=True)
+
     class Meta:
         model = HomeInboxItem
-        fields = ("id", "title", "summary", "state", "is_read", "created_at", "snoozed_until")
+        fields = ("id", "title", "summary", "state", "is_read", "created_at", "snoozed_until", "kind", "task_id")
         read_only_fields = fields
 
 

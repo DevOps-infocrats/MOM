@@ -27,9 +27,9 @@ const task = { id: 'task-1', title: 'Build endpoint', work_list: list.id, list_i
 
 const render = (ui: ReactElement, path = '/workspace/spaces') => renderTestingLibrary(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
 
-function renderSpaces(path?: string) {
+function renderSpaces(path?: string, onCreateTask?: React.ComponentProps<typeof SpacesPage>['onCreateTask']) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1"/></QueryClientProvider>, path)
+  render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" onCreateTask={onCreateTask}/></QueryClientProvider>, path)
 }
 async function openSpace(user = userEvent.setup()) { await user.click(await screen.findByRole('button', { name: 'Open Engineering space' })); return user }
 async function openPortfolio(user = userEvent.setup()) { await openSpace(user); await user.click(await screen.findByRole('button', { name: 'Open API portfolio' })); return user }
@@ -49,15 +49,15 @@ describe('Spaces hierarchy', () => {
     expect(await screen.findByRole('button', { name: 'Open Engineering space' })).toBeVisible()
   })
 
-  it('opens a shared portfolio link and adds a task from the Board view', async () => {
+  it('opens the shared task creator for the selected portfolio from Board view', async () => {
     const user = userEvent.setup()
-    renderSpaces('/workspace/spaces?workspace=workspace-1&portfolio=list-1')
+    const onCreateTask = vi.fn()
+    renderSpaces('/workspace/spaces?workspace=workspace-1&portfolio=list-1', onCreateTask)
     expect(await screen.findByRole('heading', { name: 'API' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Board' }))
     await user.click(screen.getByRole('button', { name: 'New task' }))
-    await user.type(screen.getByRole('textbox', { name: 'New task in API' }), '  Ship the board  ')
-    await user.click(screen.getByRole('button', { name: 'Create task' }))
-    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith({ title: 'Ship the board', work_list: 'list-1', priority: 'NORMAL' }))
+    expect(onCreateTask).toHaveBeenCalledExactlyOnceWith(list)
+    expect(screen.queryByPlaceholderText('Task name')).not.toBeInTheDocument()
   })
 
   it('opens a portfolio from its card without hijacking the card controls', async () => {
@@ -317,14 +317,13 @@ describe('Spaces hierarchy', () => {
     await waitFor(() => expect(hierarchyApi.updateScopeVisibility).toHaveBeenCalledWith('folders', 'folder-1', 'PRIVATE'))
   })
 
-  it('creates a task in a list and moves an existing task', async () => {
+  it('opens task creation from a portfolio card and moves an existing task', async () => {
     const user = userEvent.setup()
-    renderSpaces()
+    const onCreateTask = vi.fn()
+    renderSpaces(undefined, onCreateTask)
     await openSpace(user)
     await user.click((await screen.findAllByRole('button', { name: '+ Task' }))[0])
-    await user.type(screen.getByRole('textbox', { name: 'New task in API' }), 'Ship schema')
-    await user.click(screen.getByRole('button', { name: 'Add task' }))
-    await waitFor(() => expect(homeApi.saveTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Ship schema', work_list: list.id })))
+    expect(onCreateTask).toHaveBeenCalledExactlyOnceWith(list)
     await user.selectOptions(screen.getByRole('combobox', { name: 'Move Build endpoint to portfolio' }), otherList.id)
     await waitFor(() => expect(homeApi.moveTask).toHaveBeenCalledWith(task.id, otherList.id))
   })

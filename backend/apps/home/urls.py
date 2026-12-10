@@ -2,7 +2,7 @@ from rest_framework.routers import DefaultRouter
 from django.urls import include, path, re_path
 from .account_connectors import account_callback, account_check, account_connect, account_disconnect, account_status
 
-from .views import CommentViewSet, InboxViewSet, MeetingViewSet, MeetingAgendaItemViewSet, MeetingDecisionViewSet, MeetingActionItemViewSet, PostViewSet, TaskFieldDefinitionViewSet, TaskStatusViewSet, TaskViewSet, overview, overview_preferences, overview_all_tasks, overview_task_view_preferences
+from .views import CommentViewSet, InboxViewSet, MeetingViewSet, MeetingAgendaItemViewSet, MeetingDecisionViewSet, MeetingActionItemViewSet, PostViewSet, TaskFieldDefinitionViewSet, TaskStatusViewSet, TaskViewSet, overview, overview_preferences, overview_all_tasks, overview_task_view_preferences, personal_assignments
 from .microsoft_teams import teams_callback, teams_connect, teams_disconnect, teams_schedule_meeting, teams_status, teams_sync_calendar
 from .zoom import zoom_callback, zoom_connect, zoom_disconnect, zoom_status, zoom_sync_meetings
 from .google_calendar import google_calendar_callback, google_calendar_connect, google_calendar_disconnect, google_calendar_status, google_calendar_sync
@@ -20,6 +20,7 @@ router.register("meeting-action-items", MeetingActionItemViewSet, basename="home
 router.register("comments", CommentViewSet, basename="home-comment")
 
 urlpatterns = [
+    path("personal-assignments/", personal_assignments, name="home-personal-assignments"),
     path("overview/", overview, name="home-overview"),
     path("overview/preferences/", overview_preferences, name="home-overview-preferences"),
     path("overview/all-tasks/", overview_all_tasks, name="home-overview-all-tasks"),

@@ -10,6 +10,7 @@ const permissionLabels: Record<WorkspacePermissionKey, string> = {
   manage_roles: 'Manage roles and access', manage_tasks: 'Manage workspace tasks',
   manage_projects: 'Manage all Spaces and project settings', manage_project_access: 'Manage project members and access',
   approve_reviews: 'Approve task reviews', view_analytics: 'View team analytics',
+  view_delivery_insights: 'View Performance Insights', manage_delivery_insights: 'Manage Performance Insights (requires View)',
   manage_workspace: 'Edit workspace settings',
   manage_chat: 'Create and manage workspace channels', comment_tasks: 'Post in task conversations',
 }

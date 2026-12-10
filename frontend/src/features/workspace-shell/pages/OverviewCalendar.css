@@ -1,0 +1,65 @@
+.overview-dashboard .overview-calendar-wrap.overview-calendar-fit .overview-period-toolbar {
+  padding: 6px 12px; min-height: 43px; column-gap: 9px; row-gap: 5px;
+}
+.overview-calendar-fit .overview-calendar-navigation { display: flex; align-items: center; gap: 6px; }
+.overview-calendar-fit .overview-calendar-navigation b { text-align: center; min-width: clamp(95px, 13vw, 147px); }
+.overview-dashboard .overview-calendar-fit .overview-period-toolbar button {
+  flex: 0 0 auto; min-height: 30px; height: 30px;
+}
+.overview-dashboard .overview-calendar-fit .overview-period-toolbar :is(.overview-today-button,.overview-calendar-modes button) {
+  width: auto; padding: 0 9px; white-space: nowrap; font-size: 12px;
+}
+.overview-dashboard .overview-calendar-fit .overview-calendar-modes { flex: none; margin-inline-start: auto; }
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid {
+  width: 100%; min-width: 0; grid-template-columns: repeat(7,minmax(0,1fr));
+  grid-template-rows: 27px; grid-auto-rows: var(--calendar-row-height,64px);
+}
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid > b {
+  box-sizing: border-box; display: grid; place-items: center; padding: 0 3px; min-width: 0;
+}
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid > div {
+  box-sizing: border-box; min-height: 0; min-width: 0; padding: 4px; overflow: hidden;
+}
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid time {
+  height: 17px; margin: 0 0 3px; line-height: 17px;
+}
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid .is-today time { width: 20px; height: 17px; color: #fff; }
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid > div > :is(.overview-calendar-event,.overview-more-events) {
+  width: 100%; min-width: 0; min-height: 0; height: 17px; margin: 0 0 1px;
+  border-radius: 4px; padding: 0 4px; line-height: 17px; font-size: 11px;
+}
+.overview-calendar-fit .overview-calendar-grid .overview-calendar-event > small { display: none; }
+.overview-calendar-fit .overview-calendar-grid .overview-calendar-event > span { font-size: 11px; }
+.overview-dashboard .overview-calendar-fit .overview-calendar-grid .overview-more-events {
+  color: var(--ov-accent,#5144b8); text-align: start; white-space: nowrap;
+}
+.overview-calendar-fit :is(.overview-calendar-event,.overview-more-events):focus-visible {
+  outline: 2px solid var(--ov-accent,#6454df); outline-offset: -2px;
+}
+.overview-calendar-fit .overview-calendar-grid[data-compact="true"] .overview-more-events > span { display: none; }
+.overview-calendar-day-dialog {
+  width: min(450px,calc(100vw - 28px)); max-height: min(570px,calc(100dvh - 32px));
+  padding: 0; overflow: auto; border: 1px solid var(--ov-line,#dce2ed); border-radius: 13px;
+  background: var(--ov-surface,#fff); color: var(--ov-text,#25324c); box-shadow: 0 16px 52px #0e163844;
+}
+.overview-calendar-day-dialog::backdrop { background: #13193480; }
+.overview-calendar-day-dialog header {
+  position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px;
+  border-bottom: 1px solid var(--ov-line,#dce2ed); background: var(--ov-surface,#fff);
+}
+.overview-calendar-day-dialog header h3 { margin: 0; font-size: 15px; }
+.overview-calendar-day-dialog header small { color: var(--ov-muted,#5c6984); }
+.overview-calendar-day-dialog header button { border: 1px solid var(--ov-line,#dce2ed); background: var(--ov-soft,#f2f0ff); color: inherit; border-radius: 7px; padding: 6px 9px; cursor: pointer; }
+.overview-calendar-day-events { display: grid; gap: 6px; padding: 10px 12px; }
+.overview-calendar-day-events > button {
+  display: grid; gap: 3px; text-align: start; overflow-wrap: anywhere; border: 1px solid var(--ov-line,#dce2ed);
+  border-inline-start: 3px solid var(--event-color,#6454df); border-radius: 6px; padding: 8px;
+  background: var(--ov-soft,#f2f0ff); color: var(--ov-ink,#2b3551); cursor: pointer;
+}
+@media (max-width: 600px) {
+  .overview-dashboard .overview-calendar-wrap.overview-calendar-fit .overview-period-toolbar { padding-inline: 7px; }
+  .overview-dashboard .overview-calendar-fit .overview-calendar-modes { margin-inline-start: 0; }
+  .overview-calendar-fit .overview-calendar-navigation b { min-width: 84px; font-size: 12px; }
+  .overview-dashboard .overview-calendar-fit .overview-calendar-grid > div { padding: 3px 2px; }
+  .overview-dashboard .overview-calendar-fit .overview-calendar-grid > b { font-size: 10px; }
+}

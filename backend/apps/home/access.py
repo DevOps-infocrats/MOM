@@ -16,9 +16,13 @@ def visible_task_filter(request, workspace=None):
     from apps.project_planning.policy import task_visibility_guard
     accessible = accessible_lists(request, workspace=workspace).filter(archived_at__isnull=True, space__archived_at__isnull=True)
     guard = task_visibility_guard(request, workspace, actor, accessible)
+    if actor.access_scope:
+        # Shared list/team assignments and ownership never escape the canonical scope.
+        return guard & Q(work_list_id__in=accessible.values("id"))
     if actor.has_permission("manage_tasks"):
         return guard
     lists = accessible.values("id")
+    accountable = Q(accountable_membership=actor) & (Q(work_list__isnull=True, list_memberships__isnull=True) | Q(work_list_id__in=lists))
     teams = TeamMembership.objects.filter(
         membership__user=request.user,
         membership__workspace=workspace,
@@ -28,19 +32,32 @@ def visible_task_filter(request, workspace=None):
         # Team collaboration never grants access to a private list/project.
         boundary = Q(work_list__isnull=True) | Q(work_list_id__in=lists)
         return guard & boundary & (Q(team_id__in=teams) | Q(assignees=request.user)
-                                   | Q(reviewers=request.user) | Q(team_shares__team_id__in=teams))
+                                   | Q(reviewers=request.user) | Q(team_shares__team_id__in=teams) | accountable)
     return guard & (Q(work_list__isnull=True, list_memberships__isnull=True)
                     | Q(work_list_id__in=lists)
                     | Q(list_memberships__list_id__in=lists)
                     | Q(team_id__in=teams)
                     | Q(assignees=request.user)
-                    | Q(reviewers=request.user))
+                    | Q(reviewers=request.user) | accountable)
+
+
+def may_update_assigned_status(request, member, task):
+    """Status-only edits never bypass source membership, assignment, or project rules."""
+    if (not member or member.workspace_id != task.workspace_id
+            or member.state != WorkspaceMembership.State.ACTIVE or member.access_scope
+            or not task.assignees.filter(pk=request.user.pk).exists()
+            or (task.work_list_id and not can_access_scope(request, task.work_list))):
+        return False
+    from apps.project_planning.policy import canonical_project
+    return not canonical_project(task)
 
 
 def require_task_edit(request, task):
     actor = WorkspaceMembership.objects.select_related("custom_role__parent").filter(
         workspace=task.workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE,
     ).first()
+    if actor and actor.access_scope:
+        raise PermissionDenied("Scoped viewers cannot change tasks.")
     from apps.project_planning.policy import require_project_mutation
     require_project_mutation(task, request, actor)
     if actor and actor.has_permission("manage_tasks"):

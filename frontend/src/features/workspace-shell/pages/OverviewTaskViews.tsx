@@ -1,5 +1,5 @@
 import { visibleTaskProgress } from '../../home/taskProgress'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { CalendarDays, Columns3, ChevronDown, CircleHelp, Ellipsis, CalendarClock, ChevronLeft, ChevronRight, Clock3, Plus, Search, SlidersHorizontal, Table2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -9,13 +9,15 @@ import { statusCategoryColor, taskStatusColor } from '../../home/taskStatusColor
 import './OverviewTaskViews.css'
 import './OverviewTaskViewsPolish.css'
 import './OverviewKanban.css'
+import './OverviewCalendar.css'
 
 type Props = {
-  embedded?: { view: 'TABLE' | 'GANTT'; filtered: boolean; onClearFilters: () => void }
+  embedded?: { view: OverviewTaskViewConfiguration['view']; filtered: boolean; onClearFilters: () => void; statuses?: NonNullable<Task['available_statuses']> }
   workspaceId: string
   userId: string
   workspaces: OverviewWorkspace[]
   tasks: Task[]
+  sharedTasks?: Task[]
   loading: boolean
   error: boolean
   nextOffset: number | null
@@ -119,7 +121,7 @@ const statusOptions = (task: Task) => {
   return [{ code: task.status, name: statusLabel(task), category: done ? 'DONE' as const : 'ACTIVE' as const, color: colorFor(task), position: 0 }]
 }
 
-export default function OverviewTaskViews({ embedded, workspaceId, userId, workspaces, tasks, loading, error, nextOffset, onLoadMore, onOpenTask, onUpdateTask, onCreateTask }: Props) {
+export default function OverviewTaskViews({ embedded, workspaceId, userId, workspaces, tasks, sharedTasks, loading, error, nextOffset, onLoadMore, onOpenTask, onUpdateTask, onCreateTask }: Props) {
   const [config, setConfig] = useState<OverviewTaskViewConfiguration>(defaults)
   const [readyScope, setReadyScope] = useState('')
   const savedConfig = useRef('')
@@ -135,17 +137,28 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
   const [boardBlocked, setBoardBlocked] = useState(false)
   const [laneLimits, setLaneLimits] = useState<Record<string, number>>({})
   const [expandedDay, setExpandedDay] = useState<string | null>(null)
+  const calendarGridRef = useRef<HTMLDivElement>(null)
+  const dayDialogRef = useRef<HTMLDialogElement>(null)
+  const dayDialogId = useId()
+  const [monthFit, setMonthFit] = useState({ rowHeight: 104, visibleEvents: 4, compact: false })
+  useEffect(() => {
+    const dialog = dayDialogRef.current
+    if (!expandedDay || !dialog) return
+    if (typeof dialog.showModal === 'function') dialog.showModal()
+    else dialog.setAttribute('open', '')
+    return () => { if (dialog.open && typeof dialog.close === 'function') dialog.close() }
+  }, [expandedDay])
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [collapsedStatusGroups, setCollapsedStatusGroups] = useState<Set<string>>(() => new Set())
-  const workspaceFilter = embedded ? workspaceId : config.workspace_filter || 'ALL'
+  const workspaceFilter = workspaceId
   const view = embedded?.view || config.view
-  const preferenceScope = workspaceFilter === 'ALL' ? 'ALL_WORKSPACES' : 'WORKSPACE'
-  const preferenceWorkspaceId = workspaceFilter === 'ALL' ? undefined : workspaceFilter
+  const preferenceScope = 'WORKSPACE'
+  const preferenceWorkspaceId = workspaceId
   const scopeKey = `${preferenceScope}:${preferenceWorkspaceId || 'all'}`
   const preference = useQuery({
     queryKey: ['home-overview-task-view-preference', userId, scopeKey],
     queryFn: () => homeApi.overviewTaskViewPreference(preferenceScope, preferenceWorkspaceId),
-    enabled: !embedded && Boolean(userId && (preferenceScope === 'ALL_WORKSPACES' || preferenceWorkspaceId)),
+    enabled: !embedded && Boolean(userId && preferenceWorkspaceId),
   })
   const savePreference = useMutation({
     mutationFn: (configuration: OverviewTaskViewConfiguration) => homeApi.saveOverviewTaskViewPreference(preferenceScope, configuration, preferenceWorkspaceId),
@@ -178,7 +191,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
   const extraFilterCount = Number(statusFilter !== 'ALL') + Number(priorityFilter !== 'ALL') + Number(assigneeFilter !== 'ALL')
   const hasFilters = embedded ? embedded.filtered : Boolean(typedSearch || statusFilter !== 'ALL' || priorityFilter !== 'ALL' || assigneeFilter !== 'ALL')
   const isTimeline = view === 'CALENDAR' || view === 'GANTT'
-  const remoteTable = !embedded && (view === 'KANBAN' || (view === 'TABLE' && (workspaceFilter !== 'ALL' || hasFilters || sort !== 'UPDATED')))
+  const remoteTable = !embedded && (view === 'KANBAN' || (view === 'TABLE' && (hasFilters || sort !== 'UPDATED')))
   const searchPending = typedSearch !== searchedText
   const clearFilters = () => {
     if (embedded) { embedded.onClearFilters(); setCollapsed(new Set()); setCollapsedStatusGroups(new Set()); return }
@@ -192,7 +205,28 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
   const anchor = parseKey(config.calendar_date || defaults.calendar_date || keyOf(new Date()))
   const calendarStart = new Date(anchor.getFullYear(), anchor.getMonth(), 1)
   const calendarGridStart = new Date(calendarStart.getFullYear(), calendarStart.getMonth(), 1 - ((calendarStart.getDay() + 6) % 7))
-  const calendarGridEnd = new Date(calendarGridStart.getFullYear(), calendarGridStart.getMonth(), calendarGridStart.getDate() + 41)
+  const monthDays = new Date(calendarStart.getFullYear(), calendarStart.getMonth() + 1, 0).getDate()
+  const calendarWeeks = Math.ceil((((calendarStart.getDay() + 6) % 7) + monthDays) / 7)
+  const calendarGridEnd = addDays(calendarGridStart, calendarWeeks * 7 - 1)
+  useLayoutEffect(() => {
+    const grid = calendarGridRef.current
+    if (view !== 'CALENDAR' || calendarMode !== 'MONTH' || !grid) return
+    const sync = () => {
+      const bounds = grid.getBoundingClientRect()
+      if (!bounds.width) return
+      const compact = bounds.width < 580
+      const available = window.innerHeight - Math.max(0, bounds.top + window.scrollY) - 26
+      const rowHeight = Math.max(compact ? 54 : 46, Math.min(104, Math.floor((available - 27) / calendarWeeks)))
+      const visibleEvents = Math.max(0, Math.min(compact ? 1 : 4, Math.floor((rowHeight - 25) / 18) - 1))
+      setMonthFit(current => current.rowHeight === rowHeight && current.visibleEvents === visibleEvents && current.compact === compact ? current : { rowHeight, visibleEvents, compact })
+    }
+    sync()
+    window.addEventListener('resize', sync)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
+    observer?.observe(grid.closest('.overview-task-view-panel') || grid)
+    if (grid.parentElement?.previousElementSibling) observer?.observe(grid.parentElement.previousElementSibling)
+    return () => { window.removeEventListener('resize', sync); observer?.disconnect() }
+  }, [view, calendarMode, calendarWeeks, filtersOpen, loading, tasks.length])
   const rangeQuery = useQuery({
     queryKey: ['overview-task-view-range', userId, workspaceFilter, config.view, config.gantt_scale, config.calendar_date, isTimeline ? null : [searchedText, statusFilter, priorityFilter, assigneeFilter, sort]],
     queryFn: () => {
@@ -207,7 +241,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
         to = new Date(endExclusive.getFullYear(), endExclusive.getMonth(), endExclusive.getDate() - 1)
       }
       return loadAllTaskPages({
-        ...(workspaceFilter !== 'ALL' ? { workspace: workspaceFilter } : {}),
+        workspace: workspaceId,
         ...(isTimeline ? { date_from: keyOf(from), date_to: keyOf(to) } : {
           ...(searchedText ? { search: searchedText } : {}),
           ...(statusFilter !== 'ALL' ? { status: statusFilter } : {}),
@@ -217,15 +251,16 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
         }),
       })
     },
-    enabled: !embedded && Boolean(userId && (isTimeline || (remoteTable && !searchPending))),
+    enabled: !embedded && Boolean(userId && workspaceId && (isTimeline || (remoteTable && !searchPending))),
   })
   const combinedTasks = useMemo(() => {
     const map = new Map<string, Task>()
-    for (const task of tasks) map.set(task.id, task)
-    for (const task of rangeQuery.data?.results || []) map.set(task.id, task)
+    for (const task of tasks) if (embedded || task.workspace_id === workspaceId) map.set(task.id, task)
+    for (const task of rangeQuery.data?.results || []) if (task.workspace_id === workspaceId) map.set(task.id, task)
+    for (const task of sharedTasks || []) if (task.workspace_id === workspaceId && !map.has(task.id)) map.set(task.id, task)
     return [...map.values()]
-  }, [tasks, rangeQuery.data])
-  const sourceTasks = remoteTable && rangeQuery.data && !searchPending ? rangeQuery.data.results : combinedTasks
+  }, [tasks, sharedTasks, rangeQuery.data, embedded, workspaceId])
+  const sourceTasks = remoteTable && rangeQuery.data && !searchPending ? [...rangeQuery.data.results.filter(task => task.workspace_id === workspaceId), ...(sharedTasks || []).filter(task => task.workspace_id === workspaceId)] : combinedTasks
   const tree = useMemo(() => embedded ? tasks : filterTree(sourceTasks, config), [embedded, tasks, sourceTasks, config])
   const loadingResults = remoteTable && (searchPending || rangeQuery.isFetching)
   const workspacesById = useMemo(() => new Map(workspaces.map(item => [item.id, item])), [workspaces])
@@ -284,7 +319,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
               </button> : <span className="overview-task-expand-spacer" aria-hidden="true"/>}<button type="button" className="overview-task-open" onClick={() => onOpenTask(task)}>{task.title}</button></div></td>
           {showWorkspace&&<td><span className="overview-workspace-name">{task.workspace_name || workspace?.name || 'Workspace'}</span></td>}
           <td>{task.assignee_details?.length ? <span className="overview-person-name">{task.assignee_details.map(person => person.name).join(', ')}</span> : <span className="overview-empty-value">Unassigned</span>}</td>
-          <td className="overview-table-status" style={{ '--status-color': colorFor(task) } as React.CSSProperties}><TaskStatusPicker floating requiresAssignee={!task.assignee_ids?.length} label={`Status for ${task.title}`} value={task.status} options={statusOptions(task)} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={status => onUpdateTask({ ...task, status })}/>{(task.is_blocked || task.is_waiting_buffer) && <span className="overview-task-constraint">{task.is_blocked ? 'Blocked' : 'Waiting'}</span>}</td>
+          <td className="overview-table-status" style={{ '--status-color': colorFor(task) } as React.CSSProperties}><TaskStatusPicker floating disabled={task.linked_assignment?.canUpdate===false} requiresAssignee={!task.assignee_ids?.length} label={`Status for ${task.title}`} value={task.status} options={statusOptions(task)} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={status => onUpdateTask({ ...task, status })}/>{(task.is_blocked || task.is_waiting_buffer) && <span className="overview-task-constraint">{task.is_blocked ? 'Blocked' : 'Waiting'}</span>}</td>
           <td className="overview-schedule-cell">
             {task.completed_at ? <span className="overview-completion-date">Done {labelDate(task.completed_at, task.workspace_time_zone)}</span>
               : task.due_at ? <span>Due {labelDate(task.due_at, task.workspace_time_zone)}</span>
@@ -295,16 +330,16 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
           <td>{progress > 0 ? <div className="overview-progress-cell"><progress value={progress} max={100} aria-label={'Progress for ' + task.title} /><small>{progress}%</small></div> : <span className="overview-zero-progress">0%</span>}</td>
         </tr>
       })}</Fragment>
-    })}</tbody></table>{!filteredFlat.length && !loading && !loadingResults && !rangeQuery.isError && !error && <div className="overview-task-view-empty overview-task-empty-state"><b>{hasFilters ? 'No matching tasks' : 'No tasks yet'}</b><p>{hasFilters ? 'Try a different search or clear the filters.' : 'Create a task to start tracking work here.'}</p>{hasFilters ? <button type="button" onClick={clearFilters}>Clear task filters</button> : createInWorkspaceId && <button type="button" onClick={() => onCreateTask(createInWorkspaceId)}>Create first task</button>}</div>}{nextOffset !== null && !remoteTable && <button type="button" className="overview-load-more" disabled={loading} onClick={onLoadMore}>{loading ? 'Loading…' : 'Load more tasks'}</button>}</div>
+    })}</tbody></table>{!filteredFlat.length && !loading && !loadingResults && !rangeQuery.isError && !error && <div className="overview-task-view-empty overview-task-empty-state"><b>{hasFilters ? 'No matching tasks' : 'No tasks yet'}</b><p>{hasFilters ? 'Try a different search or clear the filters.' : 'Create a task here, or use the workspace menu to find work in another workspace.'}</p>{hasFilters ? <button type="button" onClick={clearFilters}>Clear task filters</button> : createInWorkspaceId && <button type="button" onClick={() => onCreateTask(createInWorkspaceId)}>Create first task</button>}</div>}{nextOffset !== null && !remoteTable && <button type="button" className="overview-load-more" disabled={loading} onClick={onLoadMore}>{loading ? 'Loading…' : 'Load more tasks'}</button>}</div>
   }
 
   const renderUnscheduled = (items: Task[]) => items.length ? <details className="overview-unscheduled">
-    <summary>Unscheduled <span>{items.length}</span></summary>
+    <summary><span>Unscheduled</span> <span>{items.length}</span></summary>
     <div>{items.map(task => <button type="button" key={task.id} onClick={() => onOpenTask(task)}><span>{task.title}</span><small>{task.workspace_name || ''}</small></button>)}</div>
   </details> : null
 
   const renderCalendar = () => {
-    const cells = Array.from({ length: 42 }, (_, index) => addDays(calendarGridStart, index))
+    const cells = Array.from({ length: calendarWeeks * 7 }, (_, index) => addDays(calendarGridStart, index))
     const today = keyOf(new Date())
     const events = flatten(tree).map(({ task }) => {
       const range = scheduledRange(task, false)
@@ -316,32 +351,46 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
       return { day, key, items }
     })
     const agendaDays = byDay.filter(({ day, items }) => day.getMonth() === calendarStart.getMonth() && items.length)
-    const eventButton = (event: (typeof events)[number], key: string) => {
+    const selectedDay = byDay.find(({ key }) => key === expandedDay)
+    const closeDay = () => {
+      if (dayDialogRef.current?.open && typeof dayDialogRef.current.close === 'function') dayDialogRef.current.close()
+      setExpandedDay(null)
+    }
+    const eventButton = (event: (typeof events)[number], key: string, fromDialog = false) => {
       const { task, completed } = event
       const note = [completed === key ? 'Completed' : '', task.workspace_name].filter(Boolean).join(' · ')
-      return <button type="button" className="overview-calendar-event" key={task.id} style={{ '--event-color': colorFor(task) } as React.CSSProperties} title={task.title + (note ? ' · ' + note : '')} onClick={() => onOpenTask(task)}>
+      return <button type="button" className="overview-calendar-event" key={task.id} style={{ '--event-color': colorFor(task) } as React.CSSProperties} title={task.title + (note ? ' · ' + note : '')} aria-label={(task.parent ? 'Subtask: ' : '') + task.title + (note ? ', ' + note : '')} onClick={() => { if (fromDialog) closeDay(); onOpenTask(task) }}>
         <span>{task.title}</span>{note && <small>{note}</small>}
       </button>
     }
-    return <div className="overview-calendar-wrap">
+    return <div className="overview-calendar-wrap overview-calendar-fit">
       <header className="overview-period-toolbar">
-        <button type="button" aria-label="Previous month" onClick={() => movePeriod(-1)}><ChevronLeft size={17} /></button>
-        <b aria-live="polite">{calendarStart.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b>
-        <button type="button" aria-label="Next month" onClick={() => movePeriod(1)}><ChevronRight size={17} /></button>
-        <button type="button" className="overview-today-button" onClick={() => { setExpandedDay(null); change({ calendar_date: today }) }}>Today</button>
-        <div className="overview-calendar-modes" aria-label="Calendar layout">
+        <div className="overview-calendar-navigation" role="group" aria-label="Month navigation">
+          <button type="button" aria-label="Previous month" onClick={() => movePeriod(-1)}><ChevronLeft size={17} /></button>
+          <b role="heading" aria-level={3} aria-live="polite">{calendarStart.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b>
+          <button type="button" aria-label="Next month" onClick={() => movePeriod(1)}><ChevronRight size={17} /></button>
+        </div>
+        <button type="button" className="overview-today-button" onClick={() => { closeDay(); change({ calendar_date: today }) }}>Today</button>
+        <div className="overview-calendar-modes" role="group" aria-label="Calendar layout">
           <button type="button" aria-pressed={calendarMode === 'MONTH'} onClick={() => setCalendarMode('MONTH')}>Month</button>
           <button type="button" aria-pressed={calendarMode === 'AGENDA'} onClick={() => setCalendarMode('AGENDA')}>Agenda</button>
         </div>
         {rangeQuery.isFetching && <small role="status">Loading dates…</small>}
       </header>
       {calendarMode === 'MONTH' ? <div className="overview-calendar-scroll" role="region" aria-label="Scrollable month calendar" tabIndex={0}>
-        <div className="overview-calendar-grid">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <b key={day}>{day}</b>)}
-          {byDay.map(({ day, key, items }) => <div key={key} className={[(day.getMonth() === calendarStart.getMonth() ? '' : 'outside'), key === today ? 'is-today' : ''].join(' ')}>
-            <time dateTime={key} aria-current={key === today ? 'date' : undefined}>{day.getDate()}</time>
-            {(expandedDay === key ? items : items.slice(0, 4)).map(event => eventButton(event, key))}
-            {items.length > 4 && <button type="button" className="overview-more-events" aria-expanded={expandedDay === key} aria-label={(expandedDay === key ? 'Show fewer tasks' : 'Show ' + (items.length - 4) + ' more tasks') + ' for ' + day.toLocaleDateString()} onClick={() => setExpandedDay(current => current === key ? null : key)}>{expandedDay === key ? 'Show fewer' : '+' + (items.length - 4) + ' more'}</button>}
-          </div>)}
+        <div ref={calendarGridRef} className="overview-calendar-grid" data-compact={monthFit.compact} style={{ '--calendar-row-height': monthFit.rowHeight + 'px' } as React.CSSProperties}>
+          {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <b key={day}>{day}</b>)}
+          {byDay.map(({ day, key, items }) => {
+            const showCount = items.length <= monthFit.visibleEvents + 1 ? items.length : monthFit.visibleEvents
+            const hiddenCount = Math.max(0, items.length - showCount)
+            return <div key={key} className={[(day.getMonth() === calendarStart.getMonth() ? '' : 'outside'), key === today ? 'is-today' : ''].join(' ')}>
+              <time dateTime={key} aria-current={key === today ? 'date' : undefined}>{day.getDate()}</time>
+              {items.slice(0, showCount).map(event => eventButton(event, key))}
+              {hiddenCount > 0 && <button type="button" className="overview-more-events" aria-expanded={expandedDay === key} aria-haspopup="dialog" aria-controls={expandedDay === key ? dayDialogId : undefined} aria-label={'Show ' + hiddenCount + ' more tasks for ' + day.toLocaleDateString()} onClick={() => setExpandedDay(key)}>
+                {'+' + hiddenCount}<span> more</span>
+              </button>}
+            </div>
+          })}
         </div>
       </div> : <div className="overview-calendar-agenda">
         {agendaDays.length ? agendaDays.map(({ day, key, items }) => <section key={key}>
@@ -349,6 +398,12 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
           <div>{items.map(event => eventButton(event, key))}</div>
         </section>) : !rangeQuery.isFetching && <p className="overview-task-view-empty">No scheduled tasks this month.</p>}
       </div>}
+      {calendarMode === 'MONTH' && selectedDay && <dialog ref={dayDialogRef} id={dayDialogId} className="overview-calendar-day-dialog" aria-labelledby={dayDialogId + '-title'} onCancel={event => { event.preventDefault(); closeDay() }} onClick={event => { if (event.target === event.currentTarget) closeDay() }}>
+        <section>
+          <header><div><h3 id={dayDialogId + '-title'}>{selectedDay.day.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</h3><small>{selectedDay.items.length} {selectedDay.items.length === 1 ? 'task' : 'tasks'}</small></div><button type="button" autoFocus onClick={closeDay}>Close</button></header>
+          <div className="overview-calendar-day-events">{selectedDay.items.map(event => eventButton(event, selectedDay.key, true))}</div>
+        </section>
+      </dialog>}
       {renderUnscheduled(events.filter(event => !event.start && !event.completed).map(event => event.task))}
     </div>
   }
@@ -430,7 +485,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
   }
 
   const boardFiltersActive = view==='KANBAN' && (boardDue!=='ALL' || boardBlocked)
-  const boardTasks = view==='KANBAN' ? flatten(sortTasks(tree, sort)).map(({ task }) => task).filter(task => {
+  const boardTasks = view==='KANBAN' ? flatten(embedded ? tree : sortTasks(tree, sort)).map(({ task }) => task).filter(task => {
     if(!taskMatches(task,config))return false
     if(boardBlocked && !task.is_blocked && !task.is_waiting_buffer && task.status.toUpperCase()!=='BLOCKED')return false
     if(boardDue==='ALL')return true
@@ -442,9 +497,10 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
   }) : []
   const renderKanban = () => {
     const cards=boardTasks
-    const filtered=hasFilters||boardFiltersActive||workspaceFilter!=='ALL'
-    const clearBoard=()=>{clearFilters(); if(workspaceFilter!=='ALL')change({workspace_filter:'ALL'})}
+    const filtered=hasFilters||boardFiltersActive
+    const clearBoard=()=>{clearFilters(); }
     const lanes = new Map<string, { option: ReturnType<typeof statusOptions>[number]; cards: Task[] }>()
+    for (const option of embedded?.statuses || []) lanes.set(option.code, { option, cards: [] })
     const scoped = flatten(combinedTasks).map(({ task }) => task).filter(task => workspaceFilter === 'ALL' || task.workspace_id === workspaceFilter)
     for (const task of scoped) for (const option of statusOptions(task)) if (!lanes.has(option.code)) lanes.set(option.code, { option, cards: [] })
     for (const task of cards) {
@@ -456,6 +512,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
     const categories = ['NOT_STARTED', 'ACTIVE', 'DONE', 'CLOSED']
     const columns = [...lanes.values()].sort((a, b) => categories.indexOf(a.option.category) - categories.indexOf(b.option.category) || a.option.position - b.option.position || a.option.name.localeCompare(b.option.name))
     const canMove = (task: Task, code: string) => {
+      if (task.linked_assignment?.canUpdate === false) return false
       const option = statusOptions(task).find(status => status.code === code)
       return Boolean(task.assignee_ids?.length && option && code !== task.status && (!(task.is_blocked || task.is_waiting_buffer) || option.category !== 'ACTIVE' || /block|wait|hold/i.test(option.code + ' ' + option.name)))
     }
@@ -480,16 +537,18 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
         <button type="button" aria-pressed={compactBoard} onClick={() => setCompactBoard(value => !value)}>Compact cards</button>
         <details><summary aria-label="How to move cards"><CircleHelp size={17} aria-hidden="true" /></summary><p>Drag a card or use its Move menu. A dependency can pause work without changing the task’s workflow status.</p></details>
       </div>
-      {!cards.length && !loadingResults && !rangeQuery.isError && <div className="overview-task-view-empty overview-task-empty-state"><b>{filtered ? 'No matching tasks' : 'No tasks yet'}</b>{filtered && <button type="button" onClick={clearBoard}>Clear task filters</button>}</div>}
+      {!cards.length && !loading && !error && !loadingResults && !rangeQuery.isError && <div className="overview-task-view-empty overview-task-empty-state"><b>{filtered ? 'No matching tasks' : 'No tasks yet'}</b>{filtered && <button type="button" onClick={clearBoard}>Clear task filters</button>}</div>}
       {groups.length>0 && <div className="overview-board-groups" role="region" aria-label="Kanban board">
       {groups.map(([group,bucket])=>{
         const visible=columns.map(column=>({...column,cards:column.cards.filter(task=>bucket.cards.has(task.id))})).filter(lane=>!hideEmptyLanes||lane.cards.length||(draggedTask && bucket.cards.has(draggedTask.id)))
-        const canAdd=(code:string)=>Boolean(bucket.workspace&&scoped.some(task=>task.workspace_id===bucket.workspace&&statusOptions(task).some(status=>status.code===code)))
+        const canAdd=(code:string)=>Boolean(bucket.workspace && (embedded
+          ? bucket.workspace===workspaceId&&embedded.statuses?.some(status=>status.code===code)
+          : scoped.some(task=>task.workspace_id===bucket.workspace&&statusOptions(task).some(status=>status.code===code))))
         return <section className="overview-board-group" key={group}>
         {bucket.label&&<h3 className="overview-board-group-title">{bucket.label} <small>{bucket.cards.size} {bucket.cards.size===1?'task':'tasks'}</small></h3>}
         {visible.length>0&&<div className="overview-kanban-scroll" tabIndex={0} aria-label={bucket.label?'Columns for '+bucket.label:'Scroll Kanban columns'} style={{gridTemplateColumns:'repeat('+visible.length+', minmax(146px, 1fr))'}}>
         {visible.map(({option,cards:laneCards})=>{const laneKey=group+':'+option.code;return <section className={'overview-kanban-lane' + (overLane===laneKey?' is-drop-target':'')} key={option.code} data-status={option.code} aria-label={option.name+' column'} onDragOver={event=>{
-          if(draggedTask&&bucket.cards.has(draggedTask.id)&&canMove(draggedTask,option.code)){event.preventDefault();event.dataTransfer.dropEffect='move';setOverLane(laneKey)}
+          if(draggedTask&&bucket.cards.has(draggedTask.id)&&canMove(draggedTask,option.code)){event.preventDefault();if(event.dataTransfer)event.dataTransfer.dropEffect='move';setOverLane(laneKey)}
         }} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setOverLane(current=>current===laneKey?null:current)}}
           onDrop={event=>{event.preventDefault();if(draggedTask&&bucket.cards.has(draggedTask.id))move(draggedTask,option.code);setDraggedTask(null);setOverLane(null)}}>
           <div className="overview-board-lane-header"><h3><i aria-hidden="true" style={{background:statusCategoryColor(option.category,option.name)}}/>{option.name}<small>{laneCards.length}</small></h3>
@@ -519,7 +578,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
               {workspaceFilter === 'ALL' && task.workspace_name && <small className="overview-board-workspace" title={task.workspace_name}>{task.workspace_name}</small>}
               {dependency && !explicitlyBlocked && <span className="overview-board-dependency">{dependency}</span>}
               <div className="overview-kanban-meta">
-                <span className={'overview-board-person' + (person ? '' : ' is-unassigned')} title={names || 'Unassigned'}><i aria-hidden="true">{initials}</i><span>{person ? person.name + (people.length > 1 ? ' +' + (people.length-1) : '') : 'Unassigned'}</span></span>
+                <span className={'overview-board-person' + (person ? '' : ' is-unassigned')} title={names || 'Unassigned'}><i aria-hidden="true">{initials}</i><span>{embedded && people.length ? people.map((item,index)=><Fragment key={item.id}>{index>0?', ':''}<span>{item.name}</span></Fragment>) : person ? person.name + (people.length > 1 ? ' +' + (people.length-1) : '') : 'Unassigned'}</span></span>
                 {task.priority !== 'NORMAL' && <span className={'overview-priority-tag priority-' + task.priority.toLowerCase()}>{task.priority[0] + task.priority.slice(1).toLowerCase()}</span>}
                 {due && <span className={'overview-board-due '+urgency}><CalendarClock size={13} aria-hidden="true" />{urgency === 'today' ? 'Due today' : (urgency === 'overdue' ? 'Overdue ' : 'Due ') + parseKey(due).toLocaleDateString(undefined,{month:'short',day:'numeric'})}</span>}
               </div>
@@ -532,14 +591,14 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
     </div>
   }
 
-  if (embedded) return view === 'GANTT' ? renderGantt() : renderTable()
+  if (embedded) return view === 'KANBAN' ? renderKanban() : view === 'CALENDAR' ? renderCalendar() : view === 'GANTT' ? renderGantt() : renderTable()
 
   return <section className="overview-task-view-panel" aria-label="All workspace tasks" aria-busy={loading || rangeQuery.isFetching}>
     <header className="overview-task-view-heading">
       <div className="overview-task-view-title">
         <div>
-          <h2>{workspaceFilter === 'ALL' ? 'All workspace tasks' : workspacesById.get(workspaceFilter)?.name || 'Workspace tasks'}</h2>
-          <p>{workspaceFilter === 'ALL' ? 'Across ' + workspaces.length + (workspaces.length === 1 ? ' workspace' : ' workspaces') : 'Tasks in this workspace'}</p>
+          <h2>{workspacesById.get(workspaceId)?.name || 'Workspace tasks'}</h2>
+          <p>Tasks in this workspace</p>
         </div>
       </div>
       <div className="overview-task-view-actions">
@@ -547,12 +606,9 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
       </div>
     </header>
     <div className="overview-task-controlbar">
-      <nav className="overview-task-view-tabs" aria-label="Task views">{(['TABLE', 'GANTT', 'CALENDAR', 'KANBAN'] as const).map(view => <button type="button" key={view} className={config.view === view ? 'selected' : ''} aria-pressed={config.view === view} onClick={() => { setExpandedDay(null); change({ view }) }}>{view === 'TABLE' ? <Table2 size={16} /> : view === 'CALENDAR' ? <CalendarDays size={16} /> : view === 'KANBAN' ? <Columns3 size={16} /> : <Clock3 size={16} />} {view[0] + view.slice(1).toLowerCase()}</button>)}</nav>
+      <nav className="overview-task-view-tabs" aria-label="Task views">{(['KANBAN', 'GANTT', 'CALENDAR', 'TABLE'] as const).map(view => <button type="button" key={view} className={config.view === view ? 'selected' : ''} aria-pressed={config.view === view} onClick={() => { setExpandedDay(null); change({ view }) }}>{view === 'TABLE' ? <Table2 size={16} /> : view === 'CALENDAR' ? <CalendarDays size={16} /> : view === 'KANBAN' ? <Columns3 size={16} /> : <Clock3 size={16} />} {view[0] + view.slice(1).toLowerCase()}</button>)}</nav>
       <div className="overview-task-tools">
         <label className="overview-task-search"><Search size={16} aria-hidden="true" /><input aria-label="Search all tasks" placeholder="Search tasks…" value={config.search || ''} onChange={event => change({ search: event.target.value })} /></label>
-        <select className="overview-workspace-filter" aria-label="Filter by workspace" value={workspaceFilter} onChange={event => { setCollapsed(new Set()); setCollapsedStatusGroups(new Set()); change({ workspace_filter: event.target.value }) }}>
-          <option value="ALL">All workspaces</option>{workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-        </select>
         <button type="button" className="overview-filter-toggle" aria-expanded={filtersOpen} aria-controls="overview-task-filters" onClick={() => setFiltersOpen(open => !open)}>
           <SlidersHorizontal size={16} aria-hidden="true" /> Filters{extraFilterCount > 0 && <span>{extraFilterCount}</span>}
         </button>
@@ -564,15 +620,14 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
       <label>Assignee<select aria-label="Filter by assignee" value={assigneeFilter} onChange={event => change({ assignee: event.target.value })}><option value="ALL">Everyone</option>{!assignees.some(person => person.id === assigneeFilter) && assigneeFilter !== 'ALL' && <option value={assigneeFilter}>Selected assignee</option>}{assignees.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
       <label>Sort by<select aria-label="Sort tasks" value={sort} onChange={event => change({ sort: event.target.value as OverviewTaskViewConfiguration['sort'] })}><option value="UPDATED">Recently updated</option><option value="TARGET_DATE">Target date</option><option value="TITLE">Task name</option><option value="PRIORITY">Priority</option></select></label>
     </div>
-    {(hasFilters||boardFiltersActive||workspaceFilter!=='ALL')&&<div className="overview-task-filter-feedback overview-filter-chips" aria-label="Active task filters">
+    {(hasFilters||boardFiltersActive)&&<div className="overview-task-filter-feedback overview-filter-chips" aria-label="Active task filters">
       {typedSearch&&<button type="button" aria-label="Remove search filter" onClick={()=>{setSearchedText('');change({search:''})}}>Search: {typedSearch} ×</button>}
-      {workspaceFilter!=='ALL'&&<button type="button" aria-label="Remove workspace filter" onClick={()=>change({workspace_filter:'ALL'})}>Workspace: {workspacesById.get(workspaceFilter)?.name||'Selected'} ×</button>}
       {statusFilter!=='ALL'&&<button type="button" aria-label="Remove status filter" onClick={()=>change({status:'ALL'})}>Status: {availableStatuses.find(([code])=>code===statusFilter)?.[1]||statusFilter} ×</button>}
       {priorityFilter!=='ALL'&&<button type="button" aria-label="Remove priority filter" onClick={()=>change({priority:'ALL'})}>Priority: {priorityFilter.toLowerCase()} ×</button>}
       {assigneeFilter!=='ALL'&&<button type="button" aria-label="Remove assignee filter" onClick={()=>change({assignee:'ALL'})}>Assignee: {assignees.find(person=>person.id===assigneeFilter)?.name||'Selected'} ×</button>}
       {view==='KANBAN'&&boardDue!=='ALL'&&<button type="button" aria-label="Remove due date filter" onClick={()=>setBoardDue('ALL')}>Due: {boardDue==='TODAY'?'Today':boardDue==='UNSCHEDULED'?'No due date':'Overdue'} ×</button>}
       {view==='KANBAN'&&boardBlocked&&<button type="button" aria-label="Remove blocked filter" onClick={()=>setBoardBlocked(false)}>Blocked only ×</button>}
-      <button type="button" className="overview-clear-chips" onClick={()=>{clearFilters();change({workspace_filter:'ALL'})}}>Clear filters</button>
+      <button type="button" className="overview-clear-chips" onClick={clearFilters}>Clear filters</button>
     </div>}
     {loadingResults && <p className="overview-task-view-empty overview-task-inline-status" role="status">Searching your workspaces…</p>}
     {rangeQuery.isError && <div role="alert" className="overview-task-view-error overview-task-range-error"><span>{remoteTable ? 'Could not load all matching tasks.' : 'Could not load this date range.'} Showing available results.</span><button type="button" onClick={() => void rangeQuery.refetch()}>Retry results</button></div>}

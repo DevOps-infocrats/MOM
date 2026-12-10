@@ -74,6 +74,71 @@ class WorkspaceApiTests(APITestCase):
         self.assertEqual(self.member.full_name, "Member")
         self.assertEqual(login_phone.number, "+919999999999")
 
+    def test_manual_scoped_members_have_only_the_selected_hierarchy_and_tasks(self):
+        from unittest.mock import patch
+        from rest_framework_simplejwt.tokens import AccessToken
+        from apps.hierarchy.models import Folder, Space, WorkList
+
+        self.client.force_authenticate(self.owner)
+        space = Space.objects.create(workspace=self.workspace, name="Product")
+        parent = Folder.objects.create(space=space, name="Program")
+        scoped = Folder.objects.create(space=space, parent=parent, name="Design")
+        outside = Folder.objects.create(space=space, parent=parent, name="Finance")
+        private = Folder.objects.create(space=space, parent=scoped, name="Confidential", visibility="PRIVATE")
+        visible_list = WorkList.objects.create(space=space, folder=scoped, name="Web")
+        other_inside = WorkList.objects.create(space=space, folder=scoped, name="Mobile")
+        unrelated_list = WorkList.objects.create(space=space, folder=outside, name="Budget")
+        hidden_list = WorkList.objects.create(space=space, folder=private, name="Private list")
+        visible_task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, work_list=visible_list, title="Visible")
+        peer_task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, work_list=other_inside, title="Peer in subspace")
+        other_task = HomeTask.objects.create(owner=self.owner, workspace=self.workspace, work_list=unrelated_list, title="Outside")
+        HomeTask.objects.create(owner=self.owner, workspace=self.workspace, work_list=hidden_list, title="Private")
+        HomeTask.objects.create(owner=self.owner, workspace=self.workspace, title="Outside any portfolio")
+
+        url = f"/api/v1/workspaces/{self.workspace.id}/members/manual/"
+        for payload in (
+            {"access_scope": "PORTFOLIO", "access_scope_id": str(self.other_workspace_list().pk)},
+            {"access_scope": "SUBSPACE", "access_scope_id": str(scoped.pk), "role": "ADMIN"},
+        ):
+            response = self.client.post(url, {"email": "ignored@example.test", "full_name": "No access", "employee_id": "IGNORED-1", "phone_number": "+91 98765 00004", **payload}, format="json")
+            self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(get_user_model().objects.filter(email="ignored@example.test").exists())
+
+        for kind, target, allowed_lists, allowed_tasks in (
+            ("SUBSPACE", scoped, {visible_list.pk, other_inside.pk}, {visible_task.pk, peer_task.pk}),
+            ("PORTFOLIO", visible_list, {visible_list.pk}, {visible_task.pk}),
+        ):
+            with self.subTest(kind=kind), patch("apps.workspaces.views.send_member_setup_email", return_value=True):
+                email = kind.lower() + "@example.test"
+                response = self.client.post(url, {"email": email, "full_name": "Scoped Viewer",
+                    "employee_id": "SCOPED-" + kind, "phone_number": "+91 98765 00004", "access_scope": kind, "access_scope_id": str(target.pk)}, format="json")
+                self.assertEqual(response.status_code, 201, response.data)
+                self.assertEqual(response.data["member"]["access_scope"], kind)
+                viewer = get_user_model().objects.get(email=email)
+                other_task.assignees.add(viewer)
+                client = self.client_class()
+                client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(viewer)}",
+                                   HTTP_X_WORKSPACE_ID=str(self.workspace.pk))
+                result = client.get("/api/v1/hierarchy/lists/")
+                self.assertEqual(result.status_code, 200, result.data)
+                self.assertEqual({str(x["id"]) for x in result.data}, set(map(str, allowed_lists)))
+                folders = client.get("/api/v1/hierarchy/folders/")
+                self.assertEqual(folders.status_code, 200, folders.data)
+                self.assertEqual({str(x["id"]) for x in folders.data}, {str(parent.pk), str(scoped.pk)})
+                tasks = client.get("/api/v1/home/tasks/")
+                self.assertEqual(tasks.status_code, 200, tasks.data)
+                self.assertEqual({str(x["id"]) for x in tasks.data}, set(map(str, allowed_tasks)))
+                self.assertEqual(client.get(f"/api/v1/home/tasks/{other_task.pk}/").status_code, 404)
+                self.assertEqual(client.patch(f"/api/v1/home/tasks/{visible_task.pk}/", {"title": "Change"}, format="json").status_code, 403)
+                self.assertEqual(client.get(f"/api/v1/workspaces/{self.workspace.pk}/members/").status_code, 403)
+                self.assertEqual(client.get("/api/v1/home/meetings/").status_code, 403)
+                self.assertEqual(client.get("/api/v1/home/inbox/").status_code, 403)
+
+    def other_workspace_list(self):
+        from apps.hierarchy.models import Space, WorkList
+        space = Space.objects.create(workspace=self.member.owned_workspaces.get(), name="Other workspace")
+        return WorkList.objects.create(space=space, name="Other list")
+
     def test_manual_add_assigns_only_the_requested_team(self):
         from unittest.mock import patch
 
@@ -83,10 +148,10 @@ class WorkspaceApiTests(APITestCase):
         url = f"/api/v1/workspaces/{self.workspace.id}/members/manual/"
         with patch("apps.workspaces.views.send_member_setup_email", return_value=True) as send:
             scoped = self.client.post(url, {
-                "full_name": "Scoped Member", "email": "scoped@example.test", "team_id": str(team.id),
+                "full_name": "Scoped Member", "email": "scoped@example.test", "employee_id": "TEAM-1", "phone_number": "+91 98765 00004", "team_id": str(team.id),
             }, format="json")
             unscoped = self.client.post(url, {
-                "full_name": "Global Member", "email": "global@example.test",
+                "full_name": "Global Member", "email": "global@example.test", "employee_id": "GLOBAL-1", "phone_number": "+91 98765 00004",
             }, format="json")
         self.assertEqual(scoped.status_code, 201, scoped.data)
         self.assertEqual(unscoped.status_code, 201, unscoped.data)

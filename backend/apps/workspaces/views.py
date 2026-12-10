@@ -141,7 +141,9 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         workspace = super().get_object()
         membership = next(iter(workspace.request_memberships), None)
         if membership is not None:
+            from .member_scope import require_member_scope_surface
             require_developer_surface(self.request, membership)
+            require_member_scope_surface(self.request, membership)
         return workspace
 
     def destroy(self, request, *args, **kwargs):
@@ -291,6 +293,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         serializer = ManualWorkspaceMemberSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         details = serializer.validated_data
+        from .member_scope import enrollment_scope
+        scope_fields = enrollment_scope(request, workspace, actor, details)
         if details.get("designation_id"):
             details["job_title"] = designation_label(workspace, details["designation_id"])
         if details["role"] == WorkspaceMembership.Role.ADMIN and actor.role != WorkspaceMembership.Role.OWNER:
@@ -305,13 +309,9 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
 
         manager, access_role = configured_profile(workspace, actor, details, details["email"], details["role"])
 
-        employee_id = details.get("employee_id", "")
-        if employee_id and workspace.memberships.filter(employee_id__iexact=employee_id).exists():
+        employee_id = details["employee_id"]
+        if workspace.memberships.filter(employee_id__iexact=employee_id).exists():
             return Response({"employee_id": ["This employee ID is already used in this workspace."]}, status=status.HTTP_409_CONFLICT)
-        while not employee_id:
-            candidate = f"EMP-{secrets.token_hex(4).upper()}"
-            if not workspace.memberships.filter(employee_id=candidate).exists():
-                employee_id = candidate
 
         User = get_user_model()
         email = details["email"]
@@ -339,6 +339,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             user=user,
             role=details["role"],
             custom_role=access_role,
+            **scope_fields,
             state=WorkspaceMembership.State.ACTIVE,
             manager=None,
             employee_id=employee_id,
@@ -368,6 +369,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         record_audit(request, workspace, "workspace.member_manually_added", "membership", membership.id, {
             "user_id": str(user.id), "email": email, "employee_id": employee_id,
             "team_id": str(team.id) if team else None, "role": membership.role,
+            "access_scope": membership.access_scope or "WORKSPACE",
+            "access_scope_id": str(membership.access_scope_id) if membership.access_scope_id else None,
             "custom_role_id": str(membership.custom_role_id) if membership.custom_role_id else None,
         })
 
@@ -1113,6 +1116,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             raise PermissionDenied("The workspace owner membership cannot be changed here.")
         if membership.role == WorkspaceMembership.Role.ADMIN and actor.role != WorkspaceMembership.Role.OWNER:
             raise PermissionDenied("Only the workspace owner can change an admin membership.")
+        if membership.access_scope and any(key in request.data for key in ("role", "custom_role_id", "permission_overrides")):
+            raise ValidationError({"role": "Scoped viewer memberships cannot be promoted or assigned workspace privileges."})
         if "role" in request.data:
             role = str(request.data["role"]).upper()
             if role not in (WorkspaceMembership.Role.ADMIN, WorkspaceMembership.Role.MEMBER):

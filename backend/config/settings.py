@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "apps.project_planning.apps.ProjectPlanningConfig",
     "apps.hierarchy.apps.HierarchyConfig",
     "apps.home.apps.HomeConfig",
+    "apps.task_push",
     "apps.portal_settings.apps.PortalSettingsConfig",
     "apps.chat.apps.ChatConfig",
 ]
@@ -223,3 +224,6 @@ LOGIN_SMS = {
     "success_field": env("LOGIN_SMS_SUCCESS_FIELD", default=""),
     "success_value": env("LOGIN_SMS_SUCCESS_VALUE", default=""),
 }
+
+WORKDAY_PUSH_VAPID_PRIVATE_KEY_FILE = env("WORKDAY_PUSH_VAPID_PRIVATE_KEY_FILE", default="")
+WORKDAY_PUSH_VAPID_SUBJECT = env("WORKDAY_PUSH_VAPID_SUBJECT", default="")

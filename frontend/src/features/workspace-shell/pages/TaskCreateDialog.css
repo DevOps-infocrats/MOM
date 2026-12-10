@@ -209,3 +209,5 @@
 .task-create-checkpoints p{font-size:12px;line-height:1.4;margin:0;opacity:.84}
 .task-create-checkpoints button{display:inline-flex;align-items:center;gap:5px;min-height:32px;flex:none;border:1px solid #95a1c34a;border-radius:7px;padding:4px 8px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
 .task-create-checkpoint-row input{flex:1;min-width:0;padding:7px 9px;border:1px solid #95a1c380;border-radius:7px;background:transparent;color:inherit;font:inherit}
+
+.task-create-watchers-body{display:grid;gap:8px;padding:0 12px 12px}.task-create-watchers-body p{font-size:.85rem;margin:4px 0}.task-create-watcher-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}.task-create-watcher-row small{display:block}.task-create-watcher-row button{border:1px solid #dce2f0;border-radius:8px;padding:8px;background:transparent;color:inherit}.task-create-watcher-row button:disabled{opacity:.55}@media(max-width:420px){.task-create-watcher-row{grid-template-columns:1fr}}

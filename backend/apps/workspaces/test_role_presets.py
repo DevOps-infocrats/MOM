@@ -44,9 +44,68 @@ class OperationalRoleTests(APITestCase):
         detail = self.client.get(f"{self.base}/").data
         self.assertEqual(detail["role"], "MEMBER")
         self.assertEqual(detail["work_role"], "MANAGEMENT")
-        self.assertTrue(all(detail["effective_permissions"].values()))
+        permissions = detail["effective_permissions"]
+        self.assertFalse(permissions["view_delivery_insights"])
+        self.assertFalse(permissions["manage_delivery_insights"])
+        self.assertTrue(all(enabled for key, enabled in permissions.items() if key not in {
+            "view_delivery_insights", "manage_delivery_insights",
+        }))
         self.assertNotIn("admin:access", self.client.get("/api/v1/auth/me/").data["permissions"])
         self.assertEqual(self.client.post(f"{self.base}/teams/", {"name": "Management team"}, format="json").status_code, 201)
+
+    def test_delivery_access_is_opt_in_and_management_requires_view(self):
+        view = "view_delivery_insights"
+        manage = "manage_delivery_insights"
+
+        def capabilities(actor):
+            self.client.force_authenticate(actor)
+            detail = self.client.get(f"{self.base}/")
+            self.assertEqual(detail.status_code, 200, detail.data)
+            return (detail.data["effective_permissions"][view], detail.data["effective_permissions"][manage])
+
+        self.assertEqual(capabilities(self.owner), (True, True))
+        self.assertEqual(capabilities(self.actor), (False, False))
+        self.member.role = WorkspaceMembership.Role.ADMIN
+        self.member.save(update_fields=["role"])
+        self.assertEqual(capabilities(self.actor), (False, False))
+
+        self.client.force_authenticate(self.owner)
+        role = self.client.post(
+            f"{self.base}/roles/", {"name": "Delivery reader", "permissions": {view: True}}, format="json",
+        )
+        self.assertEqual(role.status_code, 201, role.data)
+        role_id = role.data["id"]
+        response = self.client.patch(
+            f"{self.base}/members/{self.member.id}/",
+            {"custom_role_id": str(role_id), "permission_overrides": {manage: False}}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(capabilities(self.actor), (True, False))
+
+        self.client.force_authenticate(self.owner)
+        response = self.client.patch(
+            f"{self.base}/members/{self.member.id}/",
+            {"permission_overrides": {view: False, manage: True}}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(capabilities(self.actor), (False, False))
+
+        self.client.force_authenticate(self.owner)
+        response = self.client.patch(
+            f"{self.base}/members/{self.member.id}/",
+            {"permission_overrides": {manage: True}}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(capabilities(self.actor), (True, True))
+
+        self.member.refresh_from_db()
+        self.member.access_scope = "PROJECT"
+        self.assertFalse(self.member.has_permission(view))
+        self.assertFalse(self.member.has_permission(manage))
+        self.member.access_scope = ""
+        self.member.state = WorkspaceMembership.State.SUSPENDED
+        self.assertFalse(self.member.has_permission(view))
+        self.assertFalse(self.member.has_permission(manage))
 
     def test_ba_can_view_workspace_tasks_but_cannot_manage_people_or_roles(self):
         WorkspaceMembership.objects.filter(pk=self.member.pk).update(permission_overrides={"manage_roles": True})

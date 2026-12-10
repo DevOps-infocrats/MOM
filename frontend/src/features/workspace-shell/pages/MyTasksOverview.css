@@ -5,7 +5,7 @@
 .my-tasks-surface .my-tasks-controlbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 10px 14px; padding: 11px 14px; border-bottom: 1px solid #dfe5ef;
-  border-radius: 15px 15px 0 0;
+  border-radius: 0;
 }
 .my-tasks-surface .overview-task-view-tabs {
   flex: 0 1 auto; margin: 0; padding: 4px; gap: 2px; min-width: 0; flex-wrap: wrap;
@@ -35,8 +35,9 @@
 .my-tasks-filter-fields label:has(input) { justify-content: flex-start; }
 .my-tasks-filter-fields select { max-width: 165px; min-height: 36px; padding: 4px 6px; border: 1px solid #d8dce6; border-radius: 7px; color: inherit; background: transparent; }
 .my-tasks-surface .overview-task-view-footer { display: flex; gap: 10px; align-items: center; min-height: 40px; }
-.my-tasks-surface :is(.task-view-grid.board,.task-grouped-list) { margin: 12px; }
-.my-tasks-surface .task-calendar { margin: 10px; }
+.my-tasks-surface .task-grouped-list { margin: 12px; }
+.my-tasks-surface .overview-task-view-title h1 { margin: 0; font-size: 21px; line-height: 1.25; color: var(--ov-ink); }
+.my-tasks-surface .overview-board-person > span { white-space: normal; overflow-wrap: anywhere; }
 .workboard-app.dark .my-tasks-surface :is(.my-tasks-controlbar,.overview-task-view-tabs) { border-color: #3c4353; }
 .workboard-app.dark .my-tasks-surface .overview-task-view-tabs { background: #242936; }
 .workboard-app.dark .my-tasks-surface .overview-task-view-tabs button { color: #c5cfdf; }

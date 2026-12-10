@@ -1,4 +1,5 @@
 import { http, refreshAccessToken } from '../../../core/api/http'
+import { detachTaskPushDevice } from '../../home/taskPushDevice'
 import { clearTokens, getRefreshToken, setAccessToken, setRefreshToken } from '../../../core/api/tokenStore'
 import type { AuthTokens, UserProfile } from '../types/auth'
 
@@ -34,10 +35,10 @@ export async function signOut() {
   const refresh = getRefreshToken()
   try {
     if (refresh) {
-      await refreshAccessToken()
+      try { await refreshAccessToken() } finally { await detachTaskPushDevice() }
       const currentRefresh = getRefreshToken()
       if (currentRefresh) await http.post('/auth/logout/', { refresh: currentRefresh })
-    }
+    } else await detachTaskPushDevice()
   } finally {
     clearTokens()
   }

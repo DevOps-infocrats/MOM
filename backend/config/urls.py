@@ -18,6 +18,7 @@ urlpatterns = [
     path("api/v1/workspaces/", include("apps.workspaces.urls")),
     path("api/v1/hierarchy/", include("apps.hierarchy.urls")),
     path("api/v1/home/", include("apps.home.urls")),
+    path("api/v1/task-push/", include("apps.task_push.urls")),
     path("api/v1/portal-settings/", include("apps.portal_settings.urls")),
     path("api/v1/project-planning/", include("apps.project_planning.urls")),
     path("api/v1/planner/", include("apps.planner.urls")),

@@ -4,6 +4,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from .models import WorkspaceMembership
 from .developer_scope import require_developer_surface
+from .member_scope import require_member_scope_surface
 
 
 def active_workspace_for(request):
@@ -18,11 +19,13 @@ def active_workspace_for(request):
         if not membership:
             raise PermissionDenied("You are not an active member of the selected workspace.")
         require_developer_surface(request, membership)
+        require_member_scope_surface(request, membership)
         return membership.workspace
     membership = memberships.order_by("joined_at").first()
     if not membership:
         raise PermissionDenied("This account does not have an active workspace.")
     require_developer_surface(request, membership)
+    require_member_scope_surface(request, membership)
     return membership.workspace
 
 

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, GitBranch, ShieldCheck, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { getApiError } from '../../core/api/http'
 import { DesignationField } from './DesignationMaster'
+import { hierarchyApi } from '../hierarchy/hierarchyService'
+import type { MemberAccessScope } from './workspaceService'
 import { workspaceApi, type ManualWorkspaceMemberPayload, type Workspace, type WorkspaceMember, type WorkspaceRole, type WorkspaceTeam } from './workspaceService'
 import './ManualMemberWizard.css'
 
@@ -34,6 +36,16 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
     role: member?.role === 'ADMIN' ? 'ADMIN' : 'MEMBER', team_id: targetTeam?.id || null,
     manager_user_id: member ? managerOf(member) : null,
   })
+  const [scope, setScope] = useState<MemberAccessScope>('WORKSPACE')
+  const [scopeId, setScopeId] = useState('')
+  const restrictedScope = scope !== 'WORKSPACE'
+  const canChooseScope = !member && !targetTeam && (workspace.role === 'OWNER' || workspace.role === 'ADMIN' || workspace.effective_permissions?.manage_project_access)
+  const folders = useQuery({ queryKey: ['hierarchy-folders', workspace.id], queryFn: () => hierarchyApi.folders(), enabled: Boolean(canChooseScope && restrictedScope) })
+  const portfolios = useQuery({ queryKey: ['hierarchy-lists', workspace.id], queryFn: () => hierarchyApi.lists(), enabled: Boolean(canChooseScope && scope === 'PORTFOLIO') })
+  const spaces = useQuery({ queryKey: ['hierarchy-spaces', workspace.id], queryFn: () => hierarchyApi.spaces(), enabled: Boolean(canChooseScope && restrictedScope) })
+  const targets = scope === 'SUBSPACE' ? folders : portfolios
+  // Project is the display label for the existing SUBSPACE grant; keep stored scope keys unchanged.
+  const targetLabel = scope === 'SUBSPACE' ? 'Project' : 'Portfolio'
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
   const patch = (value: Partial<Draft>) => setDraft(current => ({ ...current, ...value }))
@@ -67,7 +79,7 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
     const department = draft.department?.trim() || ''
     if (department !== (member.department || '')) changes.department = department
     if ((draft.job_title || '') !== (member.job_title || '')) changes.designation_id = draft.designation_id ?? null
-    if (canEditBaseRole && draft.role !== member.role) changes.role = draft.role
+    if (canEditBaseRole && !member.access_scope && draft.role !== member.role) changes.role = draft.role
     const managerId = draft.manager_user_id || ''
     if (managerId !== oldManager) changes.manager_id = managerId || null
   }
@@ -95,8 +107,9 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
         return null
       }
       return workspaceApi.addMemberManually(workspace.id, {
-        ...draft, team_id: targetTeam?.id ?? draft.team_id, full_name: draft.full_name.trim(), email: draft.email.trim(), phone_number: draft.phone_number?.trim(),
-        employee_id: draft.employee_id?.trim() || undefined,
+        ...draft, team_id: targetTeam?.id ?? draft.team_id,
+        ...(restrictedScope ? { access_scope: scope, access_scope_id: scopeId } : {}), full_name: draft.full_name.trim(), email: draft.email.trim(), phone_number: draft.phone_number.trim(),
+        employee_id: draft.employee_id.trim(),
       })
     },
     onSuccess: async result => {
@@ -121,7 +134,11 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
         return 'Enter a valid mobile number with 7 to 15 digits.'
       return ''
     }
-    if (!draft.full_name.trim() || !draft.email.trim() || !draft.phone_number?.trim()) return 'Enter a name, email and mobile number.'
+    if (restrictedScope && (!scopeId || !targets.data?.some(target => target.id === scopeId && !target.archived_at))) return 'Select an active ' + targetLabel.toLowerCase() + ' before continuing.'
+    if (!draft.employee_id.trim()) return 'Enter an employee ID.'
+    if (!draft.full_name.trim()) return 'Enter the member’s full name.'
+    if (!draft.email.trim()) return 'Enter the member’s email address.'
+    if (!draft.phone_number.trim()) return 'Enter the member’s mobile number.'
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) return 'Enter a valid email address.'
     if (!/^\+?[0-9 ()-]+$/.test(draft.phone_number.trim()) || !/^\d{7,15}$/.test(draft.phone_number.replace(/\D/g, '')))
       return 'Enter a valid mobile number with 7 to 15 digits.'
@@ -158,20 +175,50 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
       <fieldset ref={body} className="manual-wizard-body" disabled={save.isPending}>
         <legend className="manual-wizard-sr">{steps[step]}</legend>
         {step === 0 && <div className="manual-wizard-grid">
-          <label><span className="manual-wizard-field-title">Employee ID <small>Optional</small></span><input data-initial-focus={member ? true : undefined} maxLength={32} placeholder={member ? "No employee ID" : "Generated if left blank"} value={draft.employee_id} onChange={e => patch({ employee_id: e.target.value })}/></label>
-          <label>Full name<input required={!member} readOnly={Boolean(member)} data-initial-focus={!member ? true : undefined} maxLength={180} autoComplete="name" value={draft.full_name} onChange={e => patch({ full_name: e.target.value })}/></label>
-          <label>Email address<input required={!member} readOnly={Boolean(member)} type="email" maxLength={254} autoComplete="email" value={draft.email} onChange={e => patch({ email: e.target.value })}/></label>
-          <label>Mobile number<input required={!member} type="tel" maxLength={25} autoComplete="tel" placeholder="+91 98765 43210" value={draft.phone_number} onChange={e => patch({ phone_number: e.target.value })}/></label>
-          {member ? <p className="manual-wizard-hint">Name and email are account-wide. The mobile number here is a workspace contact number, not the OTP login number. Manage team memberships from Teams.</p> : targetTeam ? <label>Team<input value={targetTeam.name} readOnly/></label> : <label><span className="manual-wizard-field-title">Team <small>Optional</small></span><select value={draft.team_id || ''} onChange={e => patch({ team_id: e.target.value || null })}>
+          {canChooseScope && <>
+            <label>Access scope<select value={scope} onChange={event => {
+              const next = event.currentTarget.value as MemberAccessScope
+              setScope(next); setScopeId(''); setError('')
+              if (next !== 'WORKSPACE') patch({ team_id: null, role: 'MEMBER', custom_role_id: null })
+            }}><option value="WORKSPACE">Workspace</option><option value="PORTFOLIO">Portfolio</option><option value="SUBSPACE">Project</option></select></label>
+            {restrictedScope && <>
+              <label>{targetLabel}<select required value={scopeId} disabled={targets.isLoading || targets.isError}
+                onChange={event => { setScopeId(event.currentTarget.value); setError('') }}>
+                <option value="">{targets.isLoading ? 'Loading...' : 'Select a ' + targetLabel.toLowerCase()}</option>
+                {(targets.data || []).filter(target => !target.archived_at).map(target => {
+                  const spaceName = spaces.data?.find(item => item.id === target.space)?.name
+                  const labels = [target.name]
+                  const seen = new Set<string>([target.id])
+                  let folderId = 'folder' in target ? target.folder : target.parent
+                  while (folderId && !seen.has(folderId)) {
+                    const folder = folders.data?.find(item => item.id === folderId)
+                    if (!folder) break
+                    labels.unshift(folder.name)
+                    seen.add(folderId)
+                    folderId = folder.parent
+                  }
+                  if (spaceName) labels.unshift(spaceName)
+                  return <option key={target.id} value={target.id}>{labels.join(' / ')}</option>
+                })}
+              </select></label>
+              <p className="manual-wizard-hint">This member gets view-only access to the selected destination and its permitted work, not the rest of the workspace.</p>
+              {targets.isError && <p role="alert">Could not load destinations. <button type="button" onClick={() => void targets.refetch()}>Retry</button></p>}
+            </>}
+          </>}
+          <label><span className="manual-wizard-field-title">Employee ID {member ? <small>Optional</small> : <small aria-hidden="true">*</small>}</span><input required={!member} data-initial-focus={member ? true : undefined} maxLength={32} placeholder={member ? "No employee ID" : "Enter employee ID"} value={draft.employee_id} onChange={e => patch({ employee_id: e.target.value })}/></label>
+          <label><span className="manual-wizard-field-title">Full name{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} readOnly={Boolean(member)} data-initial-focus={!member ? true : undefined} maxLength={180} autoComplete="name" value={draft.full_name} onChange={e => patch({ full_name: e.target.value })}/></label>
+          <label><span className="manual-wizard-field-title">Email address{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} readOnly={Boolean(member)} type="email" maxLength={254} autoComplete="email" value={draft.email} onChange={e => patch({ email: e.target.value })}/></label>
+          <label><span className="manual-wizard-field-title">Mobile number{!member&&<small className="manual-wizard-required" aria-hidden="true"/>}</span><input required={!member} type="tel" maxLength={25} autoComplete="tel" placeholder="+91 98765 43210" value={draft.phone_number} onChange={e => patch({ phone_number: e.target.value })}/></label>
+          {member ? <p className="manual-wizard-hint">Name and email are account-wide. The mobile number here is a workspace contact number, not the OTP login number. Manage team memberships from Teams.</p> : targetTeam ? <label>Team<input value={targetTeam.name} readOnly/></label> : !restrictedScope && <label><span className="manual-wizard-field-title">Team <small>Optional</small></span><select value={draft.team_id || ''} onChange={e => patch({ team_id: e.target.value || null })}>
             <option value="">No team yet</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>}
           <label><span className="manual-wizard-field-title">Department <small>Optional</small></span><input maxLength={120} value={draft.department || ''} onChange={e => patch({ department: e.target.value })}/></label>
         </div>}
         {step === 1 && <div className="manual-wizard-grid">
-          <label>Workspace role<select disabled={Boolean(member) && !canEditBaseRole} value={draft.role} onChange={e => patch({ role: e.target.value as Draft['role'], custom_role_id: null })}>
+          <label>Workspace role<select disabled={restrictedScope || Boolean(member?.access_scope) || (Boolean(member) && !canEditBaseRole)} value={draft.role} onChange={e => patch({ role: e.target.value as Draft['role'], custom_role_id: null })}>
             <option value="MEMBER">Member</option>{workspace.role === 'OWNER' && <option value="ADMIN">Admin</option>}</select></label>
           <DesignationField workspaceId={workspace.id} value={draft.job_title || ''} onChange={(job_title, designation_id) => patch({ job_title, designation_id })} required={!member}/>
           {member?.custom_role_name && <label>Privilege role<input value={member.custom_role_name} readOnly/></label>}
-          {!member && canManageRoles && draft.role === 'MEMBER' && <label><span className="manual-wizard-field-title">Privilege role <small>Optional</small></span><select value={draft.custom_role_id || ''} onChange={e => patch({ custom_role_id: e.target.value || null })}>
+          {!member && !restrictedScope && canManageRoles && draft.role === 'MEMBER' && <label><span className="manual-wizard-field-title">Privilege role <small>Optional</small></span><select value={draft.custom_role_id || ''} onChange={e => patch({ custom_role_id: e.target.value || null })}>
             <option value="">Default Member privileges</option>
             {roles.filter(role => role.assignable !== false).map(role => <option key={role.id} value={role.id}>{role.name}</option>)}</select></label>}
           <p className="manual-wizard-hint">Roles control access. A designation is a job title and does not grant permissions.</p>

@@ -27,7 +27,7 @@ def consume_ticket(raw):
             return None
         membership = WorkspaceMembership.objects.select_related("custom_role").filter(
             user=ticket.user, workspace=ticket.workspace, state=WorkspaceMembership.State.ACTIVE).first()
-        if not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
+        if not membership or membership.access_scope or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
             ticket.used_at = timezone.now()
             ticket.save(update_fields=("used_at",))
             return None
@@ -40,7 +40,7 @@ def consume_ticket(raw):
 def chat_enabled(user_id, workspace_id):
     membership = WorkspaceMembership.objects.select_related("custom_role").filter(
         user_id=user_id, workspace_id=workspace_id, state=WorkspaceMembership.State.ACTIVE).first()
-    return bool(membership and membership.work_role != WorkspaceRole.Preset.DEVELOPER)
+    return bool(membership and not membership.access_scope and membership.work_role != WorkspaceRole.Preset.DEVELOPER)
 
 
 @database_sync_to_async
