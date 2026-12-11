@@ -13,7 +13,7 @@ from ..services import login_sms
 
 
 SMS = dict(enabled=True, pepper="a" * 40, key="test-key", sender="WORKDY", route="6",
-           template_id="1234", reset_template_id="5678", reset_message="Workday password reset: {code}. Never share it.",
+           template_id="1234",
            success_field="status", success_value="1")
 
 
@@ -58,12 +58,12 @@ class PasswordRecoveryCodeTests(APITestCase):
         self.assertTrue(BlacklistedToken.objects.filter(token__jti=refresh["jti"]).exists())
         self.assertEqual(self.finish(key).status_code, 400)
 
-    def test_sms_uses_recovery_template_and_code_cannot_be_used_for_sign_in(self):
+    def test_sms_reuses_existing_delivery_and_code_cannot_be_used_for_sign_in(self):
         started = self.issue("sms")
         self.assertEqual(started.status_code, 202)
         with patch("apps.authentication.services.login_sms.send_code") as send:
             login_sms.deliver_next()
-            send.assert_called_once_with(self.number, "321456", recovery=True)
+            send.assert_called_once_with(self.number, "321456")
         key = started.data["challenge_id"]
         self.assertEqual(self.client.post("/api/v1/auth/otp/verify/", {"challenge_id":key,"code":"321456"},format="json").status_code, 400)
         self.assertEqual(self.finish(key).status_code, 200)
@@ -85,8 +85,8 @@ class PasswordRecoveryCodeTests(APITestCase):
         SmsCodeChallenge.objects.filter(public_id=key).update(expires_at=timezone.now()-timedelta(seconds=1))
         self.assertEqual(self.finish(key).status_code, 400)
 
-    def test_revoked_verified_number_invalidates_code_and_missing_template_is_unavailable(self):
-        config = {**SMS, "reset_template_id": ""}
+    def test_revoked_verified_number_invalidates_code_and_disabled_sms_is_unavailable(self):
+        config = {**SMS, "enabled": False}
         with override_settings(LOGIN_SMS=config):
             self.assertEqual(self.issue("sms").status_code, 503)
         key = self.issue("sms").data["challenge_id"]

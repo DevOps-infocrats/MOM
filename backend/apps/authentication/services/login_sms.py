@@ -34,14 +34,7 @@ def configured():
     )
 
 
-def reset_configured():
-    config = settings.LOGIN_SMS
-    message = config.get("reset_message", "")
-    return bool(configured() and config.get("reset_template_id", "").isdigit()
-                and message.count("{code}") == 1)
-
-
-def send_code(number, code, *, recovery=False):
+def send_code(number, code):
     if not configured():
         raise DeliveryError("not configured")
     config = settings.LOGIN_SMS
@@ -51,16 +44,10 @@ def send_code(number, code, *, recovery=False):
         "This OTP is valid for 10 minutes. For your security, "
         "please do not share this code with anyone."
     )
-    template_id = config["template_id"]
-    if recovery:
-        if not reset_configured():
-            raise DeliveryError("password reset SMS is not configured")
-        message = config["reset_message"].replace("{code}", code)
-        template_id = config["reset_template_id"]
     data = urlencode({
         "authkey": config["key"], "mobiles": number[1:], "message": message,
         "sender": config["sender"], "route": config["route"], "country": "0",
-        "DLT_TE_ID": template_id, "response": "json",
+        "DLT_TE_ID": config["template_id"], "response": "json",
     }).encode()
     # Explicit User-Agent avoids Cloudflare Error 1010 blocking Python-urllib's default signature.
     request = Request(
@@ -126,11 +113,7 @@ def deliver_next():
                 if recovery and not challenge.number:
                     send_recovery_email(challenge)
                 else:
-                    code = _cipher().decrypt(bytes(challenge.delivery_payload)).decode("ascii")
-                    if recovery:
-                        send_code(challenge.number, code, recovery=True)
-                    else:
-                        send_code(challenge.number, code)
+                    send_code(challenge.number, _cipher().decrypt(bytes(challenge.delivery_payload)).decode("ascii"))
         except (DeliveryError, InvalidToken, OSError, ValueError) as exc:
             detail = f" ({exc})" if isinstance(exc, DeliveryError) and str(exc) else ""
             logger.warning("Workboard SMS provider rejected a notification or delivery could not be confirmed%s", detail)

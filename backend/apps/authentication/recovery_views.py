@@ -134,7 +134,7 @@ class RecoveryCodeRequest(PublicSmsView):
         serializer = RecoveryDestination(data=request.data)
         serializer.is_valid(raise_exception=True)
         channel, dest = (serializer.validated_data[key] for key in ("channel", "destination"))
-        if channel == "sms" and not login_sms.reset_configured():
+        if channel == "sms" and not login_sms.configured():
             return Response({"detail": "SMS password reset is unavailable. Try your sign-in email."}, status=503)
         if channel == "email" and not email_enabled():
             return Response({"detail": "Email codes are unavailable. Try a verified mobile number or contact your administrator."}, status=503)
@@ -170,7 +170,7 @@ class RecoveryCodeConfirm(PublicSmsView):
         if not user or not challenge or not permitted(user) or challenge.delivery_pending or challenge.consumed or challenge.expires_at <= timezone.now():
             return Response(INVALID, status=400)
         number = challenge.number
-        if number and (privileged(user) or not login_sms.reset_configured() or not VerifiedLoginPhone.objects.filter(user=user, number=number).exists()):
+        if number and (privileged(user) or not login_sms.configured() or not VerifiedLoginPhone.objects.filter(user=user, number=number).exists()):
             return Response(INVALID, status=400)
         if not use_limit("recovery-verify-account", user.pk, 5):
             return Response(INVALID, status=400)

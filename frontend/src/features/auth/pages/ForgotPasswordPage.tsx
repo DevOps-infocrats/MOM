@@ -87,6 +87,7 @@ export default function ForgotPasswordPage() {
         <button className="primary-button" type="submit" disabled={sending}>{sending?'Sending…':<>Send code <ArrowRight size={17}/></>}</button>
       </form> : <form className="auth-form" onSubmit={submit}>
         <p role="status">If an eligible account matches your {method}, a code will arrive shortly. The code expires in 10 minutes.</p>
+        {channel==='sms'&&<p>The SMS may mention sign-in. If you just requested a reset here, enter the code only on this page.</p>}
         <div className="field"><label htmlFor="recovery-code">Verification code (OTP)</label>
           <input className="text-input" id="recovery-code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}"
             required maxLength={6} value={code} onChange={event=>setCode(event.target.value.replace(/[^0-9]/g,''))}/>

@@ -223,8 +223,6 @@ LOGIN_SMS = {
     "sender": env("LOGIN_SMS_SENDER", default=""),
     "route": env("LOGIN_SMS_ROUTE", default=""),
     "template_id": env("LOGIN_SMS_TEMPLATE_ID", default="1707178100656193375"),
-    "reset_template_id": env("LOGIN_SMS_RESET_TEMPLATE_ID", default=""),
-    "reset_message": env("LOGIN_SMS_RESET_MESSAGE", default=""),
     "success_field": env("LOGIN_SMS_SUCCESS_FIELD", default=""),
     "success_value": env("LOGIN_SMS_SUCCESS_VALUE", default=""),
 }
