@@ -107,12 +107,13 @@ class PasswordResetConfirmView(APIView):
     permission_classes = (permissions.AllowAny,)
     throttle_classes = (PasswordResetConfirmThrottle,)
 
+    @transaction.atomic
     def post(self, request):
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
             user_id = force_str(urlsafe_base64_decode(serializer.validated_data["uid"]))
-            user = User.objects.get(pk=user_id, is_active=True)
+            user = User.objects.select_for_update().get(pk=user_id, is_active=True)
         except (TypeError, ValueError, OverflowError, User.DoesNotExist):
             return Response({"detail": "This password reset link is invalid or expired."}, status=status.HTTP_400_BAD_REQUEST)
         if not token_generator.check_token(user, serializer.validated_data["token"]):

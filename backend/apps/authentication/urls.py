@@ -12,6 +12,8 @@ from .views import (
 
 from .otp_views import SmsLoginRequest, SmsLoginVerify, SmsPhoneRequest, SmsPhoneStatus, SmsPhoneVerify
 
+from .recovery_views import RecoveryCodeConfirm, RecoveryCodeRequest
+
 app_name = "authentication"
 
 urlpatterns = [
@@ -26,6 +28,8 @@ urlpatterns = [
     path("token/refresh/", RefreshView.as_view(), name="token-refresh"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("me/", MeView.as_view(), name="me"),
+    path("password-reset/code/", RecoveryCodeRequest.as_view(), name="recovery-code-request"),
+    path("password-reset/code/confirm/", RecoveryCodeConfirm.as_view(), name="recovery-code-confirm"),
     path("password-reset/", PasswordResetRequestView.as_view(), name="password-reset"),
     path("password-reset/confirm/", PasswordResetConfirmView.as_view(), name="password-reset-confirm"),
 ]

@@ -52,6 +52,22 @@ describe('Performance Insights', () => {
     expect(graph.queryByText('Other Member')).toBeNull()
   })
 
+  it('shows an early completed task immediately in the selected employee’s target bar', async () => {
+    vi.mocked(http.get).mockResolvedValue({data:{can_manage:false,tasks:[],members:[],commitments:[],
+      chart_as_of:'2026-12-11T08:03:00Z', profiles:[profile,second], activity_tasks:[
+        {...activity,id:'early',status:'DONE',due_at:'2026-12-18T06:30:00Z',completed_at:'2026-12-11T08:02:21Z',people:[{id:'m2',roles:['Assignee']}]},
+        {...activity,id:'future',due_at:'2026-12-18T06:30:00Z',people:[{id:'m2',roles:['Assignee']}]},
+      ]}})
+    renderInsights()
+    fireEvent.click(await screen.findByRole('button',{name:'Target bars'}))
+    fireEvent.change(screen.getByRole('combobox',{name:'Filter by person'}),{target:{value:'m2'}})
+    const graph=within(screen.getByRole('region',{name:'Target bars: task completion by employee'}))
+    const bar=within(graph.getByRole('button',{name:/Other Member/}))
+    expect(bar.getByText('1 of 1 completed')).toBeVisible()
+    expect(bar.getByText('100%')).toBeVisible()
+    expect(bar.getByText('Not scored')).toBeVisible()
+  })
+
   it('shows distinct responsibilities and the recorded audit events for the selected task', async () => {
     vi.mocked(http.get).mockImplementation(async url=>{
       if(String(url).endsWith('/activity/'))return {data:[{id:'audit-1',label:'Status changed',details:'Assigned to In progress',actor_name:'Demo User',created_at:'2026-12-09T11:00:00Z'}]}

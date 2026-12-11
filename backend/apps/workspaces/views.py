@@ -321,6 +321,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         serializer = ManualWorkspaceMemberSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         details = serializer.validated_data
+        if details["role"] == WorkspaceMembership.Role.OWNER and not has_portal_workspace_access(request):
+            raise PermissionDenied("Only a Portal Admin can add a Workspace Owner.")
         from .member_scope import enrollment_scope
         scope_fields = enrollment_scope(request, workspace, actor, details)
         if details.get("designation_id"):
@@ -1130,6 +1132,41 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             record_audit(request, invitation.workspace, "workspace.invitation_accepted", "membership", membership.id, {"email": request.user.email, "role": membership.role})
         return Response(WorkspaceMembershipSerializer(membership).data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=("patch",), url_path=r"members/(?P<membership_id>[^/.]+)/ownership")
+    @transaction.atomic
+    def manage_ownership(self, request, pk=None, membership_id=None):
+        if not has_portal_workspace_access(request):
+            raise PermissionDenied("Only a Portal Admin can change workspace ownership.")
+        workspace = self.get_object()
+        target_id = serializers.UUIDField().run_validation(membership_id)
+        member = workspace.memberships.select_for_update(of=("self",)).select_related("user", "workspace").filter(
+            pk=target_id, portal_admin_anchor=False,
+        ).first()
+        if not member:
+            raise NotFound("Workspace member not found.")
+        if member.user_id == workspace.owner_id:
+            raise PermissionDenied("The primary workspace owner cannot be changed here.")
+        role = serializers.ChoiceField(choices=WorkspaceMembership.Role.choices).run_validation(
+            request.data.get("role", serializers.empty),
+        )
+        previous_role = member.role
+        if role != previous_role:
+            if role != WorkspaceMembership.Role.OWNER and previous_role != WorkspaceMembership.Role.OWNER:
+                raise ValidationError({"role": "Use the regular member controls to change a non-owner's role."})
+            if role == WorkspaceMembership.Role.OWNER and (
+                member.access_scope or member.state != WorkspaceMembership.State.ACTIVE or not member.user.is_active
+            ):
+                raise ValidationError({"role": "Choose an active member with full workspace access."})
+            member.role = role
+            # This is an explicit base-role change; don't silently resurrect old overrides later.
+            member.custom_role = None
+            member.permission_overrides = {}
+            member.save(update_fields=("role", "custom_role", "permission_overrides"))
+            record_audit(request, workspace, "workspace.ownership_changed", "membership", member.id, {
+                "user_id": str(member.user_id), "previous_role": previous_role, "role": role,
+            })
+        return Response(WorkspaceMembershipSerializer(member).data)
+
     @action(detail=True, methods=("patch",), url_path=r"members/(?P<membership_id>[^/.]+)")
     @transaction.atomic
     def manage_member(self, request, pk=None, membership_id=None):
@@ -1138,7 +1175,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         if not _has_workspace_permission(actor, "manage_members"):
             raise PermissionDenied("You do not have permission to manage workspace members.")
         try:
-            membership = workspace.memberships.select_related("user").get(pk=membership_id, portal_admin_anchor=False)
+            membership = workspace.memberships.select_for_update(of=("self",)).select_related("user").get(pk=membership_id, portal_admin_anchor=False)
         except WorkspaceMembership.DoesNotExist as exc:
             raise NotFound("Workspace member not found.") from exc
         if membership.role == WorkspaceMembership.Role.OWNER or membership.user_id == workspace.owner_id:
@@ -1341,13 +1378,14 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             return Response(MemberTaskPrioritySerializer(item).data)
 
     @action(detail=True, methods=("post",), url_path=r"members/(?P<membership_id>[^/.]+)/remove")
+    @transaction.atomic
     def remove_member(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
         actor = active_membership_for(request, workspace)
         if actor.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
             raise PermissionDenied("Only a workspace owner or admin can remove members.")
         try:
-            membership = workspace.memberships.select_related("user").get(pk=membership_id, portal_admin_anchor=False)
+            membership = workspace.memberships.select_for_update(of=("self",)).select_related("user").get(pk=membership_id, portal_admin_anchor=False)
         except WorkspaceMembership.DoesNotExist as exc:
             raise NotFound("Workspace member not found.") from exc
         if membership.role == WorkspaceMembership.Role.OWNER or membership.user_id == workspace.owner_id:

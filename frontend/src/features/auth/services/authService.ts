@@ -85,3 +85,15 @@ export async function signInWithOtp(challenge_id: string, code: string) {
   setRefreshToken(data.refresh, false)
   return data.user
 }
+
+export type RecoveryChannel = 'email' | 'sms'
+
+export async function requestRecoveryCode(channel: RecoveryChannel, destination: string) {
+  const { data } = await http.post<{challenge_id:string;resend_after:number}>('/auth/password-reset/code/', {channel,destination})
+  return data
+}
+
+export async function confirmRecoveryCode(challenge_id: string, code: string, password: string, password_confirm: string) {
+  const { data } = await http.post<{detail:string}>('/auth/password-reset/code/confirm/', {challenge_id,code,password,password_confirm})
+  return data.detail
+}

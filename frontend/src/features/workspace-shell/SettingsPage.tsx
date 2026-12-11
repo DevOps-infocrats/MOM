@@ -11,6 +11,7 @@ import WorkspaceCalendarSettings from '../workspaces/WorkspaceCalendarSettings'
 import WorkspaceStructureAccess from '../workspaces/WorkspaceStructureAccess'
 import RoleMaster from '../workspaces/RoleMaster'
 import DesignationMaster from '../workspaces/DesignationMaster'
+import WorkspaceOwnership from './WorkspaceOwnership'
 import { canManageWorkspaceMaster } from './masterAccess'
 import { TaskStatusManager } from './pages/TaskStatusManager'
 import StatusEditor from '../hierarchy/StatusEditor'
@@ -19,7 +20,7 @@ import './SettingsPage.css'
 import PersonalPreferencesPage from './PersonalPreferencesPage'
 import type { PersonalPreferences } from './personalPreferences'
 
-type Section = 'personal'|'workspace'|'workflows'|'priorities'|'access'|'roles'|'designations'|'email'|'apps'
+type Section = 'personal'|'workspace'|'workflows'|'priorities'|'access'|'roles'|'designations'|'ownership'|'email'|'apps'
 type Props = {
   workspace: Workspace|null
   preferences: PersonalPreferences
@@ -33,6 +34,7 @@ const sectionItems: {key:Section;label:string;group:string;icon:typeof Settings2
   {key:'access',label:'People & access',group:'WORKSPACE',icon:Users},
   {key:'roles',label:'Roles & Privileges',group:'MASTER DATA',icon:ShieldCheck},
   {key:'designations',label:'Designation Master',group:'MASTER DATA',icon:Users},
+  {key:'ownership',label:'Workspace owners',group:'PORTAL ADMIN',icon:ShieldCheck,adminOnly:true},
   {key:'email',label:'Email delivery',group:'PORTAL ADMIN',icon:Mail,adminOnly:true},
   {key:'apps',label:'OAuth applications',group:'PORTAL ADMIN',icon:KeyRound,adminOnly:true},
 ]
@@ -50,6 +52,7 @@ export default function SettingsPage({workspace,preferences,onPreferencesChange}
   const [searchParams,setSearchParams]=useSearchParams()
   const limited=workspace?.work_role==='BUSINESS_ANALYST'||workspace?.work_role==='DEVELOPER'
   const allowedSections=sectionItems.filter(item=>{
+    if(item.key==='ownership')return workspace?.portal_admin===true
     if(item.adminOnly)return isPortalAdmin
     if(item.key==='roles')return canManageWorkspaceMaster(workspace,'manage_roles')
     if(item.key==='designations')return canManageWorkspaceMaster(workspace,'manage_members')
@@ -79,6 +82,7 @@ export default function SettingsPage({workspace,preferences,onPreferencesChange}
         {section==='access'&&<AccessSettings workspace={workspace}/>}
         {section==='roles'&&workspace&&<RoleMaster key={workspace.id} workspace={workspace}/>}
         {section==='designations'&&workspace&&<DesignationMaster key={workspace.id} workspace={workspace}/>}
+        {section==='ownership'&&workspace?.portal_admin&&<WorkspaceOwnership key={workspace.id} workspace={workspace}/>}
         {section==='email'&&(isPortalAdmin?<EmailSettings/>:<RestrictedSettings/>)}
         {section==='apps'&&(isPortalAdmin?<OAuthSettings/>:<RestrictedSettings/>)}
       </main>

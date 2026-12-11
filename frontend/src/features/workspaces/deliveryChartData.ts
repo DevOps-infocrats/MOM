@@ -16,7 +16,13 @@ export function chartData(people: ChartPerson[], tasks: ChartTask[], commitments
   const membership = new Set(people.map(person=>person.id))
   const seen = new Set<string>()
   const taskRows = tasks.flatMap(task=>{
-    const cohort = when(task.due_at ?? task.created_at)
+    const scheduled = when(task.due_at ?? task.created_at)
+    const completed = when(task.completed_at)
+    // Count early completions when they happened. Also include recently finished work
+    // whose original cohort is outside the reporting window.
+    const completedInWindow = completed >= since && completed <= asOf
+    const cohort = completedInWindow && (!Number.isFinite(scheduled) || scheduled < since || completed < scheduled)
+      ? completed : scheduled
     if(!Number.isFinite(cohort) || cohort<since || cohort>asOf) return []
     const assignees = task.people.filter(p=>membership.has(p.id) && p.roles.some(role=>role.toLowerCase()==='assignee'))
     const uniqueAssignees = assignees.filter(p=>{
@@ -25,7 +31,7 @@ export function chartData(people: ChartPerson[], tasks: ChartTask[], commitments
       seen.add(key)
       return true
     })
-    return uniqueAssignees.length ? [{cohort, completed:when(task.completed_at), assignees:uniqueAssignees.map(p=>p.id)}] : []
+    return uniqueAssignees.length ? [{cohort, completed, assignees:uniqueAssignees.map(p=>p.id)}] : []
   })
   const counts = new Map<string,{done:number,total:number}>()
   for(const row of taskRows) for(const id of row.assignees){

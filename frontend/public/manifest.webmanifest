@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "Workday",
+  "short_name": "Workday",
+  "description": "Your team's shared workspace for tasks, projects, and collaboration.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f6fa",
+  "theme_color": "#6254e8",
+  "icons": [
+    { "src": "/icons/workday-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/workday-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/workday-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

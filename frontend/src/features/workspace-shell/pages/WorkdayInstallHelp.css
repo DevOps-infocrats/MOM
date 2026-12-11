@@ -1,0 +1,21 @@
+.workday-install-help {
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 22px;
+  overflow: auto;
+  border: 1px solid color-mix(in srgb, CanvasText 17%, Canvas);
+  border-radius: 14px;
+  color: CanvasText;
+  background: Canvas;
+  box-shadow: 0 18px 60px #10132633;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.workday-install-help::backdrop { background: #10132680; }
+.workday-install-help h2 { margin: 8px 0 6px; font-size: 20px; font-weight: 700; }
+.workday-install-help dl { margin-top: 14px; }
+.workday-install-help dt { margin-top: 9px; font-weight: 700; }
+.workday-install-help dd { margin: 0; }
+.workday-install-help form { display: flex; justify-content: flex-end; margin-top: 18px; }
+.workboard-app.dark .workday-install-help { color-scheme: dark; }

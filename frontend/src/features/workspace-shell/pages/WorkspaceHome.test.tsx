@@ -108,6 +108,35 @@ describe('Workboard Home interactions', () => {
     } finally {mock.mockRestore()}
   })
 
+  it('shows installation instructions from the More sidebar when no browser prompt exists', async () => {
+    const user=userEvent.setup()
+    renderHome()
+    await user.hover(await screen.findByRole('button',{name:'More'}))
+    const menu=within(screen.getByRole('navigation',{name:'More navigation'}))
+    await user.click(menu.getByRole('button',{name:'Download app'}))
+    const dialog=within(await screen.findByRole('dialog',{name:'Install Workday'}))
+    expect(dialog.getByText('Windows')).toBeVisible()
+    expect(dialog.getByText('Android')).toBeVisible()
+  })
+
+  it('opens the browser install prompt from More without changing the page', async () => {
+    const prompt=vi.fn().mockResolvedValue(undefined)
+    const event=Object.assign(new Event('beforeinstallprompt',{cancelable:true}),{
+      prompt,userChoice:Promise.resolve({outcome:'dismissed'}),
+    })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    const user=userEvent.setup()
+    renderHome()
+    await user.click(await screen.findByRole('button',{name:'More'}))
+    await user.click(within(screen.getByRole('navigation',{name:'More navigation'})).getByRole('button',{name:'Browse apps'}))
+    const menu=within(screen.getByRole('dialog',{name:'More workspace apps'}))
+    await user.click(menu.getByRole('button',{name:'Download app'}))
+    expect(prompt).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog',{name:'Install Workday'})).toBeNull()
+    expect(screen.getByRole('heading',{name:'My Tasks'})).toBeVisible()
+  })
+
   it('opens the searchable file library from the Docs sidebar button', async () => {
     const mock=vi.spyOn(http,'get').mockResolvedValue({data:{files:[],portfolios:[],has_more:false,can_upload_workspace:true}})
     try {

@@ -39,7 +39,7 @@ export default function DeliveryPerformanceCharts({people,tasks,commitments,asOf
         effective==='bars'?<TargetBars rows={data.employees} open={onOpen}/>:
         <Trend rows={data.buckets} period={period} setPeriod={setPeriod}/>}
     </div>
-    <p className="performance-chart-note">Completion counts visible tasks assigned to the selected people, grouped by due date (or creation date if undated). Future-due tasks are excluded. Delivery scores measure timeliness on a 0-100 scale, not work quality.</p>
+    <p className="performance-chart-note">Early completions count as soon as they’re marked Done. Unfinished tasks are counted once due (or on creation if undated). Delivery scores measure timeliness on a 0-100 scale, not work quality.</p>
   </section>
 }
 

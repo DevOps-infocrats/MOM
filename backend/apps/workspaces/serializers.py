@@ -89,7 +89,7 @@ class ManualWorkspaceMemberSerializer(serializers.Serializer):
     location = serializers.CharField(max_length=120, required=False, allow_blank=True)
     employment_type = serializers.ChoiceField(choices=("FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "TEMPORARY"), required=False, allow_blank=True)
     start_date = serializers.DateField(required=False, allow_null=True)
-    role = serializers.ChoiceField(choices=("ADMIN", "MEMBER"), default="MEMBER")
+    role = serializers.ChoiceField(choices=WorkspaceMembership.Role.choices, default=WorkspaceMembership.Role.MEMBER)
     custom_role_id = serializers.UUIDField(required=False, allow_null=True)
     manager_user_id = serializers.UUIDField(required=False, allow_null=True)
     team_id = serializers.UUIDField(required=False, allow_null=True)
@@ -420,13 +420,14 @@ class WorkspaceSavedTaskViewSerializer(serializers.ModelSerializer):
 class WorkspaceSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
     portal_admin = serializers.SerializerMethodField()
+    primary_owner_id = serializers.UUIDField(source="owner_id", read_only=True)
     work_role = serializers.SerializerMethodField()
     access_scope = serializers.SerializerMethodField()
     effective_permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
-        fields = ("id", "name", "slug", "role", "portal_admin", "work_role", "access_scope", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
+        fields = ("id", "name", "slug", "role", "portal_admin", "primary_owner_id", "work_role", "access_scope", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
         read_only_fields = ("id", "slug", "role", "priority_colors", "created_at", "updated_at")
 
     def _active_member(self, obj):

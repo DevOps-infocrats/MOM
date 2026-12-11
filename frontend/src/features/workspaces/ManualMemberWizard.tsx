@@ -34,7 +34,7 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
     full_name: member ? nameOf(member) : '', email: member?.contact_email || member?.email || '', phone_number: member?.phone_number || '',
     employee_id: member?.employee_id || '', department: member?.department || '', job_title: member?.job_title || '',
     location: member?.location || '', employment_type: member?.employment_type || '', start_date: member?.start_date || null,
-    role: member?.role === 'ADMIN' ? 'ADMIN' : 'MEMBER', team_id: targetTeam?.id || null,
+    role: member?.role ?? 'MEMBER', team_id: targetTeam?.id || null,
     manager_user_id: member ? managerOf(member) : null,
   })
   const [scope, setScope] = useState<MemberAccessScope>('WORKSPACE')
@@ -88,7 +88,7 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
     const department = draft.department?.trim() || ''
     if (department !== (member.department || '')) changes.department = department
     if ((draft.job_title || '') !== (member.job_title || '')) changes.designation_id = draft.designation_id ?? null
-    if (canEditBaseRole && !member.access_scope && draft.role !== member.role) changes.role = draft.role
+    if (canEditBaseRole && !member.access_scope && draft.role !== 'OWNER' && draft.role !== member.role) changes.role = draft.role
     const managerId = draft.manager_user_id || ''
     if (managerId !== oldManager) changes.manager_id = managerId || null
   }
@@ -233,7 +233,9 @@ export default function ManualMemberWizard({ workspace, teams, targetTeam, membe
         </div>}
         {step === 1 && <div className="manual-wizard-grid">
           <label>Workspace role<select disabled={restrictedScope || Boolean(member?.access_scope) || (Boolean(member) && !canEditBaseRole)} value={draft.role} onChange={e => patch({ role: e.target.value as Draft['role'], custom_role_id: null })}>
-            <option value="MEMBER">Member</option>{(workspace.role === 'OWNER' || workspace.portal_admin) && <option value="ADMIN">Admin</option>}</select></label>
+            <option value="MEMBER">Member</option>{(workspace.role === 'OWNER' || workspace.portal_admin) && <option value="ADMIN">Admin</option>}
+            {((workspace.portal_admin && !member) || member?.role === 'OWNER') && <option value="OWNER">Workspace Owner</option>}</select></label>
+          {draft.role === 'OWNER' && <p className="manual-wizard-hint">Workspace Owners have full control of this workspace only. They do not get Portal Admin access.</p>}
           <DesignationField workspaceId={workspace.id} value={draft.job_title || ''} onChange={(job_title, designation_id) => patch({ job_title, designation_id })} required={!member}/>
           {member?.custom_role_name && <label>Privilege role<input value={member.custom_role_name} readOnly/></label>}
           {!member && !restrictedScope && canManageRoles && draft.role === 'MEMBER' && <label><span className="manual-wizard-field-title">Privilege role <small>Optional</small></span><select value={draft.custom_role_id || ''} onChange={e => patch({ custom_role_id: e.target.value || null })}>
