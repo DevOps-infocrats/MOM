@@ -17,7 +17,7 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from apps.workspaces.context import active_membership_for, active_workspace_for
 from apps.workspaces.audit import record_audit
-from apps.workspaces.models import Team, TeamMembership, TeamAgentMembership, WorkspaceAgent, WorkspaceMembership
+from apps.workspaces.models import Team, TeamMembership, TeamAgentMembership, Workspace, WorkspaceAgent, WorkspaceMembership
 from apps.hierarchy.models import TaskListMembership, WorkList
 from apps.hierarchy.access import can_access_scope
 from apps.hierarchy.statuses import is_completed
@@ -31,7 +31,7 @@ from .task_notifications import notify_task_created, keep_visible_task_notificat
 from .scheduling import add_working_minutes
 from .schedule_history import record_downstream_schedule_revisions, record_schedule_revision
 from .statuses import task_status_options
-from .scheduling import add_working_minutes, workday_start_on_or_after
+from .scheduling import add_schedule_buffer_days, workday_start_on_or_after
 from .task_brd import TaskBrdMixin
 from .task_attachments import TaskAttachmentsMixin, prepare_task_attachments, task_create_payload
 
@@ -39,7 +39,10 @@ class OwnedViewSet(viewsets.ModelViewSet):
     permission_classes = (IsAuthenticated,)
 
 
-class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
+from .task_blockers import TaskBlockersMixin
+
+
+class TaskViewSet(TaskBlockersMixin, TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
     serializer_class = TaskSerializer
 
     @staticmethod
@@ -193,7 +196,10 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
         task.actual_start_at = timezone.now()
         fields = ["actual_start_at", "updated_at"]
         if task.scheduled_work_days:
-            task.due_at = add_working_minutes(task.actual_start_at, task.planned_duration_minutes, task.workspace)
+            task.due_at = add_schedule_buffer_days(
+                add_working_minutes(task.actual_start_at, task.planned_duration_minutes, task.workspace),
+                task.schedule_buffer_days, task.workspace,
+            )
             fields.append("due_at")
         task.save(update_fields=fields)
         record_audit(self.request, task.workspace, "task.work_started", "task", task.pk, {
@@ -207,7 +213,14 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
 
     @transaction.atomic
     def perform_update(self, serializer):
-        require_task_edit(self.request, serializer.instance)
+        # Recheck access against the current assignment after taking the task lock.
+        locked = HomeTask.objects.select_for_update(of=("self",)).get(pk=serializer.instance.pk)
+        current = HomeTask.objects.filter(
+            visible_task_filter(self.request, workspace=locked.workspace), pk=locked.pk, archived_at__isnull=True,
+        ).exists()
+        if not current:
+            raise PermissionDenied("This task is no longer visible to you.")
+        require_task_edit(self.request, locked)
         return self._perform_authorized_update(serializer)
 
     def _perform_authorized_update(self, serializer):
@@ -215,12 +228,15 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
         changed_fields = sorted(serializer.validated_data.keys())
         locked = HomeTask.objects.select_for_update(of=("self",)).get(pk=serializer.instance.pk)
         # A second request that validated before first start may not replace it.
-        if locked.actual_start_at and not serializer.instance.actual_start_at:
-            serializer.instance.actual_start_at = locked.actual_start_at
-            if locked.scheduled_work_days:
-                serializer.instance.due_at = locked.due_at
-                for field in ("due_at", "planned_due_at", "planned_start_at", "planned_start_date", "scheduled_work_days", "planned_duration_minutes", "time_estimate_minutes"):
-                    serializer.validated_data.pop(field, None)
+        if locked.updated_at != serializer.instance.updated_at:
+            # Revalidate stale writes against the locked date and schedule. A concurrent
+            # buffer must not be lost when another request edits an unrelated field.
+            serializer.instance = locked
+            fresh = self.get_serializer(locked, data=serializer.initial_data, partial=serializer.partial)
+            fresh.is_valid(raise_exception=True)
+            serializer.validated_data.clear()
+            serializer.validated_data.update(fresh.validated_data)
+            changed_fields = sorted(serializer.validated_data.keys())
         activity_fields = ("title", "description", "checklist", "tags", "priority", "planned_start_date", "planned_duration_minutes")
         before_activity = {field: getattr(locked, field) for field in activity_fields if field in changed_fields}
         before_dependencies = set(locked.blocked_by.values_list("pk", flat=True)) if "blocked_by" in changed_fields else None
@@ -324,6 +340,8 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
             "task.brd_version_added": "BRD version added", "task.attachments_added": "Files attached",
             "task.due_changed": "Due date changed", "task.timer_started": "Timer started",
             "task.updated": "Task updated",
+            "task.blocker_reported": "Blocker reported", "task.blocker_resolved": "Blocker resolved",
+            "task.blocker_buffer_added": "Buffer days added",
         }
         events = task.workspace.audit_events.select_related("actor").filter(
             Q(entity_id=str(task.id))
@@ -341,6 +359,9 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
             elif event.action == "task.attachments_added" and isinstance(data.get("count"), int):
                 count = data["count"]
                 details = f"{count} file" if count == 1 else f"{count} files"
+            elif event.action == "task.blocker_buffer_added":
+                count = data.get("days")
+                details = f"Due date extended by {count} business day{'s' if count != 1 else ''}"
             elif event.action == "task.due_changed":
                 details = data.get("due_at") or "Due date cleared"
             elif event.action == "task.updated":
@@ -924,14 +945,27 @@ class InboxViewSet(OwnedViewSet):
     def get_queryset(self):
         workspace = active_workspace_for(self.request)
         actor = active_membership_for(self.request, workspace)
-        queryset = keep_visible_task_notifications(
-            HomeInboxItem.objects.filter(user=self.request.user, workspace=workspace),
-            self.request, workspace, task_only=actor.work_role == WorkspaceRole.Preset.DEVELOPER,
-        )
+        owned = HomeInboxItem.objects.filter(user=self.request.user)
         state = self.request.query_params.get("state")
         if state in HomeInboxItem.State.values:
-            queryset = queryset.filter(state=state)
-        return queryset
+            owned = owned.filter(state=state)
+        local = keep_visible_task_notifications(
+            owned.filter(workspace=workspace), self.request, workspace,
+            task_only=actor.work_role == WorkspaceRole.Preset.DEVELOPER,
+        )
+        allowed = Q(pk__in=local.order_by().values("pk"))
+        foreign = owned.filter(kind=HomeInboxItem.Kind.TASK_BLOCKER).exclude(workspace=workspace)
+        source_ids = foreign.order_by().values_list("workspace_id", flat=True).distinct()
+        sources = WorkspaceMembership.objects.filter(
+            workspace_id__in=source_ids, user=self.request.user, user__is_active=True,
+            state=WorkspaceMembership.State.ACTIVE, access_scope="",
+        ).select_related("workspace", "custom_role__parent")
+        for source in sources:
+            if source.has_permission("use_inbox"):
+                visible = keep_visible_task_notifications(foreign.filter(workspace_id=source.workspace_id),
+                                                          self.request, source.workspace, task_only=True)
+                allowed |= Q(pk__in=visible.order_by().values("pk"))
+        return owned.filter(allowed).select_related("workspace")
 
     @action(detail=True, methods=("post",))
     def state(self, request, pk=None):
@@ -941,14 +975,17 @@ class InboxViewSet(OwnedViewSet):
         item.state = serializer.validated_data["state"]
         item.is_read = True
         item.save(update_fields=("state", "is_read"))
-        record_audit(request, active_workspace_for(request), "inbox.moved", "inbox_item", item.id, {"state": item.state})
+        record_audit(request, item.workspace, "inbox.moved", "inbox_item", item.id, {"state": item.state})
         return Response(InboxSerializer(item).data)
 
     @action(detail=False, methods=("post",))
     def clear_all(self, request):
-        count = self.get_queryset().exclude(state=HomeInboxItem.State.CLEARED).update(state=HomeInboxItem.State.CLEARED, is_read=True)
-        if count:
-            record_audit(request, active_workspace_for(request), "inbox.cleared_all", "inbox", "*", {"count": count})
+        rows = self.get_queryset().exclude(state=HomeInboxItem.State.CLEARED)
+        workspace_ids = list(rows.order_by().values_list("workspace_id", flat=True).distinct())
+        for workspace in Workspace.objects.filter(pk__in=workspace_ids):
+            count = rows.filter(workspace=workspace).update(state=HomeInboxItem.State.CLEARED, is_read=True)
+            if count:
+                record_audit(request, workspace, "inbox.cleared_all", "inbox", "*", {"count": count})
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=("post",))
@@ -958,7 +995,7 @@ class InboxViewSet(OwnedViewSet):
         serializer.is_valid(raise_exception=True)
         item.is_read = serializer.validated_data["is_read"]
         item.save(update_fields=("is_read",))
-        record_audit(request, active_workspace_for(request), "inbox.read_state_changed", "inbox_item", item.id, {"is_read": item.is_read})
+        record_audit(request, item.workspace, "inbox.read_state_changed", "inbox_item", item.id, {"is_read": item.is_read})
         return Response(InboxSerializer(item).data)
 
 

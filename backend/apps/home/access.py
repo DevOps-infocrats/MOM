@@ -22,6 +22,47 @@ def visible_task_filter(request, workspace=None):
     return cache[key]
 
 
+def reporting_assignee_ids(request, manager):
+    """Active human reports shared through the workspace directory, not a task's accountable label."""
+    if (manager.access_scope or manager.state != WorkspaceMembership.State.ACTIVE
+            or not request.user.is_active or manager.work_role == WorkspaceRole.Preset.DEVELOPER):
+        return frozenset()
+    read_only = getattr(request, "method", None) in ("GET", "HEAD")
+    key = (manager.workspace_id, manager.pk)
+    if read_only:
+        cache = getattr(request, "_reporting_assignee_ids", None)
+        if cache is None:
+            cache = request._reporting_assignee_ids = {}
+        if key in cache:
+            return cache[key]
+    rows = WorkspaceMembership.objects.filter(
+        workspace_id=manager.workspace_id, state=WorkspaceMembership.State.ACTIVE,
+        user__is_active=True, access_scope="", portal_admin_anchor=False,
+        manager_id__isnull=False,
+    ).values_list("pk", "manager_id", "user_id")
+    children = {}
+    for membership_id, manager_id, user_id in rows:
+        children.setdefault(manager_id, []).append((membership_id, user_id))
+    seen = {manager.pk}
+    users = set()
+    stack = [manager.pk]
+    while stack:
+        for membership_id, user_id in children.get(stack.pop(), ()):
+            if membership_id not in seen:
+                seen.add(membership_id)
+                users.add(user_id)
+                stack.append(membership_id)
+    result = frozenset(users)
+    if read_only:
+        cache[key] = result
+    return result
+
+
+def supervises_task_assignee(request, member, task):
+    return (member.workspace_id == task.workspace_id
+            and task.assignees.filter(pk__in=reporting_assignee_ids(request, member)).exists())
+
+
 def _task_visibility(request, workspace):
     actor = active_membership_for(request, workspace, required=False)
     if not actor or (not actor.access_scope and not actor.has_permission("use_tasks")):
@@ -46,9 +87,9 @@ def _task_visibility(request, workspace):
     managed_lists = ProjectList.objects.filter(project__workspace=workspace).filter(
         Q(project__owner_membership=actor) | Q(project__grants__membership=actor, project__grants__role="MANAGER"),
     ).values("work_list_id")
-    # A team, mirror, reviewer, watcher, or creator relationship is not an
-    # assignment. A direct assignment cannot override the source list's privacy.
-    return guard & boundary & (assigned | Q(work_list_id__in=managed_lists))
+    # Hierarchy access, like direct assignment, never overrides the source list or project.
+    reported = Q(assignees__in=reporting_assignee_ids(request, actor))
+    return guard & boundary & (assigned | reported | Q(work_list_id__in=managed_lists))
 
 
 
@@ -67,15 +108,21 @@ def require_task_edit(request, task):
     actor = active_membership_for(request, task.workspace)
     if actor and actor.access_scope:
         raise PermissionDenied("Scoped viewers cannot change tasks.")
-    from apps.project_planning.policy import require_project_mutation
+    from apps.project_planning.policy import canonical_project, require_project_mutation
     require_project_mutation(task, request, actor)
-    if actor and actor.has_permission("manage_tasks"):
+    if actor.has_permission("manage_tasks"):
         return
-    if actor and actor.work_role == WorkspaceRole.Preset.DEVELOPER:
-        if task.owner_id == request.user.pk or task.assignees.filter(pk=request.user.pk).exists():
+    assigned = task.assignees.filter(pk=request.user.pk).exists()
+    owner = task.owner_id == request.user.pk
+    if actor.work_role == WorkspaceRole.Preset.DEVELOPER:
+        if owner or assigned:
             return
         raise PermissionDenied("Only the owner or an assigned developer can edit this task.")
-    if task.work_list_id and not can_access_scope(request, task.work_list, write=True) and not task.assignees.filter(pk=request.user.pk).exists():
+    if (not assigned and not owner and actor.role == WorkspaceMembership.Role.MEMBER
+            and supervises_task_assignee(request, actor, task) and not canonical_project(task)):
+        if not actor.has_permission("edit_tasks") or getattr(request, "method", None) == "DELETE":
+            raise PermissionDenied("Reporting access does not grant permission for this change.")
+    if task.work_list_id and not can_access_scope(request, task.work_list, write=True) and not assigned:
         raise PermissionDenied("You cannot edit a task in this List.")
 
 

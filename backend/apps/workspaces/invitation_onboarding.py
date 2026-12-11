@@ -17,11 +17,14 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 
+from apps.authentication.models import VerifiedLoginPhone
+from apps.authentication.services import login_sms
 from apps.portal_settings.services import email_configuration, send_portal_email
 from .audit import record_audit
 from .designation_catalog import designation_label
 from .context import active_membership_for
 from .portal_access import workspace_actor_for_user
+from .invitation_phone import handle_invitation_phone, verified_invitation_phone
 from .models import TeamMembership, Workspace, WorkspaceInvitation, WorkspaceMembership, WorkspaceRole
 from .serializers import WorkspaceInvitationSerializer
 
@@ -81,6 +84,7 @@ class InvitationProfileSerializer(serializers.Serializer):
     first_name = serializers.CharField(max_length=90, required=False)
     last_name = serializers.CharField(max_length=89, required=False)
     phone_number = serializers.RegexField(r"^\+?[0-9 ()-]{7,25}$", max_length=25, required=False)
+    phone_verification_id = serializers.UUIDField(required=False, write_only=True)
     password = serializers.CharField(write_only=True, min_length=10, max_length=128, trim_whitespace=False)
     password_confirm = serializers.CharField(write_only=True, max_length=128, trim_whitespace=False)
 
@@ -106,7 +110,7 @@ def check_open_invitation(invitation):
         raise NotFound("The invited team is no longer available. Ask the workspace admin for a new invitation.")
 
 
-def accept_membership(request, invitation, user):
+def accept_membership(request, invitation, user, *, phone_override=None):
     if not user.is_active or user.password_setup_required:
         raise PermissionDenied("Complete your account setup before joining the workspace.")
     profile = invitation.profile
@@ -122,7 +126,7 @@ def accept_membership(request, invitation, user):
     membership, created = WorkspaceMembership.objects.get_or_create(
         workspace=invitation.workspace,
         user=user,
-        defaults={"role": invitation.role, "phone_number": profile.get("mobile", user.phone_number),
+        defaults={"role": invitation.role, "phone_number": phone_override if phone_override is not None else profile.get("mobile", user.phone_number),
                   "job_title": profile.get("designation", ""), "custom_role": access_role},
     )
     if profile and not created:
@@ -172,7 +176,8 @@ def _mail_status(invitation, raw):
                 subject="Your Workboard invitation",
                 message=f"You have been invited to {invitation.workspace.name}.{target}\n\n"
                         f"Open your private invitation: {url}\n\n"
-                        "Sign in or create your account to accept. The link expires in seven days. "
+                        "Sign in or create your account to accept. New members can review their details and verify their mobile number on the invitation page. "
+                        "The link expires in seven days. "
                         "Only the invited email address can join. Do not forward this link.\n\n"
                         "If you were not expecting this invitation, you can ignore this email.",
                 recipient_list=[invitation.email],
@@ -276,12 +281,22 @@ class InvitationOnboardingMixin:
             User = get_user_model()
             existing = User.objects.filter(email__iexact=invitation.email).exists()
             if request.data.get("preview") is True:
+                profile = invitation.profile if not existing else {}
                 response = Response({"email": invitation.email, "workspace": invitation.workspace.name,
-                                     "team": invitation.team_name, "sign_in_required": existing, "profile_staged": bool(invitation.profile)})
+                                     "team": invitation.team_name, "sign_in_required": existing,
+                                     "profile_staged": bool(invitation.profile),
+                                     "full_name": profile.get("full_name", ""),
+                                     "phone_number": profile.get("mobile", ""),
+                                     "sms_available": not existing and login_sms.configured()})
                 response["Cache-Control"] = "no-store"
                 return response
             if existing:
                 raise ValidationError({"detail": "Sign in with the invited email address to accept. Your existing password will not change."})
+            phone_action = request.data.get("phone_action")
+            if phone_action is not None:
+                if phone_action not in ("request", "status", "verify"):
+                    raise ValidationError({"detail": "Choose a valid verification action."})
+                return handle_invitation_phone(request, invitation, phone_action)
             form = InvitationProfileSerializer(data=request.data)
             form.is_valid(raise_exception=True)
             details = form.validated_data
@@ -289,13 +304,17 @@ class InvitationOnboardingMixin:
                 full_name = invitation.profile["full_name"]
                 first_name, _, last_name = full_name.partition(" ")
                 first_name, last_name = first_name[:150], last_name[:150]
-                phone_number = invitation.profile["mobile"]
+                phone_number = details.get("phone_number", invitation.profile["mobile"])
             else:
                 absent = [key for key in ("first_name", "last_name", "phone_number") if not details.get(key)]
                 if absent:
                     raise ValidationError({key: "This field is required." for key in absent})
                 first_name, last_name, phone_number = details["first_name"], details["last_name"], details["phone_number"]
                 full_name = f"{first_name} {last_name}"
+            verified_phone = None
+            if details.get("phone_verification_id"):
+                verified_phone = verified_invitation_phone(invitation, details["phone_verification_id"], phone_number)
+                phone_number = verified_phone
             candidate = User(email=invitation.email, full_name=full_name, first_name=first_name, last_name=last_name)
             try:
                 validate_password(details["password"], user=candidate)
@@ -307,5 +326,12 @@ class InvitationOnboardingMixin:
                                                     first_name=first_name, last_name=last_name, phone_number=phone_number)
             except IntegrityError as exc:
                 raise ValidationError({"detail": "This account now exists. Reopen the invite and sign in."}) from exc
-            membership = accept_membership(request, invitation, user)
-            return Response({"workspace_id": str(membership.workspace_id)}, status=status.HTTP_201_CREATED)
+            if verified_phone:
+                try:
+                    with transaction.atomic():
+                        VerifiedLoginPhone.objects.create(user=user, number=verified_phone)
+                except IntegrityError as exc:
+                    raise ValidationError({"phone_verification_id": "This number cannot be used for SMS sign-in. Try another number or continue without SMS sign-in."}) from exc
+            membership = accept_membership(request, invitation, user, phone_override=phone_number)
+            return Response({"workspace_id": str(membership.workspace_id), "phone_verified": bool(verified_phone)},
+                            status=status.HTTP_201_CREATED, headers={"Cache-Control": "no-store"})

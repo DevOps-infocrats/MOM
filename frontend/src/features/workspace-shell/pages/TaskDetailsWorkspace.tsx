@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowLeft, ArrowUp, Activity, CalendarDays, ChevronDown, Circle, Copy, Ellipsis, Link2, ListChecks, Maximize2, MessageCircle, Minimize2, Paperclip, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -12,8 +13,9 @@ import { workspaceApi, type WorkspaceMember, type WorkspaceTeam } from '../../wo
 import TaskConversationPanel from '../../chat/TaskConversationPanel'
 import './TaskDetailsWorkspace.css'
 import TaskCollaboratingTeams from './TaskCollaboratingTeams'
-import { TaskTitleAttachments } from './TaskAttachments'
+import { TaskPreviewAttachments } from './TaskAttachments'
 import TaskBrdSection from './TaskBrdSection'
+import { TaskBlockerBadge, TaskBlockerPanel, TaskMoreActions, useTaskBlockers } from './TaskBlockers'
 import { inboxTaskPath } from '../../home/InboxPage'
 
 type Props = {
@@ -31,6 +33,7 @@ type Props = {
   workdayMinutes: number
   canManageCollaboration?: boolean
   assignOnOpen?: boolean
+  initialBlockerId?: string
   onClose: () => void
   onBack?: () => void
   onSaved: (task: Task) => void
@@ -38,6 +41,22 @@ type Props = {
   onCreateSubtask: (parent: Task) => void
   onRefresh: () => void
   onNeedCandidates?: () => void
+}
+
+function TaskQuickIcon({ icon: Icon, label, hint, open, controls, onClick }: {
+  icon: typeof Link2
+  label: string
+  hint: string
+  open: boolean
+  controls?: string
+  onClick: () => void
+}) {
+  const hintId = useId()
+  return <span className="task-quick-icon">
+    <button type="button" className="task-icon-button" aria-label={label} aria-describedby={hintId}
+      aria-expanded={open} aria-controls={controls} onClick={onClick}><Icon size={17} aria-hidden="true"/></button>
+    <span className="task-quick-icon-hint" id={hintId} role="tooltip">{hint}</span>
+  </span>
 }
 
 const priorities: Task['priority'][] = ['URGENT', 'HIGH', 'NORMAL', 'LOW']
@@ -160,8 +179,15 @@ function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask
   </div>
 }
 
-export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, assignOnOpen = false, onClose, onBack, onSaved, onOpenTask, onCreateSubtask, onRefresh, onNeedCandidates }: Props) {
+export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, assignOnOpen = false, initialBlockerId, onClose, onBack, onSaved, onOpenTask, onCreateSubtask, onRefresh, onNeedCandidates }: Props) {
   const [draft, setDraft] = useState(task)
+  const blockers = useTaskBlockers({taskId:task.id,workspaceId,initialBlockerId,
+    onDateChange:(due_at,schedule_buffer_days)=>{
+      const updated={...draft,due_at,schedule_buffer_days}
+      setDraft(current=>current.id===updated.id?{...current,due_at,schedule_buffer_days}:current)
+      onSaved(updated)
+    },
+  })
   const [draftTags, setDraftTags] = useState((task.tags || []).join(', '))
   const [expanded, setExpanded] = useState(false)
   const panelRef = useRef<HTMLElement | null>(null)
@@ -195,12 +221,13 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   const conversationRef = useRef<HTMLElement>(null)
   const [discussion, setDiscussion] = useState<'comments'|'activity'>('comments')
   const [activitySearch, setActivitySearch] = useState('')
-  const [attachRequest, setAttachRequest] = useState(0)
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false)
+  const attachmentsId = useId()
   const [inlineEditor, setInlineEditor] = useState<'fields'|'dependencies'|'checklist'|'description'|'schedule'|'assignee'|'priority'|'tags'|null>(null)
   const [inlineError, setInlineError] = useState('')
   const inlineRegion = useRef<HTMLElement|null>(null)
   const inlineTrigger = useRef<HTMLElement|null>(null)
-  useEffect(() => {setDiscussion('comments');setActivitySearch('');setAttachRequest(0);setInlineEditor(null);setInlineError('');setChecklistText('');setDependencyCandidateId('')},[task.id])
+  useEffect(() => {setDiscussion('comments');setActivitySearch('');setAttachmentsOpen(false);setInlineEditor(null);setInlineError('');setChecklistText('');setDependencyCandidateId('')},[task.id])
   useLayoutEffect(() => {
     if (!inlineEditor || isEditing) return
     const region=inlineRegion.current
@@ -721,6 +748,8 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       event.preventDefault()
       if(blockedStatusNotice)setBlockedStatusNotice(null)
       else if(inlineEditor)closeInline()
+      else if(blockers.mode==='view'&&!isEditing)blockers.close()
+      else if(attachmentsOpen&&!isEditing)setAttachmentsOpen(false)
       else onClose()
     },
     onKeyDown:(event: React.KeyboardEvent<HTMLElement>)=>{
@@ -733,6 +762,10 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       if(event.clientX<bounds.left||event.clientX>bounds.right||event.clientY<bounds.top||event.clientY>bounds.bottom)onClose()
     },
   }
+  const source=task.source
+  const sourceHref=source ? (source.project
+    ? '/workspace/projects?'+new URLSearchParams({project:source.project.id,task:task.id})
+    : '/workspace/spaces?'+new URLSearchParams({workspace:workspaceId,space:source.space_id,portfolio:source.list_id})) : ''
   if (!isEditing) return <Panel ref={(element:HTMLElement|null)=>{panelRef.current=element}} {...panelAttrs}>
     <section className="task-workspace task-workspace-read" aria-label={`Task details: ${task.title}`}>
       <header className="task-workspace-header">
@@ -741,17 +774,32 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
       </header>
       <div className="task-read-body">
         <main className="task-read-main">
-          <div className="task-read-badges"><span className={`task-read-status ${draft.status.toLowerCase()}`} style={{borderColor:taskStatusColor(draft),backgroundColor:`${taskStatusColor(draft)}18`,color:taskStatusColor(draft)}}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span></div>
-          <TaskTitleAttachments key={workspaceId + ':' + task.id} taskId={task.id} workspaceId={workspaceId} title={draft.title} uploadRequest={attachRequest}/>
-          {draft.description?.trim() ? <section className="task-read-section"><header><h2>Description</h2><button type="button" className="task-secondary-button" onClick={()=>openInline("description")}>Edit description</button></header><div className="task-read-description">{draft.description}</div></section>
-            : <button type="button" className="task-secondary-button" onClick={()=>openInline('description')}><Pencil size={14}/> Add description</button>}
-          <div className="task-popup-quick-actions" role="group" aria-label="Task actions">
-            <button type="button" className="task-secondary-button" aria-expanded={inlineEditor==='fields'} onClick={()=>openInline('fields')}><Plus size={15}/> Add fields</button>
-            <button type="button" className="task-secondary-button" aria-label="Quick add subtask" onClick={()=>onCreateSubtask(task)}><Plus size={15}/> Add subtask</button>
-            <button type="button" className="task-secondary-button" aria-expanded={inlineEditor==='dependencies'} onClick={()=>openInline('dependencies')}><Link2 size={15}/> Dependencies</button>
-            <button type="button" className="task-secondary-button" aria-expanded={inlineEditor==='checklist'} onClick={()=>openInline('checklist')}><ListChecks size={15}/> {(draft.checklist?.length ?? 0)>0?'Edit checklist':'Create checklist'}</button>
-            <button type="button" className="task-secondary-button" onClick={()=>setAttachRequest(value=>value+1)}><Paperclip size={15}/> Attach file</button>
+          <div className="task-read-badges"><span className={`task-read-status ${draft.status.toLowerCase()}`} style={{borderColor:taskStatusColor(draft),backgroundColor:`${taskStatusColor(draft)}18`,color:taskStatusColor(draft)}}>{taskStatusLabel(draft.status)}</span><span className={`task-read-priority ${draft.priority.toLowerCase()}`}>{draft.priority}</span><TaskBlockerBadge controls={blockers}/></div>
+          <div className="task-preview-heading">
+            <div className="task-preview-heading-copy">
+              <h1>{draft.title}</h1>
+              {source&&<Link className="task-secondary-button" to={sourceHref}>
+                {source.project ? 'Open in '+source.project.name : 'Open '+source.list_name+' in '+source.space_name}
+              </Link>}
+              {draft.description?.trim() ? <section className="task-read-section"><header><h2>Description</h2><button type="button" className="task-secondary-button" onClick={()=>openInline("description")}>Edit description</button></header><div className="task-read-description">{draft.description}</div></section>
+                : <button type="button" className="task-secondary-button" onClick={()=>openInline('description')}><Pencil size={14}/> Add description</button>}
+              <div className="task-popup-quick-actions" role="group" aria-label="Task actions">
+                <button type="button" className="task-secondary-button" aria-label="Quick add subtask" onClick={()=>onCreateSubtask(task)}><Plus size={15}/> Add subtask</button>
+              </div>
+            </div>
+            <div className="task-preview-icon-rail" role="group" aria-label="Task quick tools">
+              <TaskQuickIcon icon={Link2} label="Dependencies" hint="View or link tasks this one depends on."
+                open={inlineEditor==='dependencies'} onClick={()=>openInline('dependencies')}/>
+              <TaskQuickIcon icon={ListChecks} label={(draft.checklist?.length ?? 0)>0?'Edit checklist':'Create checklist'} hint="Add or check off steps for this task."
+                open={inlineEditor==='checklist'} onClick={()=>openInline('checklist')}/>
+              <TaskQuickIcon icon={Paperclip} label="Attach file" hint="Add files or view existing attachments."
+                open={attachmentsOpen} controls={attachmentsId} onClick={()=>setAttachmentsOpen(value=>!value)}/>
+              <TaskMoreActions controls={blockers} onFields={()=>openInline('fields')}/>
+            </div>
           </div>
+          <TaskBlockerPanel controls={blockers}/>
+          <TaskPreviewAttachments key={workspaceId + ':' + task.id} id={attachmentsId} taskId={task.id}
+            workspaceId={workspaceId} open={attachmentsOpen}/>
           {(inlineEditor==='description'||inlineEditor==='checklist'||inlineEditor==='fields'||inlineEditor==='dependencies')&&
             <section className="task-inline-editor" aria-label={inlineEditor+' editor'} ref={inlineRegion} tabIndex={-1}>
               {inlineEditor==='description'&&<label>Description<textarea aria-label="Task description" value={draft.description||''} onChange={event=>update('description',event.target.value)}/></label>}

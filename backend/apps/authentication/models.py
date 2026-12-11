@@ -49,7 +49,8 @@ class VerifiedLoginPhone(models.Model):
 class SmsCodeChallenge(models.Model):
     key = models.CharField(max_length=64, primary_key=True)
     public_id = models.UUIDField(default=uuid.uuid4, unique=True)
-    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    # Invite challenges exist before the invited user has an account.
+    user = models.ForeignKey(User, on_delete=models.CASCADE, null=True)
     number = models.CharField(max_length=16)
     digest = models.CharField(max_length=64)
     updated_at = models.DateTimeField(default=timezone.now, db_index=True)

@@ -93,6 +93,9 @@ class TaskAttachmentTests(APITestCase):
         member = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, role="MEMBER",
                                                      permission_overrides={"edit_tasks": False})
         self.client.force_authenticate(member.user)
+        # Workspace membership alone does not let an unassigned member read the task.
+        self.assertEqual(self.client.get(route, **self.headers).status_code, 404)
+        task.assignees.add(member.user)
         self.assertEqual(self.client.get(route, **self.headers).status_code, 200)
         denied = self.client.post(route, {"attachments": [SimpleUploadedFile("blocked.txt", b"x")]},
                                   format="multipart", **self.headers)

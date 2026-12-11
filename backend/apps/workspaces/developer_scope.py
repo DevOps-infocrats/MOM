@@ -9,7 +9,7 @@ _DEVELOPER_READ = frozenset({
     "workspace-priority-colors", "workspace-task-views",
     "workspace-watching", "workspace-watching-task",
     "home-task-list", "home-task-detail", "home-task-status-list", "home-inbox-list",
-    "home-task-brd", "home-task-download-brd",
+    "home-task-brd", "home-task-download-brd", "home-task-blockers",
     "home-global-search", "home-overview", "home-overview-all-tasks", "home-overview-preferences",
     "home-overview-task-view-preferences",
 })
@@ -22,6 +22,8 @@ _DEVELOPER_WRITES = {
     "home-overview-task-view-preferences": frozenset({"PUT"}),
     "workspace-task-views": frozenset({"POST"}),
     "home-task-brd": frozenset({"POST"}),
+    "home-task-blockers": frozenset({"POST"}),
+    "home-task-blocker-action": frozenset({"POST"}),
     "workspace-task-view-detail": frozenset({"PATCH", "DELETE"}),
     "workspace-watching-task": frozenset({"PATCH"}),
     "workspace-watching-checkpoint": frozenset({"PATCH"}),

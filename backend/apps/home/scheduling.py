@@ -57,3 +57,22 @@ def workday_start_on_or_after(day, workspace):
     while current.weekday() not in work_days or current.isoformat() in holidays:
         current += timedelta(days=1)
     return datetime.combine(current, workspace.workday_start, tzinfo=zone)
+
+
+def add_schedule_buffer_days(due_at, days, workspace):
+    """Extend the local due date by working dates, preserving its local time."""
+    if not days:
+        return due_at
+    day_start = due_at.astimezone(ZoneInfo(workspace.time_zone))
+    day = day_start.date()
+    holidays = set(workspace.holidays or [])
+    work_days = set(workspace.work_days)
+    if not work_days or days < 0:
+        raise ValueError("Buffer requires a working calendar and nonnegative days.")
+    for _ in range(days):
+        day += timedelta(days=1)
+        while day.weekday() not in work_days or day.isoformat() in holidays:
+            day += timedelta(days=1)
+    result = datetime.combine(day, day_start.timetz())
+    # Normalize a wall time in a DST jump to an actual instant.
+    return datetime.fromtimestamp(result.timestamp(), tz=result.tzinfo)

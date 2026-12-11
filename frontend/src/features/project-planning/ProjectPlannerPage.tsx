@@ -106,6 +106,7 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  const w=workspace.id, zone=workspace.time_zone||'UTC'
  const [url,setUrl]=useSearchParams()
  const p=url.get('project')||''
+ const linkedTaskId=url.get('task')||''
  const [space,setSpace]=useState('')
  const [archive,setArchive]=useState('exclude')
  const [projectCursor,setProjectCursor]=useState('')
@@ -123,6 +124,8 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  const directory=useQuery({queryKey:['project-planning',w,'directory',space,archive,projectCursor],queryFn:()=>projectApi.projects(w,{space_id:space,archived:archive,cursor:projectCursor}),enabled:!p})
  const active=useQuery({queryKey:['project-planning',w,p,'project'],queryFn:()=>projectApi.project(w,p),enabled:!!p})
  const project=active.data?.data
+ const linkedTask=useQuery({queryKey:['project-planning',w,p,'linked-task',linkedTaskId],
+  queryFn:()=>projectApi.task(w,p,linkedTaskId),enabled:Boolean(project&&!project.archived_at&&linkedTaskId),retry:false})
  const options=useQuery({queryKey:['project-planning',w,p,'options'],queryFn:()=>projectApi.options(w,p),enabled:Boolean(project&&!project.archived_at)})
  const management=project?.capabilities.includes('manage_plan')||false
  const nodeBase=useQuery({queryKey:['project-planning',w,p,'tree',undefined],queryFn:()=>projectApi.wbs(w,p),enabled:modal?.type==='node'})
@@ -139,7 +142,7 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  async function refresh(){
    // Project-wide revisions also invalidate cached pages for other filters and lanes.
    query.removeQueries({queryKey:['project-planning',w],type:'inactive',predicate:q=>['tasks','lane'].includes(String(q.queryKey[3]))})
-   await Promise.all([query.invalidateQueries({queryKey:['project-planning',w]}),query.invalidateQueries({queryKey:['home-tasks',w]}),query.invalidateQueries({queryKey:['home-overview']}),query.invalidateQueries({queryKey:['planner',w]})])
+   await Promise.all([query.invalidateQueries({queryKey:['project-planning',w]}),query.invalidateQueries({queryKey:['home-tasks',w]}),query.invalidateQueries({queryKey:['home-overview']}),query.invalidateQueries({queryKey:['home-overview-all-tasks']}),query.invalidateQueries({queryKey:['planner',w]})])
  }
  const setStatus=useMutation({mutationFn:async({task,value}:{task:ProjectTask;value:string})=>{
    try{return await projectApi.patchTask(w,p,task,{status:value})}
@@ -206,6 +209,12 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
    <div><b>Start</b><span>{dateText(project.start_date,'UTC')}</span></div><div><b>Target</b><span>{dateText(project.target_end_date,'UTC')}</span></div>
    {(project.goals||project.success_criteria)&&<details><summary>Goals and success criteria</summary>{project.goals&&<p><b>Goals:</b> {project.goals}</p>}{project.success_criteria&&<p><b>Success criteria:</b> {project.success_criteria}</p>}</details>}</div>
    {project.archived_at?<p className="pp-empty">This project is archived. Its records are preserved. Restore it to resume planning.</p>:<>
+   {linkedTaskId&&<section aria-label="Selected project task" className="pp-card">
+     <div className="pp-actions"><button type="button" onClick={()=>setUrl({project:p},{replace:true})}>Close selected task</button><Link to="/workspace/">Back to Overview</Link></div>
+     {linkedTask.isPending&&<p role="status">Opening task…</p>}
+     {linkedTask.isError&&<Alert text={showError(linkedTask.error,'This task is not available.')}/>}
+     {linkedTask.data&&<><h2>{linkedTask.data.title}</h2><p>{linkedTask.data.description}</p>{statusControl(linkedTask.data)}{taskActions(linkedTask.data)}</>}
+   </section>}
    <div className="pp-toolbar"><div className="pp-views" aria-label="Project views">
     <button type="button" aria-pressed={view==='list'} onClick={()=>setView('list')}><LayoutList size={15}/> List</button>
     <button type="button" aria-pressed={view==='kanban'} onClick={()=>setView('kanban')}><FolderKanban size={15}/> Kanban</button>

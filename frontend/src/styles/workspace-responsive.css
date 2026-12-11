@@ -1,0 +1,94 @@
+/* Keep the workspace usable at tablet and phone widths. */
+.workboard-app .home-main,
+.workboard-app .home-main > .home-content,
+.workboard-app .home-main > .home-content > *,
+.workboard-app .overview-task-view-panel { min-inline-size: 0; }
+@media (max-height: 765px), (max-width: 1024px) {
+  .workboard-app .app-rail { overflow-y: auto; scrollbar-width: none; }
+}
+.workboard-app .app-rail::-webkit-scrollbar { display: none; }
+.workboard-app .app-rail :is(.rail-logo,.rail-item) { flex-shrink: 0; }
+.workboard-app .mobile-nav-backdrop { display: none; }
+
+@media (max-width: 1024px) {
+  .workboard-app { --wb-rail-inset: 80px; --wb-edge: 8px; }
+  .workboard-app .home-main {
+    width: calc(100% - var(--wb-rail-inset));
+    margin: 0 0 0 var(--wb-rail-inset);
+    padding-inline: 0 var(--wb-edge);
+  }
+  .workboard-app .app-rail .mobile-nav-toggle { display: grid !important; }
+  .workboard-app .app-rail .rail-item::after { display: none; }
+  .workboard-app.mobile-nav-open .app-rail { z-index: 33; }
+  .workboard-app .home-nav,
+  .workboard-app.rail-collapsed .home-nav {
+    display: flex;
+    position: fixed;
+    z-index: 32;
+    inset: var(--wb-edge) auto var(--wb-edge) var(--wb-rail-inset);
+    width: min(18rem, calc(100% - var(--wb-rail-inset) - var(--wb-edge)));
+    max-width: none;
+    visibility: hidden;
+    transform: translateX(calc(-100% - var(--wb-rail-inset)));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .workboard-app.mobile-nav-open .home-nav {
+    visibility: visible;
+    transform: none;
+    transition: transform .18s ease-out;
+  }
+  .workboard-app .nav-bottom > button > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+  .workboard-app.mobile-nav-open .mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    z-index: 31;
+    inset: 0;
+    border: 0;
+    border-radius: 0;
+    background: #171b2b60;
+  }
+  .workboard-app.mobile-nav-open .floating-chat { z-index: 30; }
+  .workboard-app .home-main > .home-content { padding-inline: clamp(8px, 1.5vw, 16px); }
+  .workboard-app .home-main :is(.overview-task-table-scroll,.work-gantt-scroll,.overview-calendar-scroll,.overview-kanban-scroll,.task-list-group,.docs-table-wrap,.team-directory-table-scroll) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+}
+@media (max-width: 640px) {
+  .workboard-app { --wb-rail-inset: 0px; --wb-mobile-rail: calc(66px + env(safe-area-inset-bottom)); }
+  .workboard-app .home-main { padding: 8px 8px var(--wb-mobile-rail); }
+  .workboard-app .app-rail {
+    inset: auto 0 0;
+    width: auto;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 5px max(8px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    border-radius: 14px 14px 0 0;
+    overflow: auto hidden;
+    overscroll-behavior-inline: contain;
+  }
+  .workboard-app .app-rail .rail-logo { display: none; }
+  .workboard-app .app-rail .rail-item { width: auto; min-width: 49px; min-height: 46px; padding-inline: 5px; }
+  .workboard-app .app-rail .mobile-nav-toggle { position: sticky; inset-inline-start: 0; z-index: 1; background: #272639; }
+  .workboard-app .app-rail .rail-spacer { flex: 1 0 0; }
+  .workboard-app .home-nav,
+  .workboard-app.rail-collapsed .home-nav {
+    inset: auto var(--wb-edge) var(--wb-mobile-rail);
+    width: auto;
+    max-height: min(33rem, calc(100dvh - var(--wb-mobile-rail) - var(--wb-edge)));
+    transform: translateY(calc(100% + var(--wb-mobile-rail)));
+  }
+  .workboard-app .home-nav .home-nav-link { min-height: 44px; }
+  .workboard-app .workspace-topbar .workspace-switcher-panel { width: min(314px, calc(100vw - 38px)); }
+  .workboard-app .workspace-topbar .workspace-search input { font-size: 16px; }
+  .workboard-app .workspace-topbar .workspace-topbar-icon { min-width: 40px; min-height: 40px; }
+  .workboard-app .overview-task-view-tabs { flex-wrap: wrap; max-inline-size: 100%; }
+  .workboard-app .overview-task-view-tabs button { min-height: 40px; }
+  .workboard-app .overview-header-actions { min-width: 0; }
+  .workboard-app .overview-task-controlbar :is(.overview-task-tools,.my-tasks-tools,.overview-task-search) { min-inline-size: 0; }
+  .workboard-app .floating-chat { --chat-bottom: calc(var(--wb-mobile-rail) + 6px); --chat-button-size: 46px; }
+  .workboard-app .floating-chat-panel { max-height: calc(100dvh - var(--chat-bottom) - var(--chat-button-size) - 28px); }
+  .workboard-app .home-main :is(.docs-heading,.spaces-heading,.teams-page-header) { flex-wrap: wrap; }
+}

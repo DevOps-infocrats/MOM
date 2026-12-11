@@ -63,9 +63,18 @@ export const workspaceApi = {
     (await http.post(`/workspaces/${id}/member-invitations/`,{email,role,team_id:teamId||null,...(profile?{profile}:{})})).data as WorkspaceInvitation,
   resendInvitation: async (id:string, inviteId:string) =>
     (await http.post(`/workspaces/${id}/invitations/${inviteId}/resend/`)).data as WorkspaceInvitation,
-  previewJoin: async (token:string) => (await http.post('/workspaces/join/', {token,preview:true})).data as {email:string;workspace:string;team:string;sign_in_required:boolean;profile_staged?:boolean},
-  finishJoin: async (token:string, details:{first_name?:string;last_name?:string;phone_number?:string;password:string;password_confirm:string}) =>
-    (await http.post('/workspaces/join/', {token,...details})).data as {workspace_id:string},
+  previewJoin: async (token:string) => (await http.post('/workspaces/join/', {token,preview:true})).data as {
+    email:string;workspace:string;team:string;sign_in_required:boolean;profile_staged?:boolean;
+    full_name?:string;phone_number?:string;sms_available?:boolean
+  },
+  requestInvitationCode: async (token:string, phone:string) =>
+    (await http.post('/workspaces/join/', {token,phone,phone_action:'request'})).data as {challenge_id:string;resend_after:number},
+  invitationCodeStatus: async (token:string, challenge_id:string) =>
+    (await http.post('/workspaces/join/', {token,challenge_id,phone_action:'status'})).data.status as 'pending'|'accepted'|'failed',
+  verifyInvitationCode: async (token:string, challenge_id:string, code:string) =>
+    (await http.post('/workspaces/join/', {token,challenge_id,code,phone_action:'verify'})).data as {phone:string},
+  finishJoin: async (token:string, details:{first_name?:string;last_name?:string;phone_number?:string;phone_verification_id?:string;password:string;password_confirm:string}) =>
+    (await http.post('/workspaces/join/', {token,...details})).data as {workspace_id:string;phone_verified:boolean},
   acceptInvitation: async (token: string) => (await http.post('/workspaces/accept-invitation/', { token })).data as WorkspaceMember,
   revokeInvitation: async (workspaceId: string, invitationId: string) => (await http.post(`/workspaces/${workspaceId}/invitations/${invitationId}/revoke/`)).data as WorkspaceInvitation,
   updateMember: async (workspaceId: string, memberId: string, changes: { role?: 'ADMIN'|'MEMBER'; state?: 'ACTIVE'|'SUSPENDED'; employee_id?:string; phone_number?:string; department?:string; directory_name?:string; contact_email?:string; location?:string; employment_type?:WorkspaceMember['employment_type']; start_date?:string|null; designation_id?:string|null; manager_id?:string|null; manager_agent_id?:string|null }) => (await http.patch(`/workspaces/${workspaceId}/members/${memberId}/`, changes)).data as WorkspaceMember,

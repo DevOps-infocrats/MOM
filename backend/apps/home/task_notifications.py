@@ -43,7 +43,7 @@ def notify_task_created(task, actor):
 
 
 def keep_visible_task_notifications(queryset, request, workspace, *, task_only=False):
-    task_rows = Q(kind=HomeInboxItem.Kind.TASK_CREATED)
+    task_rows = Q(kind__in=(HomeInboxItem.Kind.TASK_CREATED, HomeInboxItem.Kind.TASK_BLOCKER))
     visible_ids = HomeTask.objects.filter(
         visible_task_filter(request, workspace=workspace), workspace=workspace, archived_at__isnull=True,
     ).values("pk")

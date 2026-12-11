@@ -62,6 +62,7 @@ class HomeTask(models.Model):
     planned_start_at = models.DateTimeField(null=True, blank=True)
     planned_duration_minutes = models.PositiveIntegerField(null=True, blank=True)
     dependency_buffer_minutes = models.PositiveIntegerField(default=0)
+    schedule_buffer_days = models.PositiveSmallIntegerField(default=0)
     progress_percent = models.PositiveSmallIntegerField(default=0)
     time_estimate_minutes = models.PositiveIntegerField(null=True, blank=True)
     tags = models.JSONField(default=list, blank=True)
@@ -436,10 +437,41 @@ class HomeComment(models.Model):
         ordering = ("-created_at",)
 
 
+class HomeTaskBlocker(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="blockers")
+    reporter = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    description = models.TextField()
+    pending_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    pending_reason = models.TextField(blank=True)
+    pending_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+
+
+class HomeTaskBlockerEntry(models.Model):
+    blocker = models.ForeignKey(HomeTaskBlocker, on_delete=models.CASCADE, related_name="entries")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    kind = models.CharField(max_length=12)
+    body = models.TextField(blank=True)
+    days = models.PositiveSmallIntegerField(null=True, blank=True)
+    previous_due_at = models.DateTimeField(null=True, blank=True)
+    due_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "pk")
+
+
 class HomeInboxItem(models.Model):
     class Kind(models.TextChoices):
         GENERAL = "GENERAL", "General update"
         TASK_CREATED = "TASK_CREATED", "Task created"
+        TASK_BLOCKER = "TASK_BLOCKER", "Task blocker"
 
     class State(models.TextChoices):
         PRIMARY = "PRIMARY", "Primary"
@@ -453,15 +485,18 @@ class HomeInboxItem(models.Model):
     workspace = models.ForeignKey("workspaces.Workspace", null=True, on_delete=models.CASCADE, related_name="inbox_items")
     kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.GENERAL)
     task = models.ForeignKey(HomeTask, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    blocker = models.ForeignKey(HomeTaskBlocker, null=True, blank=True, on_delete=models.CASCADE, related_name="+")
     title = models.CharField(max_length=240)
     summary = models.TextField(blank=True)
     state = models.CharField(max_length=8, choices=State.choices, default=State.PRIMARY)
     is_read = models.BooleanField(default=False)
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(default=timezone.now)
     snoozed_until = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_at",)
+        constraints = [models.UniqueConstraint(fields=("user", "blocker"), condition=Q(blocker__isnull=False),
+                                               name="home_inbox_unique_task_blocker_user")]
 
 
 class HomeOverviewPreference(models.Model):

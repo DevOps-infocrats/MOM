@@ -208,3 +208,66 @@ class InvitationOnboardingTests(APITestCase):
         self.assertNotIn("token", history.data[0])
         bad_team = self.client.get(f"{self.endpoint}/invitations/", {"history": 1, "team_id": "invalid"})
         self.assertEqual(bad_team.status_code, 400)
+
+    @override_settings(LOGIN_SMS=dict(enabled=True, pepper="fake-pepper-" * 4, key="fake",
+                                     sender="TESTIN", route="6", template_id="123",
+                                     success_field="status", success_value="success"))
+    def test_prefill_edit_verify_then_enable_sms_login(self):
+        from apps.authentication.models import SmsCodeChallenge, VerifiedLoginPhone
+        from apps.authentication.services.login_sms import deliver_next
+        self.assertEqual(self.staged().status_code, 201)
+        token = self.token()
+        preview = self.join(token, preview=True)
+        self.assertEqual(preview.headers["Cache-Control"], "no-store")
+        self.assertEqual(preview.data["full_name"], "Aditi New Hire")
+        self.assertEqual(preview.data["phone_number"], "+91 98765 00004")
+        self.assertTrue(preview.data["sms_available"])
+        edited = "98765 00007"
+        request = self.join(token, phone_action="request", phone=edited)
+        self.assertEqual(request.status_code, 202, request.data)
+        challenge = request.data["challenge_id"]
+        def verify(token_value, code):
+            return self.join(token_value, phone_action="verify", challenge_id=challenge, code=code)
+        self.assertEqual(self.join(token, phone_action="status", challenge_id=challenge).data["status"], "pending")
+        self.assertEqual(verify(token, "000000").status_code, 400)
+        changed = dict(phone_number=edited, phone_verification_id=challenge,
+                       password=self.profile["password"], password_confirm=self.profile["password_confirm"])
+        self.assertEqual(self.join(token, **changed).status_code, 400)
+        with patch("apps.authentication.services.login_sms.send_code") as mocked:
+            self.assertTrue(deliver_next())
+            number, code = mocked.call_args.args
+            self.assertEqual(number, "+919876500007")
+            self.assertEqual(self.staged(email="other@example.test").status_code, 201)
+            self.assertEqual(verify(self.token(), code).status_code, 400)
+            self.assertEqual(verify(token, code).status_code, 200)
+            self.assertEqual(verify(token, code).status_code, 400)
+            self.assertFalse(VerifiedLoginPhone.objects.exists())
+            self.assertEqual(self.join(token, **{**changed, "phone_number": "9876500008"}).status_code, 400)
+            saved = self.join(token, **changed)
+            self.assertEqual(saved.status_code, 201, saved.data)
+            self.assertTrue(saved.data["phone_verified"])
+            user = get_user_model().objects.get(email="new-staged@example.test")
+            self.assertEqual(VerifiedLoginPhone.objects.get(user=user).number, number)
+            self.assertEqual(user.phone_number, number)
+            self.assertEqual(self.team.members.get(user=user).phone_number, number)
+            self.assertEqual(self.join(token, **changed).status_code, 404)
+            login = self.client.post("/api/v1/auth/otp/request/", {"phone": number}, format="json")
+            self.assertEqual(login.status_code, 202, login.data)
+            self.assertTrue(SmsCodeChallenge.objects.filter(public_id=login.data["challenge_id"], user=user).exists())
+            self.assertTrue(deliver_next())
+            authenticated = self.client.post("/api/v1/auth/otp/verify/", {
+                "challenge_id": login.data["challenge_id"], "code": mocked.call_args.args[1],
+            }, format="json")
+            self.assertEqual(authenticated.status_code, 200, authenticated.data)
+
+    def test_edit_without_otp_updates_contact_only(self):
+        from apps.authentication.models import VerifiedLoginPhone
+        self.assertEqual(self.staged().status_code, 201)
+        token = self.token()
+        phone = "9876500009"
+        response = self.join(token, phone_number=phone, password=self.profile["password"],
+                             password_confirm=self.profile["password_confirm"])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertFalse(response.data["phone_verified"])
+        self.assertFalse(VerifiedLoginPhone.objects.exists())
+        self.assertEqual(self.team.members.get().phone_number, phone)

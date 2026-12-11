@@ -90,3 +90,56 @@ class MemberTaskVisibilityTests(APITestCase):
         self.client.force_authenticate(self.owner)
         for task in (self.hidden_parent, self.mine, self.not_mine, self.my_unassigned):
             self.assertEqual(self.client.get(f"{self.tasks}{task.pk}/").status_code, 200)
+
+    def test_reporting_manager_can_see_and_edit_reports_tasks_until_reparented(self):
+        report = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, manager=self.member)
+        delegated = self.not_mine
+        self.assertEqual(self.client.get(f"{self.tasks}{delegated.pk}/").status_code, 200)
+        overview = self.client.get(self.overview).json()
+        self.assertIn(str(delegated.pk), {row["id"] for row in overview["results"]})
+        changed = self.client.patch(f"{self.tasks}{delegated.pk}/", {"priority":"HIGH"}, format="json")
+        self.assertEqual(changed.status_code, 200, changed.data)
+        self.assertEqual(changed.data["priority"], "HIGH")
+        self.assertEqual(self.client.delete(f"{self.tasks}{delegated.pk}/").status_code, 403)
+        self.assertEqual(self.client.get(f"{self.tasks}{self.my_unassigned.pk}/").status_code, 404)
+        self.private_task.assignees.set([self.other])
+        self.assertEqual(self.client.get(f"{self.tasks}{self.private_task.pk}/").status_code, 404)
+        report.manager = self.workspace.memberships.get(user=self.owner)
+        report.save(update_fields=["manager"])
+        self.assertEqual(self.client.get(f"{self.tasks}{delegated.pk}/").status_code, 404)
+
+    def test_indirect_reporting_keeps_edit_permissions_and_project_boundary(self):
+        from apps.hierarchy.models import Folder
+        from apps.project_planning.models import Project, ProjectGrant, ProjectList
+        from django.contrib.auth import get_user_model
+
+        head = WorkspaceMembership.objects.create(workspace=self.workspace, user=self.other, manager=self.member)
+        leaf_user = get_user_model().objects.create_user("report-leaf@example.test")
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=leaf_user, manager=head)
+        public_task = self.task("Indirect report task")
+        public_task.assignees.add(leaf_user)
+        self.assertEqual(self.client.get(f"{self.tasks}{public_task.pk}/").status_code, 200)
+        self.member.permission_overrides = {"edit_tasks":False}
+        self.member.save(update_fields=["permission_overrides"])
+        denied = self.client.patch(f"{self.tasks}{public_task.pk}/", {"priority":"HIGH"}, format="json")
+        self.assertEqual(denied.status_code, 403, denied.data)
+        folder = Folder.objects.create(space=self.shared.space, name="Project root", visibility="PRIVATE")
+        row = WorkList.objects.create(space=self.shared.space, folder=folder, name="Project list")
+        project = Project.objects.create(workspace=self.workspace, space=self.shared.space, root_folder=folder,
+                                         owner_membership=self.workspace.memberships.get(user=self.owner), slug="project", name="Project")
+        ProjectList.objects.create(project=project, work_list=row)
+        project_task = self.task("Project report task", work_list=row)
+        project_task.assignees.add(leaf_user)
+        path = f"{self.tasks}{project_task.pk}/"
+        self.assertEqual(self.client.get(path).status_code, 404)
+        ProjectGrant.objects.create(project=project, membership=self.member, role="VIEWER")
+        opened = self.client.get(path)
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(opened.json()["source"]["project"], {"id":str(project.pk),"name":"Project"})
+        overview = self.client.get(self.overview).json()
+        source = next(item["source"] for item in overview["results"] if item["id"] == str(project_task.pk))
+        self.assertEqual(source["list_id"], str(row.pk))
+        self.assertEqual(source["project"]["id"], str(project.pk))
+        head.state = WorkspaceMembership.State.SUSPENDED
+        head.save(update_fields=["state"])
+        self.assertEqual(self.client.get(f"{self.tasks}{public_task.pk}/").status_code, 404)

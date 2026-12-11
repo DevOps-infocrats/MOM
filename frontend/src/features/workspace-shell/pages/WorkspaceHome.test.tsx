@@ -327,7 +327,7 @@ describe('Workboard Home interactions', () => {
     } finally {get.mockRestore();post.mockRestore()}
   })
 
-  it('opens the attachment list from the paperclip alongside the title in the task preview', async () => {
+  it('uses one icon rail for task tools and opens attachments from its paperclip', async () => {
     const user = userEvent.setup()
     const endpoint = '/home/tasks/' + task.id + '/attachments/'
     const originalGet = http.get.bind(http)
@@ -339,9 +339,22 @@ describe('Workboard Home interactions', () => {
       renderHome()
       await user.click(await screen.findByRole('button', { name: task.title }))
       const preview = within(await screen.findByRole('dialog', { name: 'Task preview: ' + task.title }))
-      const title = preview.getByRole('heading', { name: task.title, level: 1 })
-      const button = preview.getByRole('button', { name: 'Task attachments' })
-      expect(title.parentElement).toContainElement(button)
+      expect(preview.getByRole('heading', { name: task.title, level: 1 })).toBeVisible()
+      const rail = within(preview.getByRole('group', { name: 'Task quick tools' }))
+      const actions = within(preview.getByRole('group', { name: 'Task actions' }))
+      const dependencyButton = rail.getByRole('button', { name: 'Dependencies' })
+      const checklistButton = rail.getByRole('button', { name: 'Create checklist' })
+      const button = rail.getByRole('button', { name: 'Attach file' })
+      for (const icon of [dependencyButton, checklistButton, button]) {
+        expect(icon).toHaveTextContent(/^$/)
+        expect(icon).toHaveAccessibleDescription(/.+/)
+      }
+      expect(actions.getAllByRole('button')).toHaveLength(1)
+      expect(rail.getByLabelText('More task actions')).toBeInTheDocument()
+      expect(preview.queryByRole('button', { name: 'Task attachments' })).not.toBeInTheDocument()
+      await user.click(dependencyButton)
+      expect(preview.getByRole('region', { name: 'dependencies editor' })).toBeVisible()
+      await user.click(preview.getByRole('button', { name: 'Cancel' }))
       expect(preview.queryByText('notes.txt')).not.toBeInTheDocument()
       await user.click(button)
       expect(await preview.findByRole('button', { name: 'Download notes.txt' })).toBeVisible()
@@ -578,6 +591,125 @@ describe('Workboard Home interactions', () => {
     await user.click(screen.getByRole('button',{name:'Close task details'}))
     expect(screen.queryByRole('button',{name:'Close task details'})).not.toBeInTheDocument()
     expect(screen.getByRole('heading',{name:'Inbox'})).toBeInTheDocument()
+  })
+
+
+  it('reports a blocker from More task actions and opens its thread in the task pop-up', async()=>{
+    const user=userEvent.setup()
+    const route='/home/tasks/'+task.id+'/blockers/'
+    const reported={id:'blocker-1',description:'Waiting for test access',reporter:'Home Member',recipient:'Casey',created_at:'2026-12-11T08:30:00Z',resolved_at:null,can_act:true,can_apply:true,pending:null,entries:[]}
+    const getOrig=http.get.bind(http)
+    let rows:typeof reported[]=[]
+    const get=vi.spyOn(http,'get').mockImplementation((url,config)=>url===route?Promise.resolve({data:(config?.params as {people?: number}|undefined)?.people?[{id:'casey',name:'Casey'},{id:'jamie',name:'Jamie'}]:{results:rows,open_count:rows.length,due_at:null,time_zone:'UTC'}}):getOrig(url,config))
+    const post=vi.spyOn(http,'post').mockImplementation(async()=>{rows=[reported];return {data:reported}})
+    try {
+      renderHome()
+      await user.click(await screen.findByRole('button',{name:task.title}))
+      const popup=within(await screen.findByRole('dialog',{name:'Task preview: '+task.title}))
+      await user.click(popup.getByLabelText('More task actions'))
+      expect(popup.getByRole('button',{name:/^Add field$/})).toBeVisible()
+      await user.click(popup.getByRole('button',{name:'Report blocker'}))
+      const form=within(await screen.findByRole('dialog',{name:'Report blocker'}))
+      fireEvent.change(form.getByRole('textbox',{name:/blocking this task/}),{target:{value:reported.description}})
+      expect(form.getByRole('button',{name:'Report & notify'})).toBeDisabled()
+      await form.findByRole('button',{name:'Jamie'})
+      fireEvent.change(form.getByRole('searchbox',{name:'Find a person'}),{target:{value:'case'}})
+      expect(form.queryByRole('button',{name:'Jamie'})).not.toBeInTheDocument()
+      await user.click(form.getByRole('button',{name:'Casey'}))
+      expect(form.getByRole('button',{name:'Casey'})).toHaveAttribute('aria-pressed','true')
+      expect(post.mock.calls.some(([url])=>url===route)).toBe(false)
+      await user.click(form.getByRole('button',{name:'Report & notify'}))
+      expect(await popup.findByRole('region',{name:'Task blockers'})).toHaveTextContent(reported.description)
+      expect(post).toHaveBeenCalledWith(route,{description:reported.description,recipient_id:'casey'},{headers:{'X-Workspace-ID':workspace.id}})
+      expect(popup.getByRole('button',{name:'1 open blocker'})).toBeVisible()
+    } finally {get.mockRestore();post.mockRestore()}
+  })
+
+  it('opens the exact blocker from Inbox and applies buffer days in one click', async()=>{
+    const user=userEvent.setup()
+    const route='/home/tasks/'+task.id+'/blockers/'
+    const from='2026-12-11T09:00:00Z', to='2026-12-15T09:00:00Z'
+    const item={id:'blocker-2',description:'Waiting for project access',reporter:'Reporter',recipient:'Home Member',created_at:from,resolved_at:null,can_act:true,can_apply:true,pending:null,entries:[]}
+    const other={...item,id:'blocker-1',description:'A different blocker'}
+    const notice={...inboxNotice,id:'blocker-notice',kind:'TASK_BLOCKER' as const,blocker_id:item.id,title:'You were tagged on a blocker',summary:item.description}
+    vi.mocked(homeApi.inbox).mockResolvedValue([inboxNotice,notice])
+    vi.mocked(homeApi.taskForWorkspace).mockResolvedValue({...task,due_at:from})
+    vi.mocked(homeApi.setInboxRead).mockResolvedValue(undefined as never)
+    const getOrig=http.get.bind(http)
+    const get=vi.spyOn(http,'get').mockImplementation((url,config)=>url===route?Promise.resolve({data:{results:[other,item],open_count:2,due_at:from,time_zone:'UTC'}}):getOrig(url,config))
+    const post=vi.spyOn(http,'post').mockImplementation(async (_url,data)=> (data as {operation:string}).operation==='preview'
+      ? {data:{due_at:from,proposed_due_at:to,days:2,time_zone:'UTC',request_id:null}}
+      : {data:{blocker:item,due_at:to,schedule_buffer_days:2,schedule_changed:true}})
+    try {
+      renderHome('/workspace/inbox?state=PRIMARY')
+      const link=await screen.findByRole('link',{name:'Open task: You were tagged on a blocker'})
+      expect(link.getAttribute('href')).toContain('blocker=blocker-2')
+      await user.click(link)
+      const panel=within(await screen.findByRole('region',{name:'Task blockers'}))
+      expect(await panel.findByRole('article')).toHaveTextContent(item.description)
+      expect(panel.getByRole('article')).not.toHaveTextContent(other.description)
+      await waitFor(()=>expect(homeApi.setInboxRead).toHaveBeenCalledWith(notice.id,true))
+      expect(homeApi.setInboxRead).not.toHaveBeenCalledWith(inboxNotice.id,true)
+      await user.click(panel.getByRole('button',{name:'Add buffer days'}))
+      fireEvent.change(panel.getByRole('spinbutton',{name:'Buffer days'}),{target:{value:'2'}})
+      expect(panel.getByRole('textbox',{name:'Description (optional)'})).toHaveValue('')
+      expect(panel.queryByRole('button',{name:'Preview due date'})).toBeNull()
+      await user.click(panel.getByRole('button',{name:'Update'}))
+      await waitFor(()=>expect(post).toHaveBeenCalledWith(route+item.id+'/',{
+        operation:'apply',days:2,expected_request_id:undefined,expected_due_at:from,expected_proposed_due_at:to},
+        {headers:{'X-Workspace-ID':workspace.id}}))
+    } finally {get.mockRestore();post.mockRestore()}
+  })
+
+  it('updates buffer days for an undated task using the entered starting date', async()=>{
+    const user=userEvent.setup()
+    const route='/home/tasks/'+task.id+'/blockers/'
+    const baseline='2026-12-11T17:00:00Z', proposed='2026-12-14T17:00:00Z'
+    const item={id:'blocker-undated',description:'Undated blocker',reporter:'Reporter',recipient:'Member',
+      created_at:baseline,resolved_at:null,can_act:true,can_apply:true,pending:null,entries:[]}
+    vi.mocked(homeApi.taskForWorkspace).mockResolvedValue({...task,due_at:null})
+    const getOrig=http.get.bind(http)
+    const get=vi.spyOn(http,'get').mockImplementation((url,config)=>url===route
+      ? Promise.resolve({data:{results:[item],open_count:1,due_at:null,time_zone:'UTC'}}):getOrig(url,config))
+    const post=vi.spyOn(http,'post').mockImplementation(async (_url,data)=>(data as {operation:string}).operation==='preview'
+      ? {data:{due_at:null,base_date:'2026-12-11',base_due_at:baseline,proposed_due_at:proposed,days:1,request_id:null,time_zone:'UTC'}}
+      : {data:{blocker:item,due_at:proposed,schedule_buffer_days:1,schedule_changed:true}})
+    try{
+      renderHome('/workspace/inbox?state=PRIMARY&task=task-1&workspace=workspace-1&blocker=blocker-undated')
+      const panel=within(await screen.findByRole('region',{name:'Task blockers'}))
+      await user.click(await panel.findByRole('button',{name:'Add buffer days'}))
+      const update=panel.getByRole('button',{name:'Update'})
+      expect(update).toBeDisabled()
+      fireEvent.change(panel.getByLabelText('Starting target date'),{target:{value:'2026-12-11'}})
+      fireEvent.change(panel.getByRole('textbox',{name:'Description (optional)'}),{target:{value:'Waiting on access'}})
+      await user.click(update)
+      await waitFor(()=>expect(post).toHaveBeenCalledWith(route+item.id+'/',expect.objectContaining({
+        operation:'apply',days:1,base_date:'2026-12-11',body:'Waiting on access',expected_due_at:null,expected_proposed_due_at:proposed}),
+        {headers:{'X-Workspace-ID':workspace.id}}))
+    }finally{get.mockRestore();post.mockRestore()}
+  })
+
+  it('uses the original workspace for a blocker shown in another workspace Inbox', async()=>{
+    vi.mocked(homeApi.inbox).mockResolvedValue([{...inboxNotice,id:'cross-notice',kind:'TASK_BLOCKER',
+      title:'Tagged on a blocker',blocker_id:'other-blocker',workspace_id:'task-source',workspace_name:'Project workspace'}])
+    renderHome('/workspace/inbox?state=PRIMARY')
+    const row=await screen.findByRole('link',{name:'Open task: Tagged on a blocker'})
+    expect(row).toHaveAttribute('href','/workspace/inbox?state=PRIMARY&task=task-1&workspace=task-source&blocker=other-blocker')
+    expect(row).toHaveTextContent('Project workspace')
+  })
+
+  it('links a project task opened from Overview to its exact original task', async()=>{
+    const user=userEvent.setup()
+    const projectTask={...task,workspace_id:workspace.id,workspace_name:workspace.name,source:{space_id:'space-1',space_name:'Delivery',list_id:'list-1',list_name:'Tasks',
+      project:{id:'project-1',name:'App rollout'}}}
+    const base=await homeApi.overviewAllTasks({workspace:workspace.id})
+    vi.mocked(homeApi.overviewAllTasks).mockResolvedValue({...base,results:[projectTask],recent_tasks:[projectTask]})
+    renderHome('/workspace/')
+    await user.click(within(await screen.findByRole('navigation',{name:'Task views'})).getByRole('button',{name:'Kanban'}))
+    const board=within(await screen.findByRole('region',{name:'Kanban board'}))
+    await user.click(await board.findByRole('button',{name:task.title}))
+    const panel=within(await screen.findByRole('dialog',{name:'Task preview: '+task.title}))
+    expect(panel.getByRole('link',{name:'Open in App rollout'})).toHaveAttribute('href','/workspace/projects?project=project-1&task=task-1')
   })
 
   it('opens an Inbox notification from its URL without relying on the feed', async () => {
@@ -1941,6 +2073,25 @@ describe('Workboard Home interactions', () => {
     expect(panel).toHaveClass('task-shell-nav-open')
     expect(title).toHaveValue('Unsaved draft')
   }, 15000)
+
+  it('opens the compact workspace drawer from the keyboard and closes with Escape or the backdrop', async () => {
+    const user = userEvent.setup()
+    renderHome('/workspace/')
+    const rail = document.querySelector<HTMLElement>('.app-rail')!
+    const menu = within(rail).getByRole('button', { name: 'Open workspace navigation' })
+    const sidebar = document.getElementById('workspace-side-navigation')!
+    expect(menu).toHaveAttribute('aria-controls', sidebar.id)
+    menu.focus()
+    await user.keyboard('{Enter}')
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    within(sidebar).getByRole('button', { name: 'Collapse Home sidebar' }).focus()
+    await user.keyboard('{Escape}')
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    expect(menu).toHaveFocus()
+    await user.click(menu)
+    await user.click(document.querySelector<HTMLButtonElement>('.mobile-nav-backdrop')!)
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+  })
 
   it('reopens the collapsed sidebar from the left navigation rail', async () => {
     const user = userEvent.setup()

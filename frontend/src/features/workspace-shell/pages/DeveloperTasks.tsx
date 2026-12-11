@@ -29,7 +29,14 @@ export function DeveloperTasks({workspace,view,userId,search,onOpen}:{workspace:
   </div>
 }
 
-export function DeveloperTaskDetails({task,dark,onClose,onStatusChange,busy=false}:{task:Task;dark:boolean;onClose:()=>void;onStatusChange?:(status:string)=>void;busy?:boolean}){
+import { TaskBlockerBadge, TaskBlockerPanel, TaskMoreActions, useTaskBlockers } from './TaskBlockers'
+
+function AssignedTaskBlockers({taskId,workspaceId,initialBlockerId,onDateChange}:{taskId:string;workspaceId:string;initialBlockerId?:string;onDateChange?:(due:string|null,days:number)=>void}){
+  const controls=useTaskBlockers({taskId,workspaceId,initialBlockerId,onDateChange})
+  return <div className="developer-task-blockers"><div className="tb-actions"><TaskBlockerBadge controls={controls}/><TaskMoreActions controls={controls}/></div><TaskBlockerPanel controls={controls}/></div>
+}
+
+export function DeveloperTaskDetails({task,dark,onClose,onStatusChange,busy=false,blockerWorkspaceId,initialBlockerId,onBlockerDate}:{task:Task;dark:boolean;onClose:()=>void;onStatusChange?:(status:string)=>void;busy?:boolean;blockerWorkspaceId?:string;initialBlockerId?:string;onBlockerDate?:(due:string|null,days:number)=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
   const title=useId()
   useLayoutEffect(()=>{
@@ -45,6 +52,7 @@ export function DeveloperTaskDetails({task,dark,onClose,onStatusChange,busy=fals
     <header><div><span>{onStatusChange?'ASSIGNED TASK':'READ-ONLY TASK'}</span><h2 id={title}>{task.title}</h2></div><button type="button" aria-label="Close task" onClick={onClose}><X size={19} aria-hidden="true"/></button></header>
     <div><dl><div><dt>Status</dt><dd>{onStatusChange?<TaskStatusPicker label={'Status for '+task.title} value={task.status} options={task.available_statuses||[]} disabled={busy} blocked={Boolean(task.is_blocked||task.is_waiting_buffer)} onChange={onStatusChange}/>:statusOf(task)}</dd></div><div><dt>Priority</dt><dd>{task.priority}</dd></div>{task.due_at&&<div><dt><CalendarDays size={14} aria-hidden="true"/> Due</dt><dd>{formatWorkspaceDate(task.due_at,task.workspace_time_zone)}</dd></div>}</dl>
     <h3>Description</h3><p>{task.description||'No description.'}</p>
+    {blockerWorkspaceId&&<AssignedTaskBlockers taskId={task.id} workspaceId={blockerWorkspaceId} initialBlockerId={initialBlockerId} onDateChange={onBlockerDate}/> }
     </div>
   </dialog>
 }

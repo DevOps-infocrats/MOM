@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Archive, ArrowUpRight, Bell, CheckCheck, Circle, Clock3, Inbox, ListTodo, SlidersHorizontal } from 'lucide-react'
+import { Archive, ArrowUpRight, Bell, CheckCheck, Circle, Clock3, CircleAlert, Inbox, ListTodo, SlidersHorizontal } from 'lucide-react'
 import type { InboxItem } from './homeService'
 import './InboxPage.css'
 
@@ -11,20 +11,23 @@ const folders = [
   { id: 'CLEARED', label: 'Cleared', icon: Archive },
 ] as const
 
-export function inboxTaskPath(taskId: string, workspaceId: string, folder: InboxItem['state'] = 'PRIMARY') {
-  return '/workspace/inbox?' + new URLSearchParams({ state: folder, task: taskId, workspace: workspaceId })
+export function inboxTaskPath(taskId: string, workspaceId: string, folder: InboxItem['state'] = 'PRIMARY', blockerId?: string|null) {
+  const params = new URLSearchParams({ state: folder, task: taskId, workspace: workspaceId })
+  if(blockerId)params.set('blocker',blockerId)
+  return '/workspace/inbox?' + params
 }
 
-function NotificationContent({ item }: { item: InboxItem }) {
+function NotificationContent({ item, showSource }: { item: InboxItem; showSource?: boolean }) {
   const date = new Date(item.created_at)
   const hasDate = Number.isFinite(date.getTime())
   const taskCreated = item.kind === 'TASK_CREATED'
   return <>
-    <span className="wi-icon">{taskCreated ? <ListTodo size={19} aria-hidden="true" /> : <Bell size={19} aria-hidden="true" />}</span>
+    <span className="wi-icon">{item.kind==='TASK_BLOCKER' ? <CircleAlert size={19} aria-hidden="true" /> : taskCreated ? <ListTodo size={19} aria-hidden="true" /> : <Bell size={19} aria-hidden="true" />}</span>
     <span className="wi-copy">
       {taskCreated && <span className="wi-type">{item.title}</span>}
       <strong>{taskCreated ? item.summary || item.title : item.title}</strong>
       {!taskCreated && item.summary && <span className="wi-summary">{item.summary}</span>}
+      {showSource && item.workspace_name && <span className="wi-summary">{item.workspace_name}</span>}
     </span>
     <span className="wi-meta">
       {!item.is_read && <span className="wi-unread"><Circle size={8} fill="currentColor" aria-hidden="true" />Unread</span>}
@@ -84,8 +87,8 @@ export default function InboxPage({ folder, items, total, unread, filter, onFilt
       {loading ? <p className="wi-loading" role="status">Loading notifications…</p> :
         failed && !total ? <div className="wi-empty" role="alert"><Bell size={24} aria-hidden="true" /><strong>Couldn’t load notifications</strong><button type="button" className="wi-action" onClick={onRetry}>Try again</button></div> :
           items.length ? <ul className="wi-list">{items.map(item => <li key={item.id} className={item.is_read ? 'wi-row' : 'wi-row wi-row-new'}>
-            {item.task_id ? <Link className="wi-content wi-link" to={inboxTaskPath(item.task_id, workspaceId, item.state)} aria-label={'Open task: ' + (item.kind === 'TASK_CREATED' ? item.summary || item.title : item.title)}>
-              <NotificationContent item={item} /></Link> : <div className="wi-content"><NotificationContent item={item} /></div>}
+            {item.task_id ? <Link className="wi-content wi-link" to={inboxTaskPath(item.task_id, item.workspace_id || workspaceId, item.state, item.blocker_id)} aria-label={'Open task: ' + (item.kind === 'TASK_CREATED' ? item.summary || item.title : item.title)}>
+              <NotificationContent item={item} showSource={item.kind === 'TASK_BLOCKER' && Boolean(item.workspace_id && item.workspace_id !== workspaceId)} /></Link> : <div className="wi-content"><NotificationContent item={item} /></div>}
             <div className="wi-row-actions">
               <button type="button" className="wi-action" onClick={() => onRead(item)}>{item.is_read ? 'Mark unread' : 'Mark read'}</button>
               {item.state !== 'LATER' && item.state !== 'CLEARED' && <button type="button" className="wi-action" onClick={() => onMove(item, 'LATER')}>Later</button>}

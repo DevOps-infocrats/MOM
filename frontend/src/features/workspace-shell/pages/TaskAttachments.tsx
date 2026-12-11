@@ -50,28 +50,20 @@ export function TaskAttachmentPicker({ files, onChange }: { files: File[]; onCha
 
 type Attachment = { id: number; name: string; size: number }
 
-export function TaskTitleAttachments({ taskId, workspaceId, title, uploadRequest = 0 }: { taskId: string; workspaceId: string; title: string; uploadRequest?: number }) {
-  const id = useId()
-  const [open, setOpen] = useState(false)
+export function TaskPreviewAttachments({ id, taskId, workspaceId, open }: { id: string; taskId: string; workspaceId: string; open: boolean }) {
   const [selected, setSelected] = useState<Attachment>()
   const previewTrigger = useRef<HTMLButtonElement | null>(null)
-  const [showUpload, setShowUpload] = useState(false)
+  const [showUpload, setShowUpload] = useState(true)
   const [queuedFiles, setQueuedFiles] = useState<File[]>([])
   const uploadArea = useRef<HTMLDivElement>(null)
-  const shownRequest = useRef(0)
   const qc = useQueryClient()
-  useLayoutEffect(() => {
-    if (!uploadRequest || shownRequest.current === uploadRequest) return
-    shownRequest.current = uploadRequest
-    setOpen(true); setShowUpload(true)
-  }, [uploadRequest])
   useLayoutEffect(() => {
     if (open && showUpload) {
       const button = uploadArea.current?.querySelector<HTMLButtonElement>('button')
       button?.scrollIntoView?.({block:'nearest'})
       button?.focus({preventScroll:true})
     }
-  }, [open, showUpload, uploadRequest])
+  }, [open, showUpload])
   const [downloading, setDownloading] = useState<number>()
   const [error, setError] = useState('')
   const endpoint = '/home/tasks/' + taskId + '/attachments/'
@@ -120,15 +112,14 @@ export function TaskTitleAttachments({ taskId, workspaceId, title, uploadRequest
     }
   }
 
-  return <div className="task-title-attachments">
-    <div className="task-title-attachment-row">
-      <h1>{title}</h1>
-      <button type="button" className="task-attachment-button" aria-label="Task attachments"
-        aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>
-        <Paperclip size={16} aria-hidden="true"/> Attachments
-      </button>
-    </div>
+  return <div className="task-preview-attachments" hidden={!open}>
     <section id={id} aria-label="Attached files" hidden={!open}>
+      <header className="task-attachment-toolbar">
+        <strong>Attachments</strong>
+        {!showUpload && <button type="button" className="task-attachment-button" onClick={() => setShowUpload(true)}>
+          <Paperclip size={15} aria-hidden="true"/> Add files
+        </button>}
+      </header>
       {open && (files.isPending ? <p role="status">Loading attachments…</p> : files.isError
         ? <p role="alert">Could not load attachments. <button type="button" className="task-attachment-button" onClick={() => void files.refetch()}>Retry</button></p>
         : files.data?.length ? <ul className="task-attachment-list">{files.data.map(file => <li key={file.id}>

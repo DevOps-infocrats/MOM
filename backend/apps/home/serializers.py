@@ -15,7 +15,7 @@ from apps.hierarchy.access import accessible_lists, can_access_scope
 from apps.hierarchy.statuses import DEFAULT_STATUSES, map_status
 from .access import visible_meetings, visible_task_filter
 from .exceptions import TaskDependencyConflict
-from .scheduling import add_dependency_buffer, add_working_minutes, workday_start_on_or_after
+from .scheduling import add_dependency_buffer, add_schedule_buffer_days, add_working_minutes, workday_start_on_or_after
 from .models import HomeComment, HomeInboxItem, HomeMeeting, HomeMeetingAttendee, HomeMeetingAgendaItem, HomeMeetingDecision, HomeMeetingActionItem, HomePost, HomeTask, HomeTaskAccountabilityHistory, HomeTaskStatus, HomeTaskCheckpoint, HomeTaskWorkItem, HomeTaskWorkItemComment, HomeTaskTimeEntry, HomeTaskTimer, HomeTaskFieldDefinition, HomeTaskFieldValue, HomeTaskProgressUpdate, HomeTaskReviewCycle, HomeTaskReviewDecision, HomeTaskDependency, HomeTaskDeploymentAttempt, HomeTaskScheduleRevision, MemberTaskPriority, HomeTaskAssigneeAllocation, HomeTaskAgentAssignment
 from .statuses import task_status_options
 
@@ -110,11 +110,31 @@ class TaskSerializer(serializers.ModelSerializer):
     scheduled_work_days = serializers.IntegerField(required=False, allow_null=True, min_value=1, max_value=365)
     available_statuses = serializers.SerializerMethodField()
     can_update_assigned_status = serializers.SerializerMethodField()
+    source = serializers.SerializerMethodField()
+
+    def get_source(self, obj):
+        if not obj.work_list_id or not obj.workspace_id or not self.context.get("request"):
+            return None
+        if obj.work_list_id not in self._visible_list_ids(obj.workspace):
+            return None
+        from apps.project_planning.models import ProjectList
+        maps = self.context.setdefault("_home_task_source_projects", {})
+        if obj.workspace_id not in maps:
+            maps[obj.workspace_id] = {
+                list_id: {"id": str(project_id), "name": name}
+                for list_id, project_id, name in ProjectList.objects.filter(
+                    project__workspace_id=obj.workspace_id, project__archived_at__isnull=True,
+                ).values_list("work_list_id", "project_id", "project__name")
+            }
+        work_list = obj.work_list
+        return {"space_id": str(work_list.space_id), "space_name": work_list.space.name,
+                "list_id": str(work_list.pk), "list_name": work_list.name,
+                "project": maps[obj.workspace_id].get(work_list.pk)}
 
     class Meta:
         model = HomeTask
-        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "can_update_assigned_status", "completed_at", "priority", "task_type", "due_at", "scheduled_work_days", "planned_due_at", "actual_start_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "progress_percent", "time_estimate_minutes", "tags", "checklist", "watcher_overrides", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_list_name", "work_group", "list_ids", "parent", "subtasks", "created_at", "updated_at")
-        read_only_fields = ("id", "owner_id", "completed_at", "actual_start_at", "planned_due_at", "progress_percent", "created_at", "updated_at")
+        fields = ("id", "owner_id", "team_id", "team_name", "accountable_person_id", "accountable_person_name", "accountability_source", "title", "description", "status", "available_statuses", "can_update_assigned_status", "completed_at", "priority", "task_type", "due_at", "scheduled_work_days", "planned_due_at", "actual_start_at", "planned_start_date", "planned_start_at", "planned_duration_minutes", "dependency_buffer_minutes", "schedule_buffer_days", "progress_percent", "time_estimate_minutes", "tags", "checklist", "watcher_overrides", "checkpoint_titles", "dependency_ids", "dependency_edges", "is_blocked", "is_waiting_buffer", "readiness_state", "ready_at", "forecast_start_at", "forecast_end_at", "assignee_ids", "assignee_allocations", "agent_assignee_ids", "agent_assignee_allocations", "assigned_agents", "reviewer_ids", "review_policy", "review_quorum", "work_list", "work_list_name", "work_group", "list_ids", "source", "parent", "subtasks", "created_at", "updated_at")
+        read_only_fields = ("id", "owner_id", "completed_at", "actual_start_at", "planned_due_at", "schedule_buffer_days", "progress_percent", "created_at", "updated_at")
 
     def get_subtasks(self, obj):
         request = self.context.get("request")
@@ -243,6 +263,10 @@ class TaskSerializer(serializers.ModelSerializer):
         else:
             start = self._forecast_start(obj, visiting)
             finish = add_working_minutes(start, obj.planned_duration_minutes, obj.workspace) if start else obj.due_at
+            if start and obj.schedule_buffer_days:
+                finish = add_schedule_buffer_days(finish, obj.schedule_buffer_days, obj.workspace)
+                if obj.due_at:
+                    finish = max(finish, obj.due_at)
         finish_edges = [edge for edge in obj.predecessor_edges.select_related("predecessor")
                         if edge.relation_type == HomeTaskDependency.RelationType.FINISH_TO_FINISH]
         if finish_edges and obj.pk not in visiting:
@@ -608,7 +632,8 @@ class TaskSerializer(serializers.ModelSerializer):
                 minutes = days * shift
                 due = add_working_minutes(start_at, minutes, workspace)
                 attrs.update(planned_start_at=start_at, planned_duration_minutes=minutes,
-                             time_estimate_minutes=minutes, planned_due_at=due, due_at=due)
+                             time_estimate_minutes=minutes, planned_due_at=due,
+                             due_at=add_schedule_buffer_days(due, getattr(self.instance, "schedule_buffer_days", 0), workspace))
         team = attrs.get("team", getattr(self.instance, "team", None))
         if team and team.workspace_id != workspace.id:
             raise serializers.ValidationError({"team_id": "Choose a team in the active workspace."})
@@ -847,11 +872,14 @@ class TaskStatusSerializer(serializers.ModelSerializer):
 
 
 class InboxSerializer(serializers.ModelSerializer):
+    workspace_id = serializers.UUIDField(read_only=True)
+    workspace_name = serializers.CharField(source="workspace.name", read_only=True)
     task_id = serializers.UUIDField(read_only=True, allow_null=True)
+    blocker_id = serializers.UUIDField(read_only=True, allow_null=True)
 
     class Meta:
         model = HomeInboxItem
-        fields = ("id", "title", "summary", "state", "is_read", "created_at", "snoozed_until", "kind", "task_id")
+        fields = ("id", "title", "summary", "state", "is_read", "created_at", "snoozed_until", "kind", "task_id", "blocker_id", "workspace_id", "workspace_name")
         read_only_fields = fields
 
 

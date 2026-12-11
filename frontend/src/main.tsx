@@ -7,6 +7,7 @@ import AppRouter from './app/AppRouter'
 import { AuthProvider, useAuth } from './features/auth/context/AuthContext'
 import './styles/index.css'
 import './styles/auth-premium.css'
+import './styles/workspace-responsive.css'
 
 function SessionQueries({ children }: { children: React.ReactNode }) {
   const [client] = useState(() => new QueryClient({
