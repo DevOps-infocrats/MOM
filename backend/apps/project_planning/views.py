@@ -238,7 +238,11 @@ class ProjectViewSet(viewsets.ViewSet):
             raise NotFound("Space not found.")
         # Serialize same-Space slug and hierarchy creation.
         space=Space.objects.select_for_update().get(pk=space.pk)
-        owner=eligible_owner(request,space,data.pop("owner_membership_id",member.id))
+        default_owner = member.id
+        if not WorkspaceMembership.objects.filter(pk=member.id, state="ACTIVE").exists():
+            default_owner = WorkspaceMembership.objects.filter(workspace=member.workspace, user=member.workspace.owner,
+                                                                state="ACTIVE").values_list("pk", flat=True).first()
+        owner=eligible_owner(request,space,data.pop("owner_membership_id",default_owner))
         slug=data.pop("slug",None)
         if not slug:
             base=slugify(data["name"])[:85].strip("-_").replace("_","-") or "project"

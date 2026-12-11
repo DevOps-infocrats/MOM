@@ -281,8 +281,7 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
     def assigned_status(self, request, pk=None):
         """An assignee can update status, but no other fields or permissions."""
         workspace = active_workspace_for(request)
-        member = active_membership_for(request, workspace)
-        member = WorkspaceMembership.objects.select_for_update().get(pk=member.pk)
+        member = active_membership_for(request, workspace, lock=True)
         if not isinstance(request.data, dict) or set(request.data) != {"status"}:
             raise ValidationError({"status": "Send only the new task status."})
         task = get_object_or_404(
@@ -753,13 +752,9 @@ class TaskViewSet(TaskAttachmentsMixin, TaskBrdMixin, OwnedViewSet):
         with transaction.atomic():
             cycle = get_object_or_404(HomeTaskReviewCycle.objects.select_for_update().prefetch_related("reviewers"), pk=cycle_id, task=task)
             assigned_reviewer = cycle.reviewers.filter(pk=request.user.pk).exists()
-            reviewer_permission = WorkspaceMembership.objects.select_related("custom_role__parent").filter(
-                workspace=task.workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE,
-            ).first()
-            if not assigned_reviewer and not (reviewer_permission and reviewer_permission.has_permission("approve_reviews")):
+            reviewer_permission = active_membership_for(request, task.workspace)
+            if not assigned_reviewer and not reviewer_permission.has_permission("approve_reviews"):
                 raise PermissionDenied("You are not assigned to review this task cycle.")
-            if not WorkspaceMembership.objects.filter(workspace=task.workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE).exists():
-                raise PermissionDenied("Only active workspace members can submit a review decision.")
             if cycle.state != HomeTaskReviewCycle.State.PENDING:
                 raise serializers.ValidationError({"cycle": "This review cycle is already closed."})
             if cycle.decisions.filter(reviewer=request.user).exists():

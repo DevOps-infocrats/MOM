@@ -8,6 +8,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from apps.home.access import visible_task_filter
 from apps.home.models import HomeTask
 from apps.workspaces.models import TeamMembership, WorkspaceMembership, WorkspaceRole
+from apps.workspaces.portal_access import is_portal_admin_user, workspace_actor_for_user
 
 from .models import ChatParticipant, ChatRoom
 
@@ -17,11 +18,17 @@ def membership_for(user, workspace):
 
 
 def can_manage_chat(user, workspace):
+    if is_portal_admin_user(user):
+        return True
     membership = membership_for(user, workspace)
     return bool(membership and (membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN) or membership.has_permission("manage_chat")))
 
 
 def can_access_room(user, room):
+    if is_portal_admin_user(user):
+        if room.kind in (ChatRoom.Kind.DIRECT, ChatRoom.Kind.GROUP):
+            return ChatParticipant.objects.filter(room=room, user=user).exists()
+        return True
     membership = membership_for(user, room.workspace)
     if not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
         return False
@@ -65,7 +72,7 @@ def task_visible(user, task):
     if task.workspace_id is None:
         return False
     membership = membership_for(user, task.workspace)
-    if not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER:
+    if not is_portal_admin_user(user) and (not membership or membership.work_role == WorkspaceRole.Preset.DEVELOPER):
         return False
     request = SimpleNamespace(user=user, headers={"X-Workspace-ID": str(task.workspace_id)})
     return HomeTask.objects.filter(visible_task_filter(request, task.workspace), pk=task.pk, archived_at__isnull=True).exists()
@@ -78,7 +85,7 @@ def require_task_access(user, task):
 
 def require_task_comment(user, task):
     require_task_access(user, task)
-    membership = membership_for(user, task.workspace)
+    membership = workspace_actor_for_user(task.workspace, user, portal=True)
     from apps.project_planning.policy import canonical_project, role_for
     project = canonical_project(task)
     if project and role_for(project, membership) == "VIEWER":
@@ -99,5 +106,7 @@ def require_message_delete_window(created_at):
 
 def require_message_owner(user, author, workspace):
     membership = membership_for(user, workspace)
-    if user.id != author.id and not (membership and can_manage_chat(user, workspace)):
+    moderator = membership and (membership.role in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN)
+                                or membership.has_permission("manage_chat"))
+    if user.id != author.id and not moderator:
         raise PermissionDenied("You can only edit or delete your own messages.")

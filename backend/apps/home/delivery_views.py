@@ -11,7 +11,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.workspaces.models import TeamMembership, WorkspaceMembership
+from apps.workspaces.context import active_membership_for
+from apps.workspaces.models import TeamMembership, Workspace, WorkspaceMembership
 
 from .access import visible_task_filter
 from .delivery_models import DeliveryCommitment, DeliveryWait
@@ -25,9 +26,8 @@ MANAGE = "manage_delivery_insights"
 
 
 def actor_for(request, workspace_id):
-    actor = WorkspaceMembership.objects.select_related("workspace", "custom_role__parent").filter(
-        workspace_id=workspace_id, user=request.user, state=WorkspaceMembership.State.ACTIVE,
-    ).first()
+    workspace = Workspace.objects.filter(pk=workspace_id).first()
+    actor = active_membership_for(request, workspace, required=False) if workspace else None
     if not actor or actor.access_scope or not actor.has_permission(VIEW):
         raise PermissionDenied("You do not have View Performance Insights access in this workspace.")
     return actor

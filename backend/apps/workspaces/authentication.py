@@ -7,6 +7,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from .developer_scope import require_developer_surface
 from .member_scope import require_member_scope_surface
 from .models import WorkspaceMembership, WorkspaceRole
+from .portal_access import is_portal_admin_user
 from .feature_policy import require_feature_surface, route_permissions
 
 
@@ -16,6 +17,8 @@ class WorkspaceJWTAuthentication(JWTAuthentication):
         if identity is None:
             return None
         user, _ = identity
+        if is_portal_admin_user(user):
+            return identity  # Scoped member policies do not restrict a trusted portal admin.
         narrowed = WorkspaceMembership.objects.filter(user=user, state=WorkspaceMembership.State.ACTIVE).exclude(access_scope="")
         # Most accounts have no scoped memberships and keep their current routes.
         developers = WorkspaceMembership.objects.select_related("custom_role").filter(

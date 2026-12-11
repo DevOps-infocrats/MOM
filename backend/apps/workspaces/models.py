@@ -130,6 +130,7 @@ class WorkspaceMembership(models.Model):
     access_scope = models.CharField(max_length=9, blank=True, default="")
     access_scope_id = models.UUIDField(null=True, blank=True)
     state = models.CharField(max_length=10, choices=State.choices, default=State.ACTIVE)
+    portal_admin_anchor = models.BooleanField(default=False, editable=False)
     manager = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="direct_reports")
     manager_agent = models.ForeignKey(WorkspaceAgent, null=True, blank=True, on_delete=models.SET_NULL, related_name="human_direct_reports")
     directory_name = models.CharField(max_length=180, blank=True, default="")
@@ -154,6 +155,8 @@ class WorkspaceMembership(models.Model):
         ordering = ("joined_at", "user__email")
         constraints = [
             models.UniqueConstraint(fields=("workspace", "user"), name="workspace_membership_user_uniq"),
+            models.CheckConstraint(condition=models.Q(portal_admin_anchor=False) | models.Q(state="SUSPENDED", role="MEMBER"),
+                                   name="portal_admin_anchor_is_inactive"),
             models.UniqueConstraint(fields=("workspace", "employee_id"), condition=~models.Q(employee_id=""), name="workspace_member_employee_id_uniq"),
             models.CheckConstraint(condition=~(models.Q(manager__isnull=False) & models.Q(manager_agent__isnull=False)), name="workspace_human_one_manager_type"),
         ]

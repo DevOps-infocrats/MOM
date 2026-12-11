@@ -419,13 +419,14 @@ class WorkspaceSavedTaskViewSerializer(serializers.ModelSerializer):
 
 class WorkspaceSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
+    portal_admin = serializers.SerializerMethodField()
     work_role = serializers.SerializerMethodField()
     access_scope = serializers.SerializerMethodField()
     effective_permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
-        fields = ("id", "name", "slug", "role", "work_role", "access_scope", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
+        fields = ("id", "name", "slug", "role", "portal_admin", "work_role", "access_scope", "effective_permissions", "time_zone", "work_days", "workday_start", "workday_end", "holidays", "priority_colors", "created_at", "updated_at")
         read_only_fields = ("id", "slug", "role", "priority_colors", "created_at", "updated_at")
 
     def _active_member(self, obj):
@@ -439,19 +440,32 @@ class WorkspaceSerializer(serializers.ModelSerializer):
             obj.request_memberships = memberships
         return memberships[0] if memberships else None
 
+    def get_portal_admin(self, obj):
+        from .portal_access import has_portal_workspace_access
+        request = self.context.get("request")
+        return bool(request and has_portal_workspace_access(request))
+
     def get_role(self, obj):
         member = self._active_member(obj)
+        if self.get_portal_admin(obj) and (not member or member.role != WorkspaceMembership.Role.OWNER):
+            return WorkspaceMembership.Role.ADMIN
         return member.role if member else None
 
     def get_work_role(self, obj):
+        if self.get_portal_admin(obj):
+            return None
         member = self._active_member(obj)
         return member.work_role if member else None
 
     def get_access_scope(self, obj):
+        if self.get_portal_admin(obj):
+            return None
         member = self._active_member(obj)
         return member.access_scope or None if member else None
 
     def get_effective_permissions(self, obj):
+        if self.get_portal_admin(obj):
+            return dict.fromkeys(WORKSPACE_PERMISSION_KEYS, True)
         member = self._active_member(obj)
         return {key: member.has_permission(key) for key in WORKSPACE_PERMISSION_KEYS} if member else {}
 

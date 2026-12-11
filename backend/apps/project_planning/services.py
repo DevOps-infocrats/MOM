@@ -29,14 +29,8 @@ def actor(request, *, lock=False):
         raise NotFound("Project Planner is not enabled.")
     if not request.headers.get("X-Workspace-ID"):
         raise PlannerError(400, "WORKSPACE_REQUIRED", "Select a workspace.")
-    member = active_membership_for(request)
-    if not lock:
-        return member
-    # Per-actor command replay check runs under this transaction lock.
-    member = WorkspaceMembership.objects.select_for_update().filter(pk=member.pk, state="ACTIVE").first()
-    if not member:
-        raise PermissionDenied("An active workspace membership is required.")
-    return member
+    # Per-actor command replay check runs under the membership transaction lock.
+    return active_membership_for(request, lock=lock)
 
 
 def get_project(request, member, pk, *, lock=False):

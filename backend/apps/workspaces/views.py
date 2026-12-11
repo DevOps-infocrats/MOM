@@ -23,7 +23,8 @@ from apps.home.serializers import MemberTaskPrioritySerializer
 from apps.authentication.services.member_setup import generate_temporary_password, send_member_setup_email, send_workspace_invitation_email
 from .audit import record_audit
 from .designation_catalog import DesignationCatalogMixin, designation_label
-from .context import active_workspace_for
+from .context import active_membership_for, active_workspace_for
+from .portal_access import has_portal_workspace_access
 from .models import Team, TeamAgentMembership, TeamBookmark, TeamMembership, TeamStandup, Workspace, WorkspaceAgent, WorkspaceInvitation, WorkspaceMembership, WorkspaceReportingManagerHistory, WorkspaceRole, WorkspaceSavedTaskView, WorkspaceTimeOff
 from .invitation_onboarding import InvitationOnboardingMixin, accept_membership, check_open_invitation, configured_profile
 from .presence import hourly_presence_for_date, record_presence_hour
@@ -139,6 +140,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     def get_object(self):
         from .developer_scope import require_developer_surface
         workspace = super().get_object()
+        if has_portal_workspace_access(self.request):
+            return workspace
         membership = next(iter(workspace.request_memberships), None)
         if membership is not None:
             from .member_scope import require_member_scope_surface
@@ -173,7 +176,10 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             })
 
     def get_queryset(self):
-        return Workspace.objects.filter(memberships__user=self.request.user, memberships__state=WorkspaceMembership.State.ACTIVE).distinct().prefetch_related(Prefetch("memberships", queryset=WorkspaceMembership.objects.select_related("custom_role__parent").filter(user=self.request.user, state=WorkspaceMembership.State.ACTIVE), to_attr="request_memberships"))
+        rows = Workspace.objects.all()
+        if not has_portal_workspace_access(self.request):
+            rows = rows.filter(memberships__user=self.request.user, memberships__state=WorkspaceMembership.State.ACTIVE).distinct()
+        return rows.prefetch_related(Prefetch("memberships", queryset=WorkspaceMembership.objects.select_related("custom_role__parent").filter(user=self.request.user, state=WorkspaceMembership.State.ACTIVE), to_attr="request_memberships"))
 
     def perform_create(self, serializer):
         name = serializer.validated_data["name"]
@@ -190,7 +196,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
 
     @transaction.atomic
     def perform_update(self, serializer):
-        membership = self.get_object().memberships.get(user=self.request.user, state=WorkspaceMembership.State.ACTIVE)
+        membership = active_membership_for(self.request, serializer.instance)
         if not membership.has_permission("manage_workspace"):
             raise PermissionDenied("You do not have permission to edit workspace settings.")
         workspace = serializer.instance
@@ -224,7 +230,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get", "put"), url_path="priority-colors")
     def priority_colors(self, request, pk=None):
         workspace = self.get_object()
-        membership = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        membership = active_membership_for(request, workspace)
         if request.method == "GET":
             return Response({"priority_colors": workspace.priority_colors})
         if not membership.has_permission("manage_tasks"):
@@ -239,8 +245,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get",), url_path="members")
     def members(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        rows = workspace.memberships.select_related("user", "manager__user", "manager_agent")
+        actor = active_membership_for(request, workspace)
+        rows = workspace.memberships.filter(portal_admin_anchor=False).select_related("user", "manager__user", "manager_agent")
         if not actor.has_permission("manage_members"):
             rows = rows.filter(state=WorkspaceMembership.State.ACTIVE)
         if actor.work_role == WorkspaceRole.Preset.DEVELOPER:
@@ -253,7 +259,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         workspace = self.get_object()
         if request.method == "GET":
             return Response(WorkspaceRoleSerializer(workspace.roles.select_related("parent"), many=True).data)
-        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not _has_workspace_permission(actor, "manage_roles"):
             raise PermissionDenied("You do not have permission to manage workspace roles.")
         serializer = WorkspaceRoleSerializer(data=request.data, context={"workspace": workspace})
@@ -265,7 +271,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("patch", "delete"), url_path=r"roles/(?P<role_id>[^/.]+)")
     def role_detail(self, request, pk=None, role_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not _has_workspace_permission(actor, "manage_roles"):
             raise PermissionDenied("You do not have permission to manage workspace roles.")
         role = workspace.roles.select_related("parent").filter(pk=role_id).first()
@@ -309,7 +315,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @transaction.atomic
     def add_member_manually(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not actor.has_permission("manage_members"):
             raise PermissionDenied("You do not have permission to add workspace members.")
         serializer = ManualWorkspaceMemberSerializer(data=request.data)
@@ -483,7 +489,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get", "post"), url_path="presence")
     def presence(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if request.method == "POST":
             observed_at = timezone.now()
             actor.last_seen_at = observed_at
@@ -511,7 +517,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             team = workspace.teams.filter(pk=team_id).first()
             if team is None:
                 raise NotFound("Choose a team in the active workspace.")
-            actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+            actor = active_membership_for(request, workspace)
             if not actor.has_permission("view_analytics") and actor.role == WorkspaceMembership.Role.MEMBER and not TeamMembership.objects.filter(
                 team=team,
                 membership=actor,
@@ -522,7 +528,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
 
     @staticmethod
     def _require_team_admin(workspace, request):
-        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not _has_workspace_permission(actor, "manage_teams"):
             raise PermissionDenied("You do not have permission to manage teams.")
         return actor
@@ -531,7 +537,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     def teams(self, request, pk=None):
         workspace = self.get_object()
         if request.method == "GET":
-            actor = workspace.memberships.select_related("custom_role").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+            actor = active_membership_for(request, workspace)
             active_team_links = TeamMembership.objects.select_related("membership").filter(membership__state=WorkspaceMembership.State.ACTIVE)
             teams = workspace.teams.prefetch_related(Prefetch("team_memberships", queryset=active_team_links))
             context = {"request": request, "workspace": workspace}
@@ -546,7 +552,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         # workspace owner/admin and should be part of the team roster.
         with transaction.atomic():
             team = serializer.save(workspace=workspace, created_by=request.user)
-            TeamMembership.objects.create(team=team, membership=actor)
+            if workspace.memberships.filter(pk=actor.pk, state=WorkspaceMembership.State.ACTIVE).exists():
+                TeamMembership.objects.create(team=team, membership=actor)
         record_audit(request, workspace, "workspace.team_created", "team", team.id, {"name": team.name})
         record_audit(request, workspace, "workspace.team_member_added", "team", team.id, {"user_id": str(request.user.id), "reason": "team_creator"})
         return Response(TeamSerializer(team, context={"request": request, "workspace": workspace}).data, status=status.HTTP_201_CREATED)
@@ -583,7 +590,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             raise NotFound("Team not found in this workspace.")
         if request.method == "GET":
             rows = team.team_memberships.select_related("membership__user", "manager__membership__user", "manager_agent__agent")
-            actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+            actor = active_membership_for(request, workspace)
             if actor.work_role == WorkspaceRole.Preset.DEVELOPER and not actor.teams.filter(pk=team.pk).exists():
                 raise NotFound("Team not found in this workspace.")
             if not actor.has_permission("manage_teams"):
@@ -611,7 +618,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @transaction.atomic
     def team_agents(self, request, pk=None, team_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if request.method != "GET":
             self._require_team_admin(workspace, request)
         team_query = workspace.teams
@@ -777,7 +784,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get", "post"), url_path=r"teams/(?P<team_id>[^/.]+)/standups")
     def team_standups(self, request, pk=None, team_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         try:
             team = workspace.teams.get(pk=team_id)
         except Team.DoesNotExist as exc:
@@ -812,7 +819,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get", "post", "delete"), url_path=r"teams/(?P<team_id>[^/.]+)/bookmarks(?:/(?P<bookmark_id>[^/.]+))?")
     def team_bookmarks(self, request, pk=None, team_id=None, bookmark_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         team = workspace.teams.filter(pk=team_id).first()
         if not team:
             raise NotFound("Team not found in this workspace.")
@@ -847,7 +854,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get",), url_path=r"teams/(?P<team_id>[^/.]+)/activity")
     def team_activity(self, request, pk=None, team_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         team = workspace.teams.filter(pk=team_id).first()
         if not team:
             raise NotFound("Team not found in this workspace.")
@@ -874,7 +881,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get",), url_path="timesheet")
     def timesheet(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         start_date = serializers.DateField().run_validation(request.query_params.get("start_date"))
         end_date = serializers.DateField().run_validation(request.query_params.get("end_date"))
         if end_date < start_date:
@@ -930,7 +937,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get", "post"), url_path="time-off")
     def time_off(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if request.method == "GET":
             rows = workspace.time_off.select_related("membership__user", "created_by")
             if actor.role == WorkspaceMembership.Role.MEMBER:
@@ -950,7 +957,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("patch", "delete"), url_path=r"time-off/(?P<time_off_id>[^/.]+)")
     def time_off_detail(self, request, pk=None, time_off_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         item = workspace.time_off.select_related("membership__user").filter(pk=time_off_id).first()
         if not item:
             raise NotFound("Time-off record not found.")
@@ -972,7 +979,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get",), url_path="availability")
     def availability(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         start_value = serializers.DateField().run_validation(request.query_params.get("start_date"))
         end_value = serializers.DateField().run_validation(request.query_params.get("end_date"))
         if end_value < start_value:
@@ -1007,7 +1014,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @transaction.atomic
     def invitations(self, request, pk=None):
         workspace = self.get_object()
-        actor_membership = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor_membership = active_membership_for(request, workspace)
         if not actor_membership.has_permission("manage_members"):
             raise PermissionDenied("You do not have permission to manage workspace invitations.")
         if request.method == "GET":
@@ -1077,7 +1084,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @transaction.atomic
     def revoke_invitation(self, request, pk=None, invitation_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not actor.has_permission("manage_members"):
             raise PermissionDenied("You do not have permission to revoke workspace invitations.")
         try:
@@ -1127,11 +1134,11 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @transaction.atomic
     def manage_member(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not _has_workspace_permission(actor, "manage_members"):
             raise PermissionDenied("You do not have permission to manage workspace members.")
         try:
-            membership = workspace.memberships.select_related("user").get(pk=membership_id)
+            membership = workspace.memberships.select_related("user").get(pk=membership_id, portal_admin_anchor=False)
         except WorkspaceMembership.DoesNotExist as exc:
             raise NotFound("Workspace member not found.") from exc
         if membership.role == WorkspaceMembership.Role.OWNER or membership.user_id == workspace.owner_id:
@@ -1217,8 +1224,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get",), url_path=r"members/(?P<membership_id>[^/.]+)/reporting-history")
     def member_reporting_history(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.select_related("custom_role__parent").get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        target = workspace.memberships.filter(pk=membership_id).first()
+        actor = active_membership_for(request, workspace)
+        target = workspace.memberships.filter(pk=membership_id, portal_admin_anchor=False).first()
         if target is None:
             raise NotFound("Workspace member not found.")
         if target.user_id != request.user.id and not actor.has_permission("manage_members"):
@@ -1238,7 +1245,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get", "post"), url_path=r"members/(?P<membership_id>[^/.]+)/priorities")
     def member_priorities(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         target = workspace.memberships.filter(pk=membership_id, state=WorkspaceMembership.State.ACTIVE).first()
         if not target:
             raise NotFound("Active workspace member not found.")
@@ -1264,8 +1271,8 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("get",), url_path=r"members/(?P<membership_id>[^/.]+)/activity")
     def member_activity(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
-        target = workspace.memberships.select_related("user").filter(pk=membership_id).first()
+        actor = active_membership_for(request, workspace)
+        target = workspace.memberships.select_related("user").filter(pk=membership_id, portal_admin_anchor=False).first()
         if not target:
             raise NotFound("Workspace member not found.")
         tasks = HomeTask.objects.filter(
@@ -1300,7 +1307,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("patch", "delete"), url_path=r"members/(?P<membership_id>[^/.]+)/priorities/(?P<priority_id>[^/.]+)")
     def member_priority_detail(self, request, pk=None, membership_id=None, priority_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         target = workspace.memberships.filter(pk=membership_id, state=WorkspaceMembership.State.ACTIVE).first()
         if not target:
             raise NotFound("Active workspace member not found.")
@@ -1336,11 +1343,11 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=True, methods=("post",), url_path=r"members/(?P<membership_id>[^/.]+)/remove")
     def remove_member(self, request, pk=None, membership_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if actor.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
             raise PermissionDenied("Only a workspace owner or admin can remove members.")
         try:
-            membership = workspace.memberships.select_related("user").get(pk=membership_id)
+            membership = workspace.memberships.select_related("user").get(pk=membership_id, portal_admin_anchor=False)
         except WorkspaceMembership.DoesNotExist as exc:
             raise NotFound("Workspace member not found.") from exc
         if membership.role == WorkspaceMembership.Role.OWNER or membership.user_id == workspace.owner_id:
@@ -1358,7 +1365,7 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
     @action(detail=False, methods=("get",), url_path="audit-events")
     def audit_events(self, request):
         workspace = active_workspace_for(request)
-        membership = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        membership = active_membership_for(request, workspace)
         if membership.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN):
             raise PermissionDenied("Only a workspace owner or admin can view audit events.")
         events = workspace.audit_events.select_related("actor")[:200]

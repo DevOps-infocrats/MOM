@@ -23,7 +23,7 @@ export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
   const actionsRef = useRef<HTMLDetailsElement>(null)
   const historyRef = useRef<HTMLElement>(null)
 
-  const manager = workspace.effective_permissions?.manage_members ?? (workspace.role === 'OWNER' || workspace.role === 'ADMIN')
+  const manager = workspace.effective_permissions?.manage_members ?? ((workspace.role === 'OWNER' || workspace.portal_admin) || workspace.role === 'ADMIN')
   const members = useQuery({ queryKey: ['workspace-members', workspace.id], queryFn: () => workspaceApi.members(workspace.id) })
   const invitations = useQuery({ queryKey: ['workspace-invitations', workspace.id], queryFn: () => workspaceApi.invitations(workspace.id), enabled: manager })
   const refresh = () => Promise.all([
@@ -60,7 +60,7 @@ export function WorkspaceMembersPage({ workspace }: { workspace: Workspace }) {
       <form className="home-form" onSubmit={event => { event.preventDefault(); if (email.trim()) createInvite.mutate() }}>
         <input aria-label="Invite email" type="email" required autoFocus placeholder="name@example.com" value={email} onChange={event => setEmail(event.target.value)} />
         <select aria-label="Invite role" value={role} onChange={event => setRole(event.target.value as 'ADMIN'|'MEMBER')}>
-          {workspace.role === 'OWNER' && <option value="ADMIN">Admin</option>}
+          {(workspace.role === 'OWNER' || workspace.portal_admin) && <option value="ADMIN">Admin</option>}
           <option value="MEMBER">Member</option>
         </select>
         <button className="home-primary" disabled={!email.trim() || createInvite.isPending}>Send invitation</button>

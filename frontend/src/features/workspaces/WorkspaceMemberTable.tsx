@@ -72,13 +72,13 @@ export function WorkspaceMemberTable({ workspace, members, allMembers, manager, 
             }
             const { member } = row
             const name = member.directory_name || member.full_name || member.email
-            const canManage = manager && member.role !== 'OWNER' && (workspace.role === 'OWNER' || member.role !== 'ADMIN')
+            const canManage = manager && member.role !== 'OWNER' && ((workspace.role === 'OWNER' || workspace.portal_admin) || member.role !== 'ADMIN')
             return <tr key={member.id}>
               <td>{member.employee_id || '—'}</td><th scope="row">{onOpenMember ? <button className="member-directory-profile" type="button" onClick={() => onOpenMember(member)}>{name}</button> : <strong>{name}</strong>}{(member.contact_email || member.email) !== name && <small>{member.contact_email || member.email}</small>}</th>
               {manager && <td className="member-directory-phone">{member.phone_number || '—'}</td>}
               <td>{member.job_title || '—'}</td>
               <td>{member.custom_role_name && <strong>{member.custom_role_name}</strong>}
-                {workspace.role === 'OWNER' && member.role !== 'OWNER' && !member.access_scope ? <select aria-label={`Role for ${member.email}`} value={member.role} disabled={updateRole.isPending} onChange={event => updateRole.mutate({ id: member.id, role: event.target.value as 'ADMIN'|'MEMBER' })}>
+                {(workspace.role === 'OWNER' || workspace.portal_admin) && member.role !== 'OWNER' && !member.access_scope ? <select aria-label={`Role for ${member.email}`} value={member.role} disabled={updateRole.isPending} onChange={event => updateRole.mutate({ id: member.id, role: event.target.value as 'ADMIN'|'MEMBER' })}>
                   <option value="MEMBER">Member</option><option value="ADMIN">Admin</option>
                 </select> : <span>{roleLabels[member.role]}</span>}
               </td>

@@ -330,9 +330,9 @@ class TaskSerializer(serializers.ModelSerializer):
         if request:
             memberships = self.context.setdefault("_task_serializer_memberships", {})
             if instance.workspace_id not in memberships:
-                memberships[instance.workspace_id] = WorkspaceMembership.objects.select_related("custom_role").filter(
-                    user=request.user, workspace_id=instance.workspace_id, state=WorkspaceMembership.State.ACTIVE,
-                ).first()
+                memberships[instance.workspace_id] = (
+                    active_membership_for(request, instance.workspace, required=False) if instance.workspace_id else None
+                )
             membership = memberships[instance.workspace_id]
             if membership and membership.work_role == WorkspaceRole.Preset.DEVELOPER:
                 own_teams = self.context.setdefault("_developer_own_teams", {})

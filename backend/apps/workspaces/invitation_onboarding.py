@@ -20,6 +20,8 @@ from rest_framework.throttling import SimpleRateThrottle
 from apps.portal_settings.services import email_configuration, send_portal_email
 from .audit import record_audit
 from .designation_catalog import designation_label
+from .context import active_membership_for
+from .portal_access import workspace_actor_for_user
 from .models import TeamMembership, Workspace, WorkspaceInvitation, WorkspaceMembership, WorkspaceRole
 from .serializers import WorkspaceInvitationSerializer
 
@@ -110,9 +112,8 @@ def accept_membership(request, invitation, user):
     profile = invitation.profile
     manager, access_role = None, None
     if profile:
-        actor = invitation.workspace.memberships.filter(
-            user_id=invitation.invited_by_id, state=WorkspaceMembership.State.ACTIVE,
-        ).select_related("user").first()
+        actor = (workspace_actor_for_user(invitation.workspace, invitation.invited_by, portal=True)
+                 if invitation.invited_by_id else None)
         if (not actor or not actor.user.is_active or not actor.has_permission("manage_members")
                 or (invitation.team_id and not actor.has_permission("manage_teams"))
                 or (invitation.role == WorkspaceMembership.Role.ADMIN and actor.role != WorkspaceMembership.Role.OWNER)):
@@ -189,7 +190,7 @@ class InvitationOnboardingMixin:
     @action(detail=True, methods=("post",), url_path="member-invitations", throttle_classes=(InvitationSendThrottle,))
     def member_invitation(self, request, pk=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not actor.has_permission("manage_members"):
             raise PermissionDenied("You do not have permission to invite workspace members.")
         email = serializers.EmailField().run_validation(request.data.get("email", "")).strip().lower()
@@ -241,7 +242,7 @@ class InvitationOnboardingMixin:
     @action(detail=True, methods=("post",), url_path=r"invitations/(?P<invitation_id>[^/.]+)/resend", throttle_classes=(InvitationSendThrottle,))
     def resend_member_invitation(self, request, pk=None, invitation_id=None):
         workspace = self.get_object()
-        actor = workspace.memberships.get(user=request.user, state=WorkspaceMembership.State.ACTIVE)
+        actor = active_membership_for(request, workspace)
         if not actor.has_permission("manage_members"):
             raise PermissionDenied("You do not have permission to manage invitations.")
         with transaction.atomic():

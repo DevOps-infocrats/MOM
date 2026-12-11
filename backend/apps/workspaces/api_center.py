@@ -24,7 +24,7 @@ from apps.home.models import HomeTask
 
 from .audit import record_audit
 from .context import active_membership_for, active_workspace_for
-from .models import WorkspaceApiKey, Workspace
+from .models import WorkspaceApiKey, Workspace, WorkspaceMembership
 
 PREFIX = "wd_live_"
 SCOPES = ("workspace:read", "tasks:read")
@@ -61,6 +61,12 @@ def _row(key, actor):
 
 
 def _issue(member, *, label, scopes, expires):
+    # A session-wide portal privilege must not turn into a portable scoped credential.
+    row = WorkspaceMembership.objects.filter(pk=member.pk, state="ACTIVE", role__in=ADMIN_ROLES,
+                                             access_scope="", user__is_active=True).first()
+    if row is None:
+        raise PermissionDenied("Only active workspace owners or admins can issue integration keys.")
+    member = row
     raw = PREFIX + secrets.token_urlsafe(32)
     key = WorkspaceApiKey.objects.create(
         membership=member, digest=_digest(raw), prefix=raw[:16], label=label, scopes=scopes, expires_at=expires,

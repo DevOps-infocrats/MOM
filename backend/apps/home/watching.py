@@ -13,7 +13,8 @@ from apps.hierarchy.models import WorkList
 from apps.workspaces.audit import record_audit
 from types import SimpleNamespace
 from apps.workspaces.developer_scope import require_developer_surface
-from apps.workspaces.models import WorkspaceMembership
+from apps.workspaces.context import active_membership_for
+from apps.workspaces.models import Workspace, WorkspaceMembership
 from .access import visible_task_filter
 from .models import HomeTask, HomeTaskProgressUpdate, HomeTaskWorkItem, WatcherGrant
 from .serializers import TaskWorkItemSerializer, require_task_progress_ready
@@ -23,12 +24,8 @@ from apps.hierarchy.statuses import is_completed
 
 
 def membership(request, workspace_id, *, admin=False, lock=False):
-    query = WorkspaceMembership.objects.filter(
-        workspace_id=workspace_id, user=request.user, state=WorkspaceMembership.State.ACTIVE,
-    )
-    if lock:
-        query = query.select_for_update()
-    member = query.first()
+    workspace = Workspace.objects.filter(pk=workspace_id).first()
+    member = active_membership_for(request, workspace, lock=lock, required=False) if workspace else None
     if member is None:
         raise PermissionDenied("An active workspace membership is required.")
     require_developer_surface(request, member)

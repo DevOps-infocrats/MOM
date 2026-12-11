@@ -3,7 +3,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from apps.hierarchy.access import accessible_lists, can_access_scope
 from apps.workspaces.models import WorkspaceMembership, WorkspaceRole
-from apps.workspaces.context import active_workspace_for
+from apps.workspaces.context import active_membership_for, active_workspace_for
 
 
 def visible_task_filter(request, workspace=None):
@@ -23,9 +23,7 @@ def visible_task_filter(request, workspace=None):
 
 
 def _task_visibility(request, workspace):
-    actor = WorkspaceMembership.objects.select_related("custom_role__parent").filter(
-        workspace=workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE,
-    ).first()
+    actor = active_membership_for(request, workspace, required=False)
     if not actor or (not actor.access_scope and not actor.has_permission("use_tasks")):
         return Q(pk__in=[])
     from apps.project_planning.policy import task_visibility_guard
@@ -66,9 +64,7 @@ def may_update_assigned_status(request, member, task):
 
 
 def require_task_edit(request, task):
-    actor = WorkspaceMembership.objects.select_related("custom_role__parent").filter(
-        workspace=task.workspace, user=request.user, state=WorkspaceMembership.State.ACTIVE,
-    ).first()
+    actor = active_membership_for(request, task.workspace)
     if actor and actor.access_scope:
         raise PermissionDenied("Scoped viewers cannot change tasks.")
     from apps.project_planning.policy import require_project_mutation

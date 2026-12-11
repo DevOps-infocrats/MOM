@@ -41,7 +41,7 @@ export default function WorkspaceStructureAccess({ workspace, teams, members, ca
     for (const item of chain.reverse()) if (item.permissions[key] !== undefined) allowed = item.permissions[key] === true
     return allowed
   }
-  const canEditMember = (member: WorkspaceMember) => canManageMemberAccess && member.role !== 'OWNER' && (member.role !== 'ADMIN' || workspace.role === 'OWNER')
+  const canEditMember = (member: WorkspaceMember) => canManageMemberAccess && member.role !== 'OWNER' && (member.role !== 'ADMIN' || (workspace.role === 'OWNER' || workspace.portal_admin))
   const hasPreset = (member: WorkspaceMember) => member.role === 'MEMBER' && Boolean(roles.find(role => role.id === member.custom_role_id)?.preset)
   const memberPermission = (member: WorkspaceMember, key: WorkspacePermissionKey) => {
     if (member.role === 'OWNER') return true
