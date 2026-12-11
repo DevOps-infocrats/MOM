@@ -30,6 +30,24 @@ class PersonalAssignmentsTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.data["results"]
 
+    def test_created_task_links_to_its_source_only_for_the_creator(self):
+        created = HomeTask.objects.create(workspace=self.source, owner=self.worker, title="Created in another workspace", status="TODO")
+        row = next(row for row in self.rows(self.worker, self.personal) if row["id"] == str(created.pk))
+        self.assertEqual((row["relationship"], row["owner_id"], row["workspace_id"], row["can_update"]),
+                         ("CREATED", str(self.worker.pk), str(self.source.pk), False))
+        detail = self.client.get(f"/api/v1/home/tasks/{created.pk}/", HTTP_X_WORKSPACE_ID=str(self.source.pk))
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertFalse(HomeTask.objects.filter(workspace=self.personal).exists())
+        WorkspaceMembership.objects.create(workspace=self.personal, user=self.admin, role=WorkspaceMembership.Role.ADMIN)
+        self.assertNotIn(str(created.pk), {row["id"] for row in self.rows(self.admin, self.personal)})
+        private = Space.objects.create(name="Creator has no access",workspace=self.source,created_by=self.admin,visibility="PRIVATE")
+        created.work_list = WorkList.objects.create(space=private,name="Private list")
+        created.save(update_fields=("work_list",))
+        self.assertNotIn(str(created.pk), {row["id"] for row in self.rows(self.worker,self.personal)})
+        self.worker_link.state = WorkspaceMembership.State.SUSPENDED
+        self.worker_link.save(update_fields=("state",))
+        self.assertEqual(self.rows(self.worker,self.personal),[])
+
     def test_assignee_updates_source_without_copy_or_exposing_accountable_only_tasks(self):
         employee, = self.rows(self.worker, self.personal)
         self.assertEqual((employee["id"], employee["relationship"], employee["can_update"]), (str(self.task.pk), "ASSIGNED", True))
@@ -57,14 +75,19 @@ class PersonalAssignmentsTests(APITestCase):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(self.list_url, HTTP_X_WORKSPACE_ID=str(self.personal.pk)).status_code, 403)
 
-    def test_portal_admin_without_source_manage_tasks_cannot_edit_inline(self):
+    def test_portal_admin_can_edit_inline_even_with_workspace_role_override(self):
         inspector = get_user_model().objects.create_superuser(email="inspector@example.test", password="Valid-Password-983!")
         WorkspaceMembership.objects.create(workspace=self.personal, user=inspector, role=WorkspaceMembership.Role.ADMIN)
         WorkspaceMembership.objects.create(workspace=self.source, user=inspector, role=WorkspaceMembership.Role.ADMIN,
                                            permission_overrides={"manage_tasks":False})
         row, = self.rows(inspector, self.personal)
-        self.assertFalse(row["can_update"])
-        self.assertFalse(row["update_as_source_manager"])
+        self.assertTrue(row["can_update"])
+        self.assertTrue(row["update_as_source_manager"])
+        updated = self.client.patch(
+            f"/api/v1/home/tasks/{self.task.pk}/", {"status": "IN_PROGRESS"},
+            format="json", HTTP_X_WORKSPACE_ID=str(self.source.pk),
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
 
     def test_revocation_private_scope_and_field_restrictions(self):
         self.rows(self.worker, self.personal)

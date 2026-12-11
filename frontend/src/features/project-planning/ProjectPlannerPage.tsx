@@ -1,5 +1,7 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { inboxTaskPath } from '../home/InboxPage'
+import { workHubHref } from '../hierarchy/workspaceWorkLinks'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, FolderKanban, GitBranch, LayoutList, Plus } from 'lucide-react'
 import type { Workspace } from '../workspaces/workspaceService'
@@ -16,7 +18,7 @@ const showError=(reason:unknown,fallback:string)=>{
   const status=(reason as {response?:{status?:number}})?.response?.status
   return status===412?'This project changed. Close this form and open it again before saving.':getApiError(reason,fallback)
 }
-type Modal={type:'project';project?:Project;etag?:string}|{type:'task';task?:ProjectTask;parent?:ProjectTask;list?:string}|{type:'access'}|{type:'node';parent?:WbsRow}|{type:'lifecycle'}
+type Modal={type:'project';project?:Project;etag?:string}|{type:'task';task?:ProjectTask;parent?:ProjectTask;list?:string}|{type:'access'}|{type:'node';parent?:WbsRow}|{type:'lifecycle'}|{type:'share-reference';taskId:string;title:string}
 const val=(f:FormData,key:string)=>String(f.get(key)||'').trim()
 
 function Alert({text}:{text:string}) {return text?<p role="alert" className="pp-alert">{text}</p>:null}
@@ -37,6 +39,22 @@ function SavePanel({title,onClose,onSave,children,button='Save'}:{title:string;o
   <fieldset disabled={busy}>{children}</fieldset><Alert text={error}/>
   <footer><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="pp-primary" disabled={busy}>{busy?'Saving…':button}</button></footer>
  </form></ProjectDialog>
+}
+
+function ReferenceSharing({w,project,taskId,title,close,refreshed}:{w:string;project:string;taskId:string;title:string;close:()=>void;refreshed:()=>void}) {
+ const data=useQuery({queryKey:['project-planning',w,project,'reference-sharing',taskId],
+  queryFn:()=>projectApi.linkedTaskSharing(w,project,taskId),retry:false})
+ if(data.isPending||data.isError)return <ProjectDialog title="Share linked task" busy={false} close={close}>
+    {data.isError?<Alert text="Could not load the eligible project members."/>:<p role="status">Loading project members…</p>}
+ </ProjectDialog>
+ return <SavePanel title="Share linked task" button="Save sharing" onClose={close} onSave={async form=>{
+   await projectApi.saveLinkedTaskSharing(w,project,taskId,form.getAll('recipient').map(String))
+   refreshed()
+ }}>
+  <h3>{title}</h3><p>Selected members can read this task in the project and Overview. They won’t get access to the source workspace, comments, or attachments.</p>
+  {data.data.recipients.map(row=><label key={row.id} className="pp-share-person"><input type="checkbox" name="recipient" value={row.id} defaultChecked={row.shared}/>{row.name}</label>)}
+  {!data.data.recipients.length&&<p>No eligible project members.</p>}
+ </SavePanel>
 }
 
 function CharterFields({project,spaces,space}:{project?:Project;spaces:SpaceOption[];space:string}) {
@@ -107,7 +125,10 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  const [url,setUrl]=useSearchParams()
  const p=url.get('project')||''
  const linkedTaskId=url.get('task')||''
- const [space,setSpace]=useState('')
+ const sharedTaskId=url.get('shared_task')||''
+ const sharedTask=useQuery({queryKey:['project-planning',w,p,'shared-task',sharedTaskId],
+   queryFn:()=>projectApi.sharedLinkedTask(w,p,sharedTaskId),enabled:Boolean(p&&sharedTaskId),retry:false})
+ const [space,setSpace]=useState(()=>url.get('space')||'')
  const [archive,setArchive]=useState('exclude')
  const [projectCursor,setProjectCursor]=useState('')
  const [view,setView]=useState<'list'|'kanban'|'wbs'>('list')
@@ -121,6 +142,13 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  const [error,setError]=useState('')
  const query=useQueryClient()
  const context=useQuery({queryKey:['project-planning',w,'context'],queryFn:()=>projectApi.context(w)})
+ const createSpace=url.get('create')==='1'&&!p?url.get('space'):null
+ const createSpaceAllowed=Boolean(createSpace&&context.data?.spaces.some(row=>row.id===createSpace&&row.can_create))
+ useEffect(()=>{
+   if(!createSpace||!context.isSuccess)return
+   if(createSpaceAllowed){setSpace(createSpace);setModal({type:'project'})}
+   setUrl(current=>{const next=new URLSearchParams(current);next.delete('create');return next},{replace:true})
+ },[createSpace,createSpaceAllowed,context.isSuccess,setUrl])
  const directory=useQuery({queryKey:['project-planning',w,'directory',space,archive,projectCursor],queryFn:()=>projectApi.projects(w,{space_id:space,archived:archive,cursor:projectCursor}),enabled:!p})
  const active=useQuery({queryKey:['project-planning',w,p,'project'],queryFn:()=>projectApi.project(w,p),enabled:!!p})
  const project=active.data?.data
@@ -132,6 +160,9 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  const grants=useQuery({queryKey:['project-planning',w,p,'grants'],queryFn:()=>projectApi.grants(w,p),enabled:modal?.type==='access'&&management})
  const defaultList=options.data?.lists.find(x=>x.name==='Tasks')||options.data?.lists[0]
  const listChoice=options.data?.lists.find(x=>x.id===list)||(view==='kanban'?defaultList:undefined)
+ const [referenceCursor,setReferenceCursor]=useState<string|undefined>()
+ const linked=useQuery({queryKey:['project-planning',w,p,'links',referenceCursor],queryFn:()=>projectApi.references(w,p,referenceCursor),enabled:!!project&&!project.archived_at&&view==='list'})
+ useEffect(()=>setReferenceCursor(undefined),[p])
  const tasks=useQuery({queryKey:['project-planning',w,p,'tasks',list,search,priority,cursor],queryFn:()=>projectApi.tasks(w,p,{home_list_id:list,search,priority,cursor}),enabled:!!project&&!project.archived_at&&view==='list'})
  const lanes=useQueries({queries:(view==='kanban'&&project&&!project.archived_at?(listChoice?.statuses||[]):[]).map(status=>({
   queryKey:['project-planning',w,p,'lane',listChoice?.id,status.code,search,priority,laneCursors[status.code]],
@@ -142,7 +173,7 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
  async function refresh(){
    // Project-wide revisions also invalidate cached pages for other filters and lanes.
    query.removeQueries({queryKey:['project-planning',w],type:'inactive',predicate:q=>['tasks','lane'].includes(String(q.queryKey[3]))})
-   await Promise.all([query.invalidateQueries({queryKey:['project-planning',w]}),query.invalidateQueries({queryKey:['home-tasks',w]}),query.invalidateQueries({queryKey:['home-overview']}),query.invalidateQueries({queryKey:['home-overview-all-tasks']}),query.invalidateQueries({queryKey:['planner',w]})])
+   await Promise.all([query.invalidateQueries({queryKey:['project-planning',w]}),query.invalidateQueries({queryKey:['home-tasks',w]}),query.invalidateQueries({queryKey:['hierarchy-tasks',w]}),query.invalidateQueries({queryKey:['home-overview']}),query.invalidateQueries({queryKey:['home-overview-all-tasks']}),query.invalidateQueries({queryKey:['project-overview-links']}),query.invalidateQueries({queryKey:['planner',w]})])
  }
  const setStatus=useMutation({mutationFn:async({task,value}:{task:ProjectTask;value:string})=>{
    try{return await projectApi.patchTask(w,p,task,{status:value})}
@@ -180,8 +211,9 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
   <header className="pp-header"><div>
    {p&&<button type="button" className="pp-back" onClick={()=>open('')}><ArrowLeft size={16}/> All projects</button>}
    <div className="pp-eyebrow">PROJECT PLANNER</div><h1>{p?project?.name||'Project':'Projects'}</h1>
-   <p>{p?(project?.description||'Plan shared work and track it in one place.'):'Give each project its own plan and permissions, within an existing Space.'}</p>
+   <p>{p?(project?.description||'Only tasks linked to this project appear here.'):'Give each project its own plan and permissions, within an existing Space.'}</p>
   </div><div className="pp-actions">
+   <Link to={workHubHref(w,'projects')}>Spaces hub</Link>{p&&<Link to={workHubHref(w,'tasks')}>All workspace tasks</Link>}
    {!p&&<Link to="/workspace/planner">My plan</Link>}
    {!p&&spaces.some(s=>s.can_create)&&<button type="button" className="pp-primary" onClick={()=>setModal({type:'project'})}><Plus size={16}/> New project</button>}
    {project&&management&&<><button type="button" onClick={()=>setModal({type:'access'})}>Project access</button><button type="button" onClick={()=>setModal({type:'project',project,etag:active.data?.etag})}>Edit project</button></>}
@@ -209,6 +241,14 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
    <div><b>Start</b><span>{dateText(project.start_date,'UTC')}</span></div><div><b>Target</b><span>{dateText(project.target_end_date,'UTC')}</span></div>
    {(project.goals||project.success_criteria)&&<details><summary>Goals and success criteria</summary>{project.goals&&<p><b>Goals:</b> {project.goals}</p>}{project.success_criteria&&<p><b>Success criteria:</b> {project.success_criteria}</p>}</details>}</div>
    {project.archived_at?<p className="pp-empty">This project is archived. Its records are preserved. Restore it to resume planning.</p>:<>
+   {sharedTaskId&&<section aria-label="Shared project task" className="pp-card">
+     <button type="button" onClick={()=>setUrl({workspace:w,project:p},{replace:true})}>Close shared task</button>
+     {sharedTask.isPending?<p role="status">Loading shared task…</p>:sharedTask.isError?<Alert text="This task is no longer shared with you."/>:sharedTask.data&&<>
+       <h2>{sharedTask.data.title}</h2><small>{sharedTask.data.workspace_name} · Shared read-only</small>
+       <p>{statusText(sharedTask.data.status)} · {statusText(sharedTask.data.priority)} · Due {dateText(sharedTask.data.due_at,zone)}</p>
+       {sharedTask.data.description&&<p className="pp-shared-description">{sharedTask.data.description}</p>}
+     </>}
+   </section>}
    {linkedTaskId&&<section aria-label="Selected project task" className="pp-card">
      <div className="pp-actions"><button type="button" onClick={()=>setUrl({project:p},{replace:true})}>Close selected task</button><Link to="/workspace/">Back to Overview</Link></div>
      {linkedTask.isPending&&<p role="status">Opening task…</p>}
@@ -225,6 +265,18 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
     <label className="pp-search">Search<input type="search" value={search} placeholder="Search project tasks" onChange={e=>{setSearch(e.target.value);clearPages()}}/></label></>}</div>
    {options.isError&&<Alert text="Could not load project Lists and statuses."/>}
    {view==='wbs'&&<ScopeTree w={w} p={p} manage={management} onCreate={parent=>setModal({type:'node',parent})} refresh={refresh}/>}
+   {view==='list'&&(linked.isError||linked.data?.results.length||referenceCursor)?<section aria-label="Linked tasks" className="pp-table-wrap">
+    <h3>Linked tasks in other workspaces</h3>
+    <Alert text={linked.isError?'Could not load linked tasks.':''}/>
+    <ul>{linked.data?.results.map(task=><li key={task.id}>
+      <Link to={task.shared_read_only?'?'+new URLSearchParams({workspace:w,project:p,shared_task:task.id}):inboxTaskPath(task.id,task.workspace_id)}>{task.title}</Link>
+      {' '}<small>{task.workspace_name} · {statusText(task.status)}{task.shared_read_only?' · Shared read-only':''}</small>
+      {task.can_share&&<button type="button" onClick={()=>setModal({type:'share-reference',taskId:task.id,title:task.title})}
+        aria-label={'Share linked task '+task.title}>Share task</button>}
+    </li>)}</ul>
+    {referenceCursor&&<button type="button" onClick={()=>setReferenceCursor(undefined)}>First page</button>}
+    {linked.data?.next_cursor&&<button type="button" onClick={()=>setReferenceCursor(linked.data?.next_cursor||undefined)}>More linked tasks</button>}
+   </section>:null}
    {view==='list'&&<section aria-label="Project task list" className="pp-table-wrap">
     {tasks.isLoading&&<p role="status">Loading tasks…</p>}
     {tasks.isError&&<Alert text={showError(tasks.error,'Could not load tasks.')}/>}
@@ -248,6 +300,8 @@ export default function ProjectPlannerPage({workspace}:{workspace:Workspace}) {
    </section>}
    </>}</>}
   </>}
+  {modal?.type==='share-reference'&&<ReferenceSharing key={modal.taskId} w={w} project={p} taskId={modal.taskId} title={modal.title}
+    close={()=>setModal(null)} refreshed={()=>void refresh()}/>}
   {modal?.type==='project'&&<SavePanel title={modal.project?'Edit project':'New project'} button={modal.project?'Save project':'Create project'} onClose={()=>setModal(null)} onSave={async (f,key)=>{
     const data={name:val(f,'name'),description:val(f,'description'),goals:val(f,'goals'),success_criteria:val(f,'success_criteria'),start_date:val(f,'start_date')||null,target_end_date:val(f,'target_end_date')||null}
     if(modal.project)await projectApi.patchProject(w,p,{...data,status:val(f,'status')},modal.etag||'')

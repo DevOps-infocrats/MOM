@@ -3,13 +3,14 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowLeft, ArrowUp, Activity, CalendarDays, ChevronDown, Circle, Copy, Ellipsis, Link2, ListChecks, Maximize2, MessageCircle, Minimize2, Paperclip, Pencil, Plus, Tag, Trash2, UserRound, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { http } from '../../../core/api/http'
+import { getApiError, http } from '../../../core/api/http'
 import { homeApi, type Task, type TaskStatus, type TaskStatusOption, type TaskCheckpoint, type TaskWorkItem, type TaskTimeEntry, type TaskProgressUpdate, type TaskReviewCycle, type TaskCustomField, type TaskDependencyEdge, type TaskDeploymentAttempt, type TaskScheduleRevision, type TaskAssignmentSnapshot } from '../../home/homeService'
 import { CheckpointComments } from './CheckpointComments'
 import { TaskStatusPicker } from './TaskStatusPicker'
 import { visibleTaskProgress } from '../../home/taskProgress'
 import { taskStatusColor } from '../../home/taskStatusColors'
 import { workspaceApi, type WorkspaceMember, type WorkspaceTeam } from '../../workspaces/workspaceService'
+import { reportingManagerIds } from './taskAssignees'
 import TaskConversationPanel from '../../chat/TaskConversationPanel'
 import './TaskDetailsWorkspace.css'
 import TaskCollaboratingTeams from './TaskCollaboratingTeams'
@@ -32,6 +33,7 @@ type Props = {
   dark?: boolean
   workdayMinutes: number
   canManageCollaboration?: boolean
+  canDeleteTasks?: boolean
   assignOnOpen?: boolean
   initialBlockerId?: string
   onClose: () => void
@@ -179,8 +181,25 @@ function BlockedStatusDialog({ notice, candidates, statuses, onClose, onOpenTask
   </div>
 }
 
-export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, assignOnOpen = false, initialBlockerId, onClose, onBack, onSaved, onOpenTask, onCreateSubtask, onRefresh, onNeedCandidates }: Props) {
+export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId, teams, members, candidates, statuses, workdayMinutes, docked = false, popup = false, sidebarCollapsed, dark = false, canManageCollaboration = false, canDeleteTasks = false, assignOnOpen = false, initialBlockerId, onClose, onBack, onSaved, onOpenTask, onCreateSubtask, onRefresh, onNeedCandidates }: Props) {
   const [draft, setDraft] = useState(task)
+  const queryClient = useQueryClient()
+  const deleteAllowed = useQuery({queryKey:['delete-todo-permission',workspaceId,currentUserId,task.id,draft.status],
+    queryFn:()=>homeApi.canDeleteTodo(task.id,workspaceId),enabled:popup&&canDeleteTasks&&draft.status==='TODO'&&!draft.completed_at&&!draft.subtasks?.length,
+    retry:false,staleTime:0})
+  const deleteTodo = useMutation({
+    mutationFn:()=>homeApi.deleteTodo(task.id,workspaceId),
+    onSuccess:()=>{
+      void queryClient.invalidateQueries({queryKey:['project-planning',workspaceId]})
+      toast.success('Task deleted')
+      onClose()
+      onRefresh()
+    },
+    onError:error=>{
+      void deleteAllowed.refetch()
+      toast.error(getApiError(error,'Could not delete the task.'))
+    },
+  })
   const blockers = useTaskBlockers({taskId:task.id,workspaceId,initialBlockerId,
     onDateChange:(due_at,schedule_buffer_days)=>{
       const updated={...draft,due_at,schedule_buffer_days}
@@ -310,7 +329,6 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   const [progressPercent, setProgressPercent] = useState(String(task.progress_percent ?? 0))
   const [progressNote, setProgressNote] = useState('')
   const [reviewNote, setReviewNote] = useState('')
-  const queryClient = useQueryClient()
 
 
 
@@ -538,9 +556,11 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   const allocationsValid = assignedMembers.length === assigneeAllocations.length && (!assignedMembers.length || allocationTotal === 100)
   const accountabilityRequired=assignedMembers.length>0&&!draft.accountable_person_id
   const selectedReviewers = members.filter(member => (draft.reviewer_ids || []).includes(member.user_id))
-  const teamMemberIds = new Set((teamMembers.data || []).map(member => member.user_id))
+  const teamMemberIds = new Set((teamMembers.data || []).filter(member => member.state === 'ACTIVE').map(member => member.user_id))
   const outsideTeamIds = selectedTeam ? [...draft.assignee_ids, ...(draft.reviewer_ids || [])].filter((id, index, all) => all.indexOf(id) === index && !teamMemberIds.has(id)) : []
   const selectableMembers = selectedTeam ? members.filter(member => teamMemberIds.has(member.user_id) || draft.assignee_ids.includes(member.user_id) || (draft.reviewer_ids || []).includes(member.user_id)) : members
+  const blockedAssignees = reportingManagerIds(members,currentUserId)
+  const selectableAssignees = selectableMembers.filter(member => !blockedAssignees.has(member.user_id) || task.assignee_ids.includes(member.user_id))
   const currentMember = members.find(member => member.user_id === currentUserId)
   const dependencyCandidates=useMemo(()=>{
     const flat=flattenTaskTree(candidates)
@@ -706,7 +726,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
                 event.stopPropagation()
                 closeAssignmentPicker(true)
               }
-            }}><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} onChange={() => { toggleAssignee(member.user_id); closeAssignmentPicker(true) }}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableMembers.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
+            }}><summary>{selectedTeam?.name ? `${selectedTeam.name} · ` : ''}{assignedMembers.length ? assignedMembers.map(member => member.full_name || member.email).join(', ') : 'Select a team and members'} <ChevronDown size={14}/></summary><div className="task-assignment-menu"><label className="task-assignment-team"><span>Team</span><select aria-label="Task team" value={draft.team_id || ''} onChange={event => update('team_id', event.target.value || null)}><option value="">No team</option>{teams.filter(team => team.is_active!==false || team.id===draft.team_id).map(team => <option key={team.id} value={team.id}>{team.name}{team.is_active===false ? " (Inactive)" : ""}</option>)}</select></label><section className="task-assignment-members"><header><b>{selectedTeam ? `${selectedTeam.name} members` : 'Workspace members'}</b><small>{assignedMembers.length} selected</small></header>{teamMembers.isLoading&&selectedTeam&&<p>Loading team members…</p>}{teamMembers.isError&&selectedTeam&&<p className="warning">Could not load team members. <button type="button" onClick={()=>void teamMembers.refetch()}>Retry</button></p>}{!teamMembers.isLoading&&!teamMembers.isError&&selectableAssignees.map(member => <label key={member.user_id}><input type="checkbox" aria-label={member.full_name || member.email} checked={draft.assignee_ids.includes(member.user_id)} disabled={Boolean(selectedTeam&&!teamMemberIds.has(member.user_id)&&!draft.assignee_ids.includes(member.user_id))} onChange={() => { toggleAssignee(member.user_id); closeAssignmentPicker(true) }}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}{!teamMembers.isLoading&&!teamMembers.isError&&!selectableAssignees.length&&<p>{selectedTeam?'No active members are available in this team.':'No active workspace members are available.'}</p>}</section>{assignedMembers.length>0&&<div className="task-assignee-allocations"><header><b>Effort allocation</b><span className={allocationsValid?'':'invalid'}>{allocationTotal}% / 100%</span></header>{assignedMembers.map(member=>{const allocation=assigneeAllocations.find(row=>row.user_id===member.user_id)?.allocation_percent??0;return <label key={member.user_id}><span>{member.full_name||member.email}</span><span className="task-assignee-allocation-input"><input type="number" min="1" max="100" aria-label={`${member.full_name||member.email} effort allocation percent`} value={allocation} onChange={event=>updateAssigneeAllocation(member.user_id,Math.max(1,Math.min(100,Number(event.target.value)||1)))}/><small>%</small></span></label>})}</div>}</div></details></div>
   const dependencyEditor = <div className="task-detail-section">
             <header><h2>Dependencies</h2><span>{(draft.dependency_ids || []).length}</span></header>
             {draft.readiness_state === 'WAITING_DEPENDENCY' && <p className="task-dependency-warning is-blocked" role="status">Waiting for each predecessor's release condition.</p>}
@@ -764,13 +784,18 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
   }
   const source=task.source
   const sourceHref=source ? (source.project
-    ? '/workspace/projects?'+new URLSearchParams({project:source.project.id,task:task.id})
+    ? '/workspace/projects?'+new URLSearchParams({workspace:workspaceId,project:source.project.id,task:task.id})
     : '/workspace/spaces?'+new URLSearchParams({workspace:workspaceId,space:source.space_id,portfolio:source.list_id})) : ''
   if (!isEditing) return <Panel ref={(element:HTMLElement|null)=>{panelRef.current=element}} {...panelAttrs}>
     <section className="task-workspace task-workspace-read" aria-label={`Task details: ${task.title}`}>
       <header className="task-workspace-header">
         <div className="task-workspace-crumbs"><button className="task-icon-button" aria-label="Back to previous task or task list" onClick={onBack??onClose}><ArrowLeft size={18}/></button><span>{draft.work_list_name || selectedTeam?.name || 'Workspace'}</span><span className="task-crumb-separator">/</span><strong>{draft.title}</strong><button className="task-copy-id" aria-label="Copy task ID" title={task.id} onClick={() => void copyTaskId()}><Copy size={14}/> {task.id.slice(0, 8)}</button></div>
-        <div className="task-workspace-actions"><button type="button" className="task-edit-button" onClick={() => void copyTaskLink()}><Link2 size={15}/> Copy link</button><button className="task-edit-button" onClick={() => {if(inlineEditor)closeInline();setIsEditing(true)}}>Edit</button>{resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
+        <div className="task-workspace-actions"><button type="button" className="task-edit-button" onClick={() => void copyTaskLink()}><Link2 size={15}/> Copy link</button><button className="task-edit-button" onClick={() => {if(inlineEditor)closeInline();setIsEditing(true)}}>Edit</button>
+          {popup&&canDeleteTasks&&draft.id===task.id&&draft.status==='TODO'&&!draft.completed_at&&!draft.subtasks?.length&&deleteAllowed.data===true&&
+            <button type="button" className="task-edit-button task-delete-todo" disabled={deleteTodo.isPending} onClick={()=>{
+              if(window.confirm(`Delete “${draft.title}”? It will be removed from task views.`))deleteTodo.mutate()
+            }}><Trash2 size={15} aria-hidden="true"/> {deleteTodo.isPending?'Deleting…':'Delete'}</button>}
+          {resizeControl}<button className="task-icon-button" aria-label="Close task details" onClick={onClose}><X size={18}/></button></div>
       </header>
       <div className="task-read-body">
         <main className="task-read-main">
@@ -948,7 +973,7 @@ export default function TaskDetailsWorkspace({ task, workspaceId, currentUserId,
           <details className="task-planning-details">
             <summary><span>Planning &amp; review</span><span>Schedule, buffers · 1 day = {Number((workdayMinutes/60).toFixed(2))} work hours <ChevronDown size={15}/></span></summary>
             <div className="task-detail-properties task-detail-properties-secondary">
-            <div className="task-property"><span><UserRound size={16}/> Reviewers</span><details className="task-picker"><summary>{selectedReviewers.length ? selectedReviewers.map(member => member.full_name).join(', ') : 'Add reviewers'} <ChevronDown size={14}/></summary><div className="task-picker-menu">{selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={`Reviewer ${member.full_name || member.email}`} checked={(draft.reviewer_ids || []).includes(member.user_id)} onChange={() => toggleReviewer(member.user_id)}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}</div></details></div>
+            <div className="task-property"><span><UserRound size={16}/> Reviewers</span><details className="task-picker"><summary>{selectedReviewers.length ? selectedReviewers.map(member => member.full_name).join(', ') : 'Add reviewers'} <ChevronDown size={14}/></summary><div className="task-picker-menu">{selectableMembers.map(member => <label key={member.user_id}><input type="checkbox" aria-label={`Reviewer ${member.full_name || member.email}`} checked={(draft.reviewer_ids || []).includes(member.user_id)} disabled={Boolean(selectedTeam&&!teamMemberIds.has(member.user_id)&&!draft.reviewer_ids?.includes(member.user_id))} onChange={() => toggleReviewer(member.user_id)}/><span className="task-member-avatar">{initials(member.full_name || member.email)}</span><span>{member.full_name || member.email}</span></label>)}</div></details></div>
             <label className="task-property"><span><UserRound size={16}/> Review policy</span><select aria-label="Review policy" value={draft.review_policy || 'NONE'} onChange={event => update('review_policy', event.target.value as NonNullable<Task['review_policy']>)}><option value="NONE">No review</option><option value="ANY">Any reviewer</option><option value="ALL">All reviewers</option><option value="QUORUM">Quorum</option></select></label>
             {draft.review_policy === 'QUORUM' && <label className="task-property"><span><UserRound size={16}/> Required approvals</span><span className="task-estimate-input"><input aria-label="Review quorum" type="number" min="1" max={Math.max(1, selectedReviewers.length)} value={draft.review_quorum || 1} onChange={event => update('review_quorum', Math.max(1, Number(event.target.value) || 1))}/><small>reviewers</small></span></label>}
             {draft.scheduled_work_days && <>

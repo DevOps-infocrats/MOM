@@ -929,3 +929,8 @@ dialog.task-workspace-popup :focus-visible{outline:2px solid #7560ea;outline-off
   .task-workspace-read :is(.task-inline-add,.task-dependency-select-row){flex-wrap:wrap}
   .task-workspace-read :is(.task-inline-add,.task-dependency-select-row)>:is(input,select){min-width:0;max-width:100%}
 }
+
+.task-workspace-read .task-workspace-actions .task-delete-todo{color:#b42342;border-color:#f0b9c4}
+.task-workspace-read .task-workspace-actions .task-delete-todo:not(:disabled):hover{color:#971c38;border-color:#db8095;background:#fff1f4}
+.is-dark .task-workspace-read .task-workspace-actions .task-delete-todo{color:#ffafbd;border-color:#814653}
+.is-dark .task-workspace-read .task-workspace-actions .task-delete-todo:not(:disabled):hover{color:#ffd1da;border-color:#bb6c7d;background:#4b2933}

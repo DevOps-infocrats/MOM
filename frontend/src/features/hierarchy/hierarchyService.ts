@@ -4,7 +4,7 @@ export type Space = { id: string; name: string; position: number; visibility?: '
 export type SpaceAccessGrant = { user_id: string; email: string; role: 'VIEWER'|'EDITOR' }
 export type ScopeVisibility = 'WORKSPACE'|'PRIVATE'|null
 export type Folder = { id: string; space: string; parent: string|null; name: string; visibility?: ScopeVisibility; can_edit?: boolean; can_manage?: boolean; position: number; archived_at?: string|null }
-export type WorkList = { id: string; space: string; folder: string|null; name: string; visibility?: ScopeVisibility; can_edit?: boolean; can_manage?: boolean; position: number; archived_at?: string|null }
+export type WorkList = { id: string; is_project_list?: boolean; project_id?: string|null; space: string; folder: string|null; name: string; visibility?: ScopeVisibility; can_edit?: boolean; can_manage?: boolean; position: number; archived_at?: string|null }
 export type ListGroup = { id: string; list: string; name: string; position: number; archived_at?: string|null }
 export type StatusOption = { code: string; name: string; category: 'NOT_STARTED'|'ACTIVE'|'DONE'|'CLOSED'; color: string; position: number }
 export type StatusConfig = { inherited: boolean; statuses: StatusOption[] }
@@ -32,6 +32,6 @@ export const hierarchyApi = {
   restore: async (kind: 'spaces'|'folders'|'lists'|'groups', id: string) => http.post(`/hierarchy/${kind}/${id}/restore/`),
   rename: async (kind: 'spaces'|'folders'|'lists'|'groups', id: string, name: string) => http.patch(`/hierarchy/${kind}/${id}/`, { name }),
   reorder: async (kind: 'spaces'|'folders'|'lists'|'groups', ids: string[]) => http.post(`/hierarchy/${kind}/reorder/`, { ids }),
-  statuses: async (kind: 'spaces'|'lists', id: string) => (await http.get(`/hierarchy/${kind}/${id}/statuses/`)).data as StatusConfig,
+  statuses: async (kind: 'spaces'|'lists', id: string, workspace?: string) => (await (workspace ? http.get(`/hierarchy/${kind}/${id}/statuses/`, {headers:{'X-Workspace-ID':workspace}}) : http.get(`/hierarchy/${kind}/${id}/statuses/`))).data as StatusConfig,
   configureStatuses: async (kind: 'spaces'|'lists', id: string, data: { inherit?: boolean; statuses?: Omit<StatusOption, 'position'>[] }) => (await http.put(`/hierarchy/${kind}/${id}/statuses/`, data)).data as StatusConfig,
 }

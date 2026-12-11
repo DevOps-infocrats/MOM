@@ -3,18 +3,19 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
+from django.db.models import Exists, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from apps.workspaces.audit import record_audit
-from apps.workspaces.context import active_membership_for
+from apps.workspaces.context import active_membership_for, active_workspace_for
 from apps.workspaces.models import WorkspaceMembership
 from .access import require_task_edit, visible_task_filter
-from .models import HomeInboxItem, HomeTask, HomeTaskBlocker, HomeTaskBlockerEntry
+from .models import HomeInboxItem, HomeTask, HomeTaskBlocker, HomeTaskBlockerEntry, WorkspaceBlockerRecipient
 from .schedule_history import record_downstream_schedule_revisions, record_schedule_revision
 from .scheduling import add_schedule_buffer_days
 from .statuses import task_status_options
@@ -43,11 +44,74 @@ def _member_request(member):
     return SimpleNamespace(user=member.user)
 
 
-def _members(task):
+def _workspace_members(workspace_id):
     return WorkspaceMembership.objects.filter(
-        workspace_id=task.workspace_id, state=WorkspaceMembership.State.ACTIVE, access_scope="",
+        workspace_id=workspace_id, state=WorkspaceMembership.State.ACTIVE, access_scope="",
         user__is_active=True,
     ).select_related("user", "custom_role__parent")
+
+
+def _members(task):
+    return _workspace_members(task.workspace_id)
+
+
+def _recipient_shortlist(workspace_id):
+    return WorkspaceBlockerRecipient.objects.filter(membership__workspace_id=workspace_id)
+
+
+def _report_targets(task, actor):
+    return _members(task).exclude(user_id=actor.pk).alias(
+        shortlist_configured=Exists(_recipient_shortlist(task.workspace_id))
+    ).filter(Q(shortlist_configured=False) | Q(blocker_recipient__isnull=False))
+
+
+class RecipientSelection(serializers.Serializer):
+    member_id = serializers.UUIDField()
+
+
+def _directory_member(member, available):
+    return {"id": member.pk, "name": member.directory_name or _name(member.user), "available": available}
+
+
+@api_view(("GET", "POST", "DELETE"))
+@transaction.atomic
+def blocker_recipients(request):
+    workspace = active_workspace_for(request)
+    member = active_membership_for(request, workspace)
+    if (member.access_scope or member.role not in (WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN)
+            or not member.has_permission("manage_members")):
+        raise PermissionDenied("Only workspace owners and administrators who can manage members can configure blocker recipients.")
+
+    shortlist = _recipient_shortlist(workspace.pk)
+    if request.method == "GET":
+        eligible = {
+            candidate.pk: candidate
+            for candidate in _workspace_members(workspace.pk).order_by("user__full_name", "user__email", "pk")
+            if candidate.has_permission("use_inbox")
+        }
+        saved = shortlist.select_related("membership__user").order_by("membership__user__full_name", "membership_id")
+        recipients = [_directory_member(row.membership, row.membership_id in eligible) for row in saved]
+        saved_ids = {row["id"] for row in recipients}
+        return Response({"recipients": recipients, "candidates": [
+            _directory_member(candidate, True) for pk, candidate in eligible.items() if pk not in saved_ids
+        ]})
+
+    selection = RecipientSelection(data=request.data if request.method == "POST" else request.query_params)
+    selection.is_valid(raise_exception=True)
+    member_id = selection.validated_data["member_id"]
+    if request.method == "DELETE":
+        deleted, _ = shortlist.filter(membership_id=member_id).delete()
+        if deleted:
+            record_audit(request, workspace, "workspace.blocker_recipient_removed", "workspace_membership", member_id)
+        return Response(status=204)
+
+    candidate = _workspace_members(workspace.pk).filter(pk=member_id).first()
+    if not candidate or not candidate.has_permission("use_inbox"):
+        raise ValidationError({"member_id": "Choose an active workspace member who can use Inbox."})
+    _, created = WorkspaceBlockerRecipient.objects.get_or_create(membership=candidate)
+    if created:
+        record_audit(request, workspace, "workspace.blocker_recipient_added", "workspace_membership", member_id)
+    return Response(_directory_member(candidate, True), status=201 if created else 200)
 
 
 def _visible(task, member):
@@ -152,8 +216,8 @@ class TaskBlockersMixin:
         if request.method == "GET":
             rows = task.blockers.select_related("reporter", "recipient", "pending_by").prefetch_related("entries__actor")
             if request.query_params.get("people") == "1":
-                people = [{"id":m.user_id,"name":_name(m.user)} for m in _members(task)
-                          .exclude(user_id=request.user.pk).order_by("user__full_name", "user_id") if _eligible(task, m)]
+                people = [{"id":m.user_id,"name":_name(m.user)} for m in _report_targets(task, request.user)
+                          .order_by("user__full_name", "user_id") if _eligible(task, m)]
                 return Response(people)
             focus = serializers.UUIDField(required=False).run_validation(request.query_params["blocker"]) if request.query_params.get("blocker") else None
             listed = list(rows[:100])
@@ -167,9 +231,9 @@ class TaskBlockersMixin:
         data = BlockerInput(data=request.data)
         data.is_valid(raise_exception=True)
         values = data.validated_data
-        target = _members(task).exclude(user_id=request.user.pk).filter(user_id=values["recipient_id"]).first()
+        target = _report_targets(task, request.user).filter(user_id=values["recipient_id"]).first()
         if not target or not _eligible(task, target):
-            raise ValidationError({"recipient_id":"Choose a person who can already open this task and use Inbox."})
+            raise ValidationError({"recipient_id":"Choose an eligible blocker recipient who can already open this task and use Inbox."})
         item = task.blockers.filter(reporter=request.user, recipient=target.user, description=values["description"],
                                     resolved_at__isnull=True).first()
         if item:

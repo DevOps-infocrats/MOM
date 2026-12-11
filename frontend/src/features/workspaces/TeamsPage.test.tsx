@@ -14,7 +14,7 @@ vi.mock('../home/homeService', () => ({
 }))
 vi.mock('./workspaceService', () => ({
   workspaceApi: {
-    designations: vi.fn(), emailInvitation: vi.fn(), addMemberManually: vi.fn(), members: vi.fn(), agents: vi.fn(), roles: vi.fn(), updateRole: vi.fn(), updateMember: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
+    designations: vi.fn(), emailInvitation: vi.fn(), addMemberManually: vi.fn(), members: vi.fn(), agents: vi.fn(), roles: vi.fn(), updateRole: vi.fn(), updateMember: vi.fn(), teams: vi.fn(), teamMembers: vi.fn(), teamAgents: vi.fn(), updateTeam: vi.fn(), removeTeamMember: vi.fn(), updateTeamMember: vi.fn(), updateTeamAgent: vi.fn(), heartbeat: vi.fn(),
     teamBookmarks: vi.fn(), teamActivity: vi.fn(), invitations: vi.fn(),
     presence: vi.fn(), memberTaskPriorities: vi.fn(), memberActivity: vi.fn(), timeOff: vi.fn(),
   },
@@ -46,6 +46,39 @@ function renderTeams({ actingWorkspace = workspace, ...props }: { onCreateTask?:
 }
 
 describe('Teams page scope', () => {
+  it('deactivates and reactivates a team and offers confirmed roster removal', async () => {
+    let active = true
+    vi.mocked(workspaceApi.teams).mockImplementation(async () => [{ ...team, is_active: active }])
+    vi.mocked(workspaceApi.members).mockResolvedValue([member])
+    vi.mocked(workspaceApi.teamMembers).mockResolvedValue([teamPerson])
+    vi.mocked(workspaceApi.updateTeam).mockImplementation(async (_workspace, _team, change) => {
+      active = change.is_active ?? active
+      return { ...team, is_active: active }
+    })
+    vi.mocked(workspaceApi.removeTeamMember).mockImplementation(async () => undefined as never)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      const user = userEvent.setup()
+      renderTeams()
+      await user.click(await screen.findByRole('button', { name: 'Open Design Team' }))
+      await user.click(await screen.findByRole('button', { name: 'Deactivate team' }))
+      expect(workspaceApi.updateTeam).toHaveBeenCalledWith(workspace.id, team.id, { is_active: false })
+      expect(await screen.findByText('Inactive team.')).toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Manage team members' }))
+      const roster = within(await screen.findByRole('region', { name: 'Team roster' }))
+      expect(roster.queryByRole('button', { name: 'Add member' })).toBeNull()
+      await user.click(await roster.findByRole('button', { name: 'Remove Team Member from team' }))
+      expect(workspaceApi.removeTeamMember).not.toHaveBeenCalled()
+      await user.click(roster.getByRole('button', { name: 'Confirm removal' }))
+      expect(workspaceApi.removeTeamMember).toHaveBeenCalledWith(workspace.id, team.id, member.user_id)
+      await user.click(screen.getByRole('button', { name: 'Activate team' }))
+      expect(workspaceApi.updateTeam).toHaveBeenCalledWith(workspace.id, team.id, { is_active: true })
+      expect(await roster.findByRole('button', { name: 'Add member' })).toBeVisible()
+    } finally {
+      confirm.mockRestore()
+    }
+  }, 15000)
+
   it('searches the same accounts in the default member table and Cards, keeping filters collapsed', async () => {
     vi.mocked(workspaceApi.members).mockResolvedValue([
       { ...member, employee_id: 'EMP-27', job_title: 'Designer', phone_number: '5550123' },
@@ -218,6 +251,7 @@ describe('Teams page scope', () => {
     renderTeams()
     await user.click(await screen.findByRole('button',{name:'Open Design Team'}))
     await user.click(await screen.findByRole('button',{name:'Manage team members'}))
+    await user.click(within(await screen.findByRole('region', { name: 'Team roster' })).getByRole('button', { name: 'Add member' }))
     await user.selectOptions(screen.getByRole('combobox',{name:'Team to add member to'}),team.id)
     await user.click(screen.getByRole('button',{name:'Invite by email'}))
     const invite=within(screen.getByRole('dialog',{name:'Invite by email'}))

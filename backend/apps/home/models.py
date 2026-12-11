@@ -437,6 +437,12 @@ class HomeComment(models.Model):
         ordering = ("-created_at",)
 
 
+class WorkspaceBlockerRecipient(models.Model):
+    membership = models.OneToOneField(
+        "workspaces.WorkspaceMembership", on_delete=models.CASCADE, related_name="blocker_recipient",
+    )
+
+
 class HomeTaskBlocker(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     task = models.ForeignKey(HomeTask, on_delete=models.CASCADE, related_name="blockers")

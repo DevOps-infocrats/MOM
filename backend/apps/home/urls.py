@@ -2,6 +2,7 @@ from rest_framework.routers import DefaultRouter
 from django.urls import include, path, re_path
 from .docs_library import docs_download, docs_library
 from .global_search import global_search
+from .task_blockers import blocker_recipients
 from .account_connectors import account_callback, account_check, account_connect, account_disconnect, account_status
 
 from .views import CommentViewSet, InboxViewSet, MeetingViewSet, MeetingAgendaItemViewSet, MeetingDecisionViewSet, MeetingActionItemViewSet, PostViewSet, TaskFieldDefinitionViewSet, TaskStatusViewSet, TaskViewSet, overview, overview_preferences, overview_all_tasks, overview_task_view_preferences, personal_assignments
@@ -22,6 +23,7 @@ router.register("meeting-action-items", MeetingActionItemViewSet, basename="home
 router.register("comments", CommentViewSet, basename="home-comment")
 
 urlpatterns = [
+    path("blocker-recipients/", blocker_recipients, name="home-blocker-recipients"),
     path("search/", global_search, name="home-global-search"),
     path("docs/", docs_library, name="home-docs-library"),
     path("docs/<str:kind>/<str:file_id>/download/", docs_download, name="home-docs-download"),

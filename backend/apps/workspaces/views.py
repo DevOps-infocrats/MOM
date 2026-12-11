@@ -333,9 +333,9 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         team = None
         if details.get("team_id"):
             self._require_team_admin(workspace, request)
-            team = workspace.teams.select_for_update().filter(pk=details["team_id"]).first()
+            team = workspace.teams.select_for_update().filter(pk=details["team_id"], is_active=True).first()
             if not team:
-                raise serializers.ValidationError({"team_id": "Choose a team in this workspace."})
+                raise serializers.ValidationError({"team_id": "Choose an active team in this workspace."})
 
         manager, access_role = configured_profile(workspace, actor, details, details["email"], details["role"])
 
@@ -574,8 +574,10 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
             return Response(status=status.HTTP_204_NO_CONTENT)
         serializer = TeamSerializer(team, data=request.data, partial=True, context={"request": request, "workspace": workspace})
         serializer.is_valid(raise_exception=True)
+        was_active = team.is_active
         team = serializer.save()
-        record_audit(request, workspace, "workspace.team_updated", "team", team.id, {"name": team.name})
+        action = ("workspace.team_activated" if team.is_active else "workspace.team_deactivated") if was_active != team.is_active else "workspace.team_updated"
+        record_audit(request, workspace, action, "team", team.id, {"name": team.name, "is_active": team.is_active})
         return Response(TeamSerializer(team, context={"request": request, "workspace": workspace}).data)
 
     @action(detail=True, methods=("get", "post", "delete"), url_path=r"teams/(?P<team_id>[^/.]+)/members")
@@ -601,10 +603,15 @@ class WorkspaceViewSet(InvitationOnboardingMixin, DesignationCatalogMixin, views
         user_id = request.data.get("user_id")
         if not user_id:
             return Response({"user_id": ["This field is required."]}, status=status.HTTP_400_BAD_REQUEST)
+        memberships = workspace.memberships.select_related("user").filter(portal_admin_anchor=False)
+        if request.method != "DELETE":
+            if not team.is_active:
+                raise serializers.ValidationError({"team_id": "Activate this team before adding members."})
+            memberships = memberships.filter(state=WorkspaceMembership.State.ACTIVE)
         try:
-            membership = workspace.memberships.select_related("user").get(user_id=user_id, state=WorkspaceMembership.State.ACTIVE)
+            membership = memberships.get(user_id=user_id)
         except WorkspaceMembership.DoesNotExist as exc:
-            raise NotFound("Choose an active member of this workspace.") from exc
+            raise NotFound("Choose a member of this workspace.") from exc
         if request.method == "DELETE":
             self._require_reassignment(self._open_tasks_for_member(workspace, membership.user, team=team))
             TeamMembership.objects.filter(team=team, membership=membership).delete()

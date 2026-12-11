@@ -1,3 +1,4 @@
+import { taskLocationLabel } from '../../hierarchy/workspaceWorkLinks'
 import { visibleTaskProgress } from '../../home/taskProgress'
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -329,10 +330,10 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
           <td><div className="overview-task-name" style={{ paddingInlineStart: `${Math.min(depth, 5) * 18}px` }}>{hasChildren ? <button type="button" className="overview-task-expand" aria-label={`${isCollapsed ? 'Show' : 'Hide'} subtasks for ${task.title}`} aria-expanded={!isCollapsed} onClick={() => setCollapsed(current => { const next = new Set(current); isCollapsed ? next.delete(task.id) : next.add(task.id); return next })}>
                 <ChevronDown size={15} aria-hidden="true" />
                 <span className="overview-subtask-count" aria-hidden="true">{(task.subtasks?.length ?? 0) > 99 ? '99+' : task.subtasks?.length}</span>
-              </button> : <span className="overview-task-expand-spacer" aria-hidden="true"/>}<button type="button" className="overview-task-open" onClick={() => onOpenTask(task)}>{task.title}</button></div></td>
+              </button> : <span className="overview-task-expand-spacer" aria-hidden="true"/>}<button type="button" className="overview-task-open" onClick={() => onOpenTask(task)}>{task.title}</button>{(task.source||task.linked_assignment?.projectName)&&<small className="overview-board-workspace" title={taskLocationLabel(task)}>{taskLocationLabel(task)}</small>}</div></td>
           {showWorkspace&&<td><span className="overview-workspace-name">{task.workspace_name || workspace?.name || 'Workspace'}</span></td>}
           <td>{task.assignee_details?.length ? <span className="overview-person-name">{task.assignee_details.map(person => person.name).join(', ')}</span> : <span className="overview-empty-value">Unassigned</span>}</td>
-          <td className="overview-table-status" style={{ '--status-color': colorFor(task) } as React.CSSProperties}><TaskStatusPicker floating disabled={task.linked_assignment?.canUpdate===false} requiresAssignee={!task.assignee_ids?.length} label={`Status for ${task.title}`} value={task.status} options={statusOptions(task)} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={status => onUpdateTask({ ...task, status })}/>{(task.is_blocked || task.is_waiting_buffer) && <span className="overview-task-constraint">{task.is_blocked ? 'Blocked' : 'Waiting'}</span>}</td>
+          <td className="overview-table-status" style={{ '--status-color': colorFor(task) } as React.CSSProperties}><TaskStatusPicker floating disabled={Boolean(task.source?.project)||task.linked_assignment?.canUpdate===false} requiresAssignee={!task.assignee_ids?.length} label={`Status for ${task.title}`} value={task.status} options={statusOptions(task)} blocked={Boolean(task.is_blocked || task.is_waiting_buffer)} onChange={status => onUpdateTask({ ...task, status })}/>{(task.is_blocked || task.is_waiting_buffer) && <span className="overview-task-constraint">{task.is_blocked ? 'Blocked' : 'Waiting'}</span>}</td>
           <td className="overview-schedule-cell">
             {task.completed_at ? <span className="overview-completion-date">Done {labelDate(task.completed_at, task.workspace_time_zone)}</span>
               : task.due_at ? <span>Due {labelDate(task.due_at, task.workspace_time_zone)}</span>
@@ -688,7 +689,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
           }}>
           <div className="overview-board-lane-header"><h3><span className="overview-lane-pill"><i aria-hidden="true"/><span>{option.name}</span></span><small aria-label={laneCards.length + (laneCards.length === 1 ? ' task' : ' tasks')}>{laneCards.length}</small></h3></div>
           <div className="overview-kanban-cards">{laneCards.length ? laneCards.slice(0,laneLimits[laneKey] || 20).map(task => {
-            const targets = statusOptions(task).filter(status => canMove(task,status.code))
+            const targets = task.source?.project?[]:statusOptions(task).filter(status => canMove(task,status.code))
             const people = task.assignee_details || [], person = people[0]
             const names = people.map(item => item.name).join(', ')
             const initials = person?.name.trim().split(/\s+/).slice(0,2).map(part => part[0]).join('').toUpperCase()
@@ -723,7 +724,7 @@ export default function OverviewTaskViews({ embedded, workspaceId, userId, works
                   </select>
                 </label>}
               </div>
-              {workspaceFilter === 'ALL' && task.workspace_name && <small className="overview-board-workspace" title={task.workspace_name}>{task.workspace_name}</small>}
+              {(task.source||task.linked_assignment?.projectName||workspaceFilter === 'ALL'&&task.workspace_name) && <small className="overview-board-workspace" title={task.linked_assignment?.sourceName||task.workspace_name}>{task.source||task.linked_assignment?.projectName?taskLocationLabel(task):task.workspace_name}</small>}
               {dependency && !explicitlyBlocked && <span className="overview-board-dependency">{dependency}</span>}
               <div className="overview-kanban-meta">
                 <span className={'overview-board-person' + (person ? '' : ' is-unassigned')} title={names || 'Unassigned'}><i aria-hidden="true">{initials}</i><span>{embedded && people.length ? people.map((item,index)=><Fragment key={item.id}>{index>0?', ':''}<span>{item.name}</span></Fragment>) : person ? person.name + (people.length > 1 ? ' +' + (people.length-1) : '') : 'Unassigned'}</span></span>

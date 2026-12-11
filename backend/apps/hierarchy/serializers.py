@@ -54,13 +54,16 @@ class FolderSerializer(serializers.ModelSerializer):
 
 
 class WorkListSerializer(serializers.ModelSerializer):
+    is_project_list = serializers.SerializerMethodField()
+    project_id = serializers.UUIDField(source='project_binding.project_id', read_only=True, default=None)
     can_edit = serializers.SerializerMethodField()
     can_manage = serializers.SerializerMethodField()
     class Meta:
         model = WorkList
-        fields = ("id", "space", "folder", "name", "visibility", "can_edit", "can_manage", "position", "archived_at", "created_at")
+        fields = ("id", "space", "folder", "name", "visibility", "can_edit", "can_manage", "position", "archived_at", "created_at", "is_project_list", "project_id")
         read_only_fields = ("id", "archived_at", "created_at")
 
+    def get_is_project_list(self, obj): return hasattr(obj, "project_binding")
     def get_can_edit(self, obj): return can_access_scope(self.context["request"], obj, write=True)
     def get_can_manage(self, obj): return can_manage_space(self.context["request"], obj.space)
 

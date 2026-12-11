@@ -1,11 +1,12 @@
 import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router-dom'
-import { fireEvent, render as renderTestingLibrary, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render as renderTestingLibrary, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { hierarchyApi } from './hierarchyService'
 import { homeApi } from '../home/homeService'
+import { projectApi, type Project } from '../project-planning/projectService'
 import { workspaceApi } from '../workspaces/workspaceService'
 import SpacesPage from './SpacesPage'
 
@@ -42,11 +43,54 @@ describe('Spaces hierarchy', () => {
     render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" onOpenTask={onOpenTask}/></QueryClientProvider>)
     await user.click(screen.getByRole('link', { name: /^Portfolios$/ }))
     expect(await screen.findByRole('button', { name: 'Open API' })).toBeVisible()
-    await user.click(screen.getByRole('link', { name: 'Portfolio tasks' }))
+    await user.click(screen.getByRole('link', { name: /^Tasks$/ }))
     await user.click(await screen.findByRole('button', { name: 'Open Build endpoint' }))
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }))
     await user.click(screen.getByRole('link', { name: /^Spaces$/ }))
     expect(await screen.findByRole('button', { name: 'Open Engineering space' })).toBeVisible()
+  })
+
+  it('separates project lists from portfolios and opens the canonical project and task', async () => {
+    const ownerTask = {...task,id:'workspace-task',title:'Workspace task',work_list:null,list_ids:[]}
+    const projectTask = {...task,id:'project-task',title:'Project task',source:{
+      project:{id:'project-1',name:'Release'},space_id:space.id,space_name:space.name,list_id:'project-list',list_name:'Tasks',
+    }}
+    vi.mocked(homeApi.tasks).mockResolvedValue([ownerTask,projectTask,{...projectTask},task])
+    vi.mocked(hierarchyApi.lists).mockResolvedValue([list,{...list,id:'project-list',name:'Project internal list',is_project_list:true}])
+    const projects=vi.spyOn(projectApi,'browseProjects').mockResolvedValue([{
+      id:'project-1',name:'Release',space_id:space.id,status:'ACTIVE',archived_at:null,
+    } as Project])
+    try {
+      const client = new QueryClient({defaultOptions:{queries:{retry:false}}})
+      const user=userEvent.setup()
+      render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" canBrowseProjects onOpenTask={vi.fn()}/></QueryClientProvider>)
+      await user.click(screen.getByRole('link',{name:'Portfolios'}))
+      expect(await screen.findByRole('button',{name:'Open API'})).toBeVisible()
+      expect(screen.queryByRole('button',{name:'Open Project internal list'})).not.toBeInTheDocument()
+      await user.click(screen.getByRole('link',{name:'Projects'}))
+      expect(await screen.findByRole('link',{name:'Open Release'})).toHaveAttribute('href','/workspace/projects?workspace=workspace-1&project=project-1')
+      await user.click(screen.getByRole('link',{name:'Tasks'}))
+      expect(await screen.findByRole('link',{name:'Open Project task'})).toHaveAttribute('href','/workspace/projects?workspace=workspace-1&project=project-1&task=project-task')
+      expect(screen.getByRole('button',{name:'Open Workspace task'})).toBeVisible()
+      expect(screen.getByRole('link',{name:'Home Overview'})).toHaveAttribute('href','/workspace/')
+    } finally {projects.mockRestore()}
+  })
+
+  it('shows only this Space’s projects and opens New project with this Space selected', async () => {
+    const found={id:'project-in-space',name:'PM Tool Project',space_id:space.id,root_folder_id:'project-root',status:'ACTIVE',archived_at:null}
+    const projects=vi.spyOn(projectApi,'browseProjects').mockResolvedValue([found,{...found,id:'external-project',name:'Other Space Project',space_id:'other-space'}] as Project[])
+    const context=vi.spyOn(projectApi,'context').mockResolvedValue({spaces:[{id:space.id,name:space.name,can_create:true}]})
+    vi.mocked(hierarchyApi.folders).mockResolvedValue([{id:'project-root',space:space.id,parent:null,name:found.name,position:0}])
+    try {
+      const client = new QueryClient({defaultOptions:{queries:{retry:false}}})
+      render(<QueryClientProvider client={client}><SpacesPage workspaceId="workspace-1" canBrowseProjects/></QueryClientProvider>)
+      await openSpace()
+      const region=within(await screen.findByRole('region',{name:'Projects in Engineering'}))
+      expect(await region.findByRole('link',{name:'Open project PM Tool Project'})).toHaveAttribute('href','/workspace/projects?workspace=workspace-1&project=project-in-space')
+      expect(region.queryByText('Other Space Project')).not.toBeInTheDocument()
+      expect(await region.findByRole('link',{name:'New project'})).toHaveAttribute('href','/workspace/projects?workspace=workspace-1&space=space-1&create=1')
+      expect(screen.queryByText('Open PM Tool Project subspace')).not.toBeInTheDocument()
+    } finally {projects.mockRestore();context.mockRestore()}
   })
 
   it('opens the shared task creator for the selected portfolio from Board view', async () => {

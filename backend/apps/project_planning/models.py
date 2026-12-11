@@ -70,6 +70,16 @@ class ProjectList(models.Model):
         indexes = [models.Index(fields=("project", "work_list"), name="pp_list_lookup_idx")]
 
 
+class ProjectTaskShare(models.Model):
+    """Explicit read-only access to one referenced task, never its workspace."""
+    reference = models.ForeignKey("project_planning.ProjectTaskReference", on_delete=models.CASCADE, related_name="shares")
+    recipient = models.ForeignKey("workspaces.WorkspaceMembership", on_delete=models.CASCADE,
+                                  related_name="shared_project_task_refs")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("reference", "recipient"), name="pp_reference_recipient_uniq")]
+
+
 class ProjectCommand(models.Model):
     """Only response identifiers are retained; replay rechecks present access."""
     workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE)
@@ -82,3 +92,12 @@ class ProjectCommand(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("workspace", "actor", "key"), name="pp_command_replay_uniq")]
+
+class ProjectTaskReference(models.Model):
+    """A planner shortcut to a task owned by another workspace."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="linked_tasks")
+    task = models.ForeignKey("home.HomeTask", on_delete=models.CASCADE, related_name="project_references")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("project", "task"), name="pp_task_reference_uniq")]

@@ -4,7 +4,11 @@ import type { Task } from '../../home/homeService'
 
 export type PersonalAssignment = {
   id: string; title: string; status: string; workspace_id: string; workspace_name: string
-  relationship: 'ASSIGNED' | 'ACCOUNTABLE'; can_update: boolean; update_as_source_manager?: boolean
+  owner_id?: string | null
+  project_name?: string
+  project_id?: string
+  shared_read_only?: boolean
+  relationship: 'ASSIGNED' | 'ACCOUNTABLE' | 'CREATED' | 'PROJECT_LINK'; can_update: boolean; update_as_source_manager?: boolean
   status_options: NonNullable<Task['available_statuses']>
   priority?: Task['priority']; due_at?: string | null; updated_at?: string; completed_at?: string | null
   assignee_details?: Task['assignee_details']; accountable_person_id?: string | null
@@ -13,10 +17,10 @@ export type PersonalAssignment = {
 
 export function assignmentRow(task: PersonalAssignment, destination: string): Task {
   return {
-    ...task, workspace_id: destination, description: '', parent: null, subtasks: [],
+    ...task, owner_id: task.owner_id || undefined, workspace_id: destination, description: '', parent: null, subtasks: [],
     due_at: task.due_at ?? null, priority: task.priority ?? 'NORMAL',
     available_statuses: task.status_options, assignee_ids: task.assignee_details?.map(p => p.id) ?? [],
-    linked_assignment: { sourceId: task.workspace_id, sourceName: task.workspace_name, role: task.relationship, canUpdate: task.can_update, asSourceManager: task.update_as_source_manager },
+    linked_assignment: { sourceId: task.workspace_id, sourceName: task.workspace_name, role: task.relationship, projectName: task.project_name, projectId: task.project_id, sharedReadOnly: task.shared_read_only, canUpdate: task.can_update, asSourceManager: task.update_as_source_manager },
   }
 }
 
@@ -28,6 +32,16 @@ export function usePersonalAssignments(workspaceId: string, userId: string, enab
     })).data.results,
     enabled,
     refetchInterval: 15000,
+  })
+}
+
+export function useProjectOverviewLinks(workspaceId:string,userId:string,enabled:boolean) {
+  return useQuery({
+    queryKey:['project-overview-links',userId,workspaceId],
+    queryFn:async()=> (await http.get<{results:PersonalAssignment[]}>('/project-planning/overview/references/',{
+      headers:{'X-Workspace-ID':workspaceId},
+    })).data.results,
+    enabled, retry:false, refetchInterval:15000,
   })
 }
 

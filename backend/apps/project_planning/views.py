@@ -14,10 +14,11 @@ from apps.hierarchy.models import Folder, Space, WorkList
 from apps.home.models import HomeTask
 from apps.home.serializers import TaskSerializer
 from apps.home.statuses import task_status_options
+from apps.home.task_attachments import task_create_payload
 from apps.home.views import TaskViewSet
 from apps.workspaces.audit import record_audit
 from apps.workspaces.models import Workspace, WorkspaceMembership
-from .models import Project, ProjectGrant, ProjectList
+from .models import Project, ProjectGrant, ProjectList, ProjectTaskReference
 from .policy import MANAGE, is_admin, role_for, visible_projects
 from .serializers import (EmptyInput, GrantInput, OwnerInput, ProjectCreate, ProjectPatch,
                           TaskCreate, TaskPatch, WbsCreate, WbsMove)
@@ -25,6 +26,10 @@ from .services import (MAX_DEPTH, PlannerError, actor, assert_open, bump, check_
                        cleaned, command, date_order, eligible_members, get_project,
                        paginate, project_lists, project_task_roots, projects_tasks, remember, require_manager,
                        respond, version)
+
+from .task_references import (create_linked_task, may_manage_reference_shares, overview_reference_rows,
+                              project_reference_queryset, reference_sharing_choices,
+                              replace_reference_shares, visible_references)
 
 PREFIX = "/api/v1/project-planning/projects/"
 
@@ -202,6 +207,12 @@ class ProjectViewSet(viewsets.ViewSet):
         writable=set(accessible_spaces(request,write=True,workspace=member.workspace).values_list("id",flat=True)) if allowed else set()
         return respond({"spaces":[{"id":s.id,"name":s.name,"can_create":s.id in writable} for s in spaces]})
 
+    def overview_references(self, request):
+        member = actor(request)
+        if member.access_scope or not all(member.has_permission(key) for key in ("use_projects", "use_tasks")):
+            raise PermissionDenied("You cannot view linked project work in this workspace.")
+        return respond({"results": overview_reference_rows(request, member, visible_projects(request, member))})
+
     def list(self, request):
         member=actor(request)
         category=request.query_params.get("archived","exclude")
@@ -326,7 +337,14 @@ class ProjectViewSet(viewsets.ViewSet):
         project=get_project(request,member,pk)
         role=role_for(project,member)
         lists=project_lists(request,project)
-        response={"lists":[{"id":row.pk,"name":row.name,"statuses":task_status_options(row,project.workspace)} for row in lists.order_by("name","pk")],
+        can_compose = role in MANAGE and not member.access_scope and not (
+            project.archived_at or project.space.archived_at or project.root_folder.archived_at
+        ) and all(member.has_permission(key) for key in ("use_projects", "use_tasks", "create_tasks"))
+        if can_compose:
+            request._project_planning_write = project.id
+        response={"lists":[{"id":row.pk,"name":row.name,"statuses":task_status_options(row,project.workspace),
+                            "can_create_task":can_compose and can_access_scope(request,row,write=True)}
+                           for row in lists.order_by("name","pk")],
                   "members":[],"grant_candidates":[]}
         if role in MANAGE:
             response["members"]=[{"membership_id":m.id,"user_id":m.user_id,"name":m.user.full_name or m.user.email,"role":r} for m,r in eligible_members(request,project,writers=True)]
@@ -440,6 +458,86 @@ class ProjectViewSet(viewsets.ViewSet):
             bump(project)
             remember(member,key,digest,project,task.pk)
         return respond(task_payload(task,project,member,request),201,tag=version(project,task.id),location=f"{project_path(project)}tasks/{task.id}/")
+
+    @transaction.atomic
+    def compose_task(self, request, pk=None):
+        """Create a top-level project task using the standard New Task form."""
+        member = actor(request, lock=True)
+        if member.access_scope or not all(member.has_permission(key) for key in ("use_projects", "use_tasks", "create_tasks")):
+            raise PermissionDenied("Task creation is disabled for your workspace role.")
+        project = get_project(request, member, pk, lock=True)
+        require_manager(project, member)
+        assert_open(project)
+        payload = task_create_payload(request)
+        if not isinstance(payload, dict) or payload.get("parent"):
+            raise ValidationError({"parent": "Use the Project Planner to create a project subtask."})
+        destination = request.query_params.get("destination_workspace")
+        if destination:
+            destination_id = serializers.UUIDField().run_validation(destination)
+            if destination_id != project.workspace_id:
+                data = create_linked_task(request, project, payload, destination_id)
+                bump(project)
+                return respond(data, 201)
+        home_id = serializers.UUIDField().run_validation(payload.get("work_list"))
+        request._project_planning_write = project.id
+        home = list_target(request, project, home_id)
+        serializer = TaskSerializer(data={**payload, "work_list": str(home.pk)}, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        for key, error_field in (("assignees", "assignee_ids"), ("reviewers", "reviewer_ids")):
+            try:
+                validate_assignees({"assignee_user_ids": [u.pk for u in serializer.validated_data.get(key, [])]}, request, project, home)
+            except ValidationError as error:
+                raise ValidationError({error_field: error.detail["assignee_user_ids"]}) from None
+        adapter = TaskViewSet()
+        adapter.request = request
+        adapter.perform_create(serializer)
+        task = serializer.instance
+        sibling_end = HomeTask.objects.filter(work_list=home, parent__isnull=True, archived_at__isnull=True).exclude(pk=task.pk).aggregate(
+            end=Max("project_wbs_position"))["end"]
+        task.project_wbs_position = (sibling_end if sibling_end is not None else -1) + 1
+        task.save(update_fields=("project_wbs_position",))
+        bump(project)
+        return respond(serializer.data, 201, tag=version(project, task.id),
+                       location=f"{project_path(project)}tasks/{task.id}/")
+
+    def task_references(self, request, pk=None):
+        member = actor(request)
+        project = get_project(request, member, pk)
+        if project.archived_at or project.space.archived_at or project.root_folder.archived_at:
+            return respond({"results": [], "next_cursor": None})
+        raw_cursor = request.query_params.get("cursor")
+        after = serializers.IntegerField(min_value=1, max_value=9223372036854775807).run_validation(raw_cursor) if raw_cursor else None
+        return respond(visible_references(request, member, project, after))
+
+    def task_reference_detail(self,request,pk=None,task_id=None):
+        member=actor(request)
+        if member.access_scope or not all(member.has_permission(key) for key in ("use_projects","use_tasks")):
+            raise PermissionDenied("You cannot view this linked task.")
+        project=get_project(request,member,pk)
+        assert_open(project)
+        refs=ProjectTaskReference.objects.filter(project=project,task_id=task_id,task__archived_at__isnull=True)
+        row=get_object_or_404(project_reference_queryset(request,member,refs).select_related("task__workspace"))
+        task=row.task
+        return respond({"id":str(task.pk),"title":task.title,"description":task.description,"status":task.status,
+                        "priority":task.priority,"due_at":task.due_at,"workspace_name":task.workspace.name})
+
+    @transaction.atomic
+    def task_reference_sharing(self,request,pk=None,task_id=None):
+        writing=request.method=="PUT"
+        member=actor(request,lock=writing)
+        project=get_project(request,member,pk,lock=writing)
+        require_manager(project,member)
+        assert_open(project)
+        query=ProjectTaskReference.objects.filter(project=project,task_id=task_id,task__archived_at__isnull=True)
+        if writing:
+            query=query.select_for_update(of=("self",))
+        ref=get_object_or_404(query.select_related("project","task__workspace","task__work_list"))
+        if not may_manage_reference_shares(request,member,ref):
+            raise PermissionDenied("You need permission to manage this project and share the original task.")
+        if writing:
+            ids=serializers.ListField(child=serializers.UUIDField(),max_length=200).run_validation(request.data.get("recipients"))
+            replace_reference_shares(request,project,ref,ids)
+        return respond({"recipients":reference_sharing_choices(request,project,ref)})
 
     def read_task(self,request,pk=None,task_id=None):
         member=actor(request)

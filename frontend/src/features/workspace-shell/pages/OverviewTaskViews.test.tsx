@@ -176,7 +176,7 @@ describe('Overview task board', () => {
     await waitFor(() => expect(homeApi.overviewTaskViewPreference).toHaveBeenCalled())
     await user.click(screen.getByRole('button', { name: 'Kanban' }))
     const board = await screen.findByRole('region', { name: 'Kanban board' })
-    expect(within(board).getByRole('region', { name: 'In progress column' })).toHaveTextContent('Drop tasks here')
+    expect(within(within(board).getByRole('region', { name: 'In progress column' })).getByRole('button', { name: 'Add task in In progress' })).toBeVisible()
     await user.selectOptions(within(board).getByRole('combobox', { name: 'Move Write release notes' }), 'IN_PROGRESS')
     expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ id: 'card', status: 'IN_PROGRESS' }))
     expect(within(board).queryByRole('combobox', { name: 'Move Await sign-off' })).not.toBeInTheDocument()

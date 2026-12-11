@@ -225,7 +225,7 @@ class TeamSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Team
-        fields = ("id", "workspace", "parent_id", "parent_name", "child_team_count", "name", "description", "member_count", "is_member", "created_by", "created_at", "updated_at")
+        fields = ("id", "workspace", "parent_id", "parent_name", "child_team_count", "name", "description", "is_active", "member_count", "is_member", "created_by", "created_at", "updated_at")
         read_only_fields = ("id", "workspace", "member_count", "created_by", "created_at", "updated_at")
 
     def to_representation(self, obj):

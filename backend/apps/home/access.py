@@ -89,7 +89,7 @@ def _task_visibility(request, workspace):
     ).values("work_list_id")
     # Hierarchy access, like direct assignment, never overrides the source list or project.
     reported = Q(assignees__in=reporting_assignee_ids(request, actor))
-    return guard & boundary & (assigned | reported | Q(work_list_id__in=managed_lists))
+    return guard & boundary & (assigned | Q(owner_id=request.user.pk) | reported | Q(work_list_id__in=managed_lists))
 
 
 

@@ -7,12 +7,14 @@ import type { OverviewSummary, OverviewTaskPage, OverviewWidget, Task, TaskStatu
 import type { WorkspaceMember } from '../../workspaces/workspaceService'
 import { homeApi } from '../../home/homeService'
 import OverviewTaskViews from './OverviewTaskViews'
+import { WorkspaceWorkNav } from '../../hierarchy/WorkspaceWorkNav'
+import { projectWorkHref } from '../../hierarchy/workspaceWorkLinks'
 import { statusCategoryColor, taskStatusColor, TASK_STATUS_COLORS } from '../../home/taskStatusColors'
 import './OverviewDashboard.css'
 import './OverviewReview.css'
 
 type CardDefinition={type:string;title:string;description:string;category:string;icon:ComponentType<{size?:number}>;available:boolean;reason?:string}
-type Props={workspaceId:string;userId:string;data?:OverviewSummary;taskPage?:OverviewTaskPage;sharedTasks?:Task[];tasks:Task[];members:WorkspaceMember[];workspaces?:OverviewTaskPage['workspaces'];priorityColors:Record<Task['priority'],string>;isLoading:boolean;isError:boolean;isRefreshing:boolean;tasksLoading:boolean;membersLoading:boolean;onRetry:()=>void;tasksError:boolean;onRetryTasks:()=>void;onOpenTask?:(task:Task)=>void;onUpdateTask?:(task:Task)=>void;onLoadMore?:(page:OverviewTaskPage)=>void;onCreateTask?:(workspaceId:string,status?:string)=>void;userName:string;workspaceName:string;workspaceRole:string;renderTask:(task:Task,statuses:TaskStatus[])=>ReactNode}
+type Props={workspaceId:string;canBrowseSpaces?:boolean;canBrowseProjects?:boolean;userId:string;data?:OverviewSummary;taskPage?:OverviewTaskPage;sharedTasks?:Task[];tasks:Task[];members:WorkspaceMember[];workspaces?:OverviewTaskPage['workspaces'];priorityColors:Record<Task['priority'],string>;isLoading:boolean;isError:boolean;isRefreshing:boolean;tasksLoading:boolean;membersLoading:boolean;onRetry:()=>void;tasksError:boolean;onRetryTasks:()=>void;onOpenTask?:(task:Task)=>void;onUpdateTask?:(task:Task)=>void;onLoadMore?:(page:OverviewTaskPage)=>void;onCreateTask?:(workspaceId:string,status?:string)=>void;userName:string;workspaceName:string;workspaceRole:string;renderTask:(task:Task,statuses:TaskStatus[])=>ReactNode}
 
 const categories=[['Featured',Heart],['Overview',Gauge],['AI Cards',Sparkles],['Custom',BarChart3],['Sprints',FolderKanban],['Statuses',Activity],['Tags',Tag],['Assignees',Users],['Priorities',ShieldAlert],['Time Tracking',Timer],['Tables',Table2],['Embeds and Apps',Code2]] as const
 const catalog:CardDefinition[]=[
@@ -47,14 +49,16 @@ const openTask=(task:Task,statuses:TaskStatus[])=>{
   const doneStatus=configured.find(status=>('code' in status?status.code:status.name)===task.status||status.name===task.status)
   return doneStatus?.category!=='DONE'&&doneStatus?.category!=='CLOSED'&&task.status!=='DONE'&&task.status!=='CLOSED'&&task.completed_at==null
 }
-const taskHref=(task:Task)=>`/workspace/my-tasks?view=all&task=${encodeURIComponent(task.id)}&return=overview${task.workspace_id?`&workspace=${encodeURIComponent(task.workspace_id)}`:''}`
+const standardTaskHref=(task:Task)=>`/workspace/my-tasks?view=all&task=${encodeURIComponent(task.id)}&return=overview${task.workspace_id?`&workspace=${encodeURIComponent(task.workspace_id)}`:''}`
 const newKey=(type:string)=>`${type}-${globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2,7)}`
 
-export default function OverviewDashboard({workspaceId,userId,data,taskPage,sharedTasks,tasks,members,workspaces,priorityColors,isLoading,isError,isRefreshing,tasksLoading,membersLoading,onRetry,tasksError,onRetryTasks,onOpenTask,onUpdateTask,onLoadMore,onCreateTask,renderTask}:Props) {
+export default function OverviewDashboard({workspaceId,canBrowseSpaces=false,canBrowseProjects=false,userId,data,taskPage,sharedTasks,tasks,members,workspaces,priorityColors,isLoading,isError,isRefreshing,tasksLoading,membersLoading,onRetry,tasksError,onRetryTasks,onOpenTask,onUpdateTask,onLoadMore,onCreateTask,renderTask}:Props) {
   const queryClient=useQueryClient(), [category,setCategory]=useState('Featured'),[galleryOpen,setGalleryOpen]=useState(false),[chartSetup,setChartSetup]=useState(false),[chartDimension,setChartDimension]=useState('status'),[widgetSearch,setWidgetSearch]=useState('')
   const [overviewSection,setOverviewSection]=useState<'TASKS'|'INSIGHTS'>('TASKS')
   const [recentSearch,setRecentSearch]=useState(''),[recentStatus,setRecentStatus]=useState('ALL'),[recentPriority,setRecentPriority]=useState('ALL')
   const [tableSearch,setTableSearch]=useState(''),[externalTitle,setExternalTitle]=useState(''),[externalUrl,setExternalUrl]=useState('')
+  const taskHref=(task:Task)=>canBrowseProjects&&task.source?.project
+    ?projectWorkHref(task.workspace_id||workspaceId,task.source.project.id,task.id):standardTaskHref(task)
   const preferenceKey=['home-overview-preferences',workspaceId,userId]
   const preferences=useQuery({queryKey:preferenceKey,queryFn:homeApi.overviewPreferences,enabled:!!workspaceId&&!!userId})
   const savePreferences=useMutation({mutationFn:(widgets:OverviewWidget[])=>homeApi.saveOverviewPreferences(widgets),onMutate:async widgets=>{await queryClient.cancelQueries({queryKey:preferenceKey});const previous=queryClient.getQueryData<{widgets:OverviewWidget[];configured:boolean}>(preferenceKey);queryClient.setQueryData(preferenceKey,{widgets,configured:true});return {previous}},onSuccess:result=>queryClient.setQueryData(preferenceKey,result),onError:(_error,_widgets,context)=>{if(context?.previous)queryClient.setQueryData(preferenceKey,context.previous);toast.error('The Overview card layout could not be saved. Try again.')}})
@@ -125,6 +129,7 @@ export default function OverviewDashboard({workspaceId,userId,data,taskPage,shar
         </div>
       </div>
     </header>
+    {canBrowseSpaces&&<WorkspaceWorkNav workspace={workspaceId} projects={canBrowseProjects}/>}
     {isError&&<div className="overview-error" role="alert"><div><b>Overview data could not be loaded.</b><span>Check your connection and try again.</span></div><button onClick={onRetry} disabled={isRefreshing}><RefreshCw size={14}/> Retry</button></div>}
     {tasksError&&<div className="overview-notice" role="status"><span>Some task or member details could not be loaded. Retry to refresh task cards.</span><button onClick={onRetryTasks}>Retry task details</button></div>}
     {overviewSection==='TASKS'&&!taskPage&&<section className="overview-task-view-placeholder" role="region" aria-label="All workspace tasks" aria-busy={!isError}><div className="overview-task-placeholder-icon"><Table2 size={19}/></div><div><span className="overview-task-view-eyebrow">SELECTED WORKSPACE</span><h2>{isError?'Task board unavailable':'Loading your tasks'}</h2><p>{isError?'Task data could not be loaded. Use Retry above to try again.':'Getting tasks and dates from your workspaces…'}</p></div>{!isError&&<span className="overview-task-placeholder-progress" role="status">Loading…</span>}</section>}

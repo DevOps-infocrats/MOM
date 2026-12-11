@@ -53,6 +53,101 @@ class ProjectPlannerTests(APITestCase):
         self.assertEqual(result.status_code,200,getattr(result,"data",None))
         return result
 
+    def test_compose_task_uses_selected_project_and_preserves_task_fields(self):
+        path=self.get_path(self.create())
+        home=str(self.lists(path)[0]["id"])
+        other_path=self.get_path(self.create("Other project"))
+        self.assertTrue(self.lists(path)[0]["can_create_task"])
+        payload={"work_list":home,"title":"Composed task","checkpoint_titles":["Verify release"],
+                 "checklist":[{"text":"Run tests","done":False}],"tags":["release"]}
+        res=self.call("post",path+"tasks/compose/",payload)
+        self.assertEqual(res.status_code,201,res.data)
+        task=HomeTask.objects.get(pk=res.data["id"])
+        self.assertEqual(str(task.work_list_id),home)
+        self.assertEqual(list(task.work_items.values_list("title", flat=True)), ["Verify release"])
+        self.assertEqual(task.tags,["release"])
+        self.assertEqual(self.call("post",other_path+"tasks/compose/",payload).status_code,404)
+        self.assertEqual(str(self.call("get",path+"tasks/").data["results"][0]["id"]),res.data["id"])
+        self.grant(path,self.viewer_link,"VIEWER")
+        self.client.force_authenticate(self.viewer)
+        self.assertFalse(self.lists(path)[0]["can_create_task"])
+        self.assertEqual(self.call("post",path+"tasks/compose/",payload).status_code,403)
+        self.assertEqual(HomeTask.objects.filter(title="Composed task").count(),1)
+
+    def test_linked_task_stays_in_destination_and_uses_both_permission_boundaries(self):
+        path = self.get_path(self.create())
+        compose = path + f"tasks/compose/?destination_workspace={self.other_workspace.pk}"
+        self.assertEqual(self.call("post", compose, {"title": "No destination membership"}).status_code, 403)
+        WorkspaceMembership.objects.create(workspace=self.other_workspace, user=self.owner, role="ADMIN")
+        self.assertEqual(self.call("post", compose, {
+            "title": "Invalid cross-workspace list", "work_list": str(self.lists(path)[0]["id"]),
+        }).status_code, 400)
+        created = self.call("post", compose, {"title": "Destination only", "tags": ["linked"], "status": "TODO", "team_id": None, "assignee_ids": [], "assignee_allocations": [], "reviewer_ids": [], "review_policy": "NONE", "parent": None})
+        self.assertEqual(created.status_code, 201, created.data)
+        task = HomeTask.objects.get(pk=created.data["id"])
+        self.assertEqual(task.workspace_id, self.other_workspace.pk)
+        self.assertIsNone(task.work_list_id)
+        self.assertEqual(task.tags, ["linked"])
+        self.assertFalse(self.call("get", path+"tasks/").data["results"])
+        links = path + "tasks/references/"
+        linked = self.call("get", links)
+        self.assertEqual(linked.status_code, 200, linked.data)
+        self.assertEqual(linked.data["results"][0]["id"], task.pk)
+        overview = "/api/v1/project-planning/overview/references/"
+        row, = self.call("get", overview).data["results"]
+        self.assertEqual((row["id"],row["workspace_id"],row["relationship"],row["can_update"]),
+                         (str(task.pk),str(self.other_workspace.pk),"PROJECT_LINK",False))
+        self.grant(path,self.viewer_link,"VIEWER")
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.call("get", links).data["results"], [])
+        self.assertEqual(self.call("post", compose, {"title": "Viewer cannot create"}).status_code, 403)
+        WorkspaceMembership.objects.create(workspace=self.other_workspace, user=self.viewer)
+        self.assertEqual(self.call("get", links).data["results"], [])
+        task.assignees.add(self.viewer)
+        self.assertEqual(self.call("get", links).data["results"][0]["id"], task.pk)
+        task.assignees.remove(self.viewer)
+        self.assertEqual(self.call("get", links).data["results"], [])
+        self.assertEqual(self.call("get", overview).data["results"], [])
+
+    def test_explicit_share_reveals_only_one_reference_and_is_revocable(self):
+        src = self.get_path(self.create("Shared project"))
+        self.grant(src,self.viewer_link,"VIEWER")
+        self.grant(src,self.member_link,"MEMBER")
+        WorkspaceMembership.objects.create(workspace=self.other_workspace,user=self.owner,role="ADMIN")
+        compose=src+f"tasks/compose/?destination_workspace={self.other_workspace.pk}"
+        task=self.call("post",compose,{"title":"Specifically shared task","description":"Only the linked task is visible."})
+        secret=self.call("post",compose,{"title":"Another linked task"})
+        self.assertEqual(task.status_code,201,task.data)
+        self.assertEqual(secret.status_code,201,secret.data)
+        root=src+"tasks/references/"
+        detail=root+f"{task.data['id']}/"
+        sharing=detail+"sharing/"
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.call("get",root).data["results"],[])
+        self.assertEqual(self.call("get",detail).status_code,404)
+        self.assertEqual(self.call("get",sharing).status_code,403)
+        self.client.force_authenticate(self.owner)
+        granted=self.call("put",sharing,{"recipients":[str(self.viewer_link.pk)]})
+        self.assertEqual(granted.status_code,200,granted.data)
+        self.client.force_authenticate(self.viewer)
+        row,=self.call("get",root).data["results"]
+        self.assertTrue(row["shared_read_only"])
+        self.assertEqual(str(row["id"]),str(task.data["id"]))
+        view=self.call("get",detail)
+        self.assertEqual(view.status_code,200,view.data)
+        self.assertEqual(view.data["description"],"Only the linked task is visible.")
+        self.assertEqual(self.call("get",root+f"{secret.data['id']}/").status_code,404)
+        self.assertEqual(self.call("get",f"/api/v1/home/tasks/{task.data['id']}/",workspace=self.other_workspace).status_code,403)
+        overview,=self.call("get","/api/v1/project-planning/overview/references/").data["results"]
+        self.assertTrue(overview["shared_read_only"])
+        self.assertFalse(overview["can_update"])
+        self.client.force_authenticate(self.member)
+        self.assertEqual(self.call("get",detail).status_code,404)
+        self.client.force_authenticate(self.owner)
+        revoked=self.call("put",sharing,{"recipients":[]})
+        self.assertEqual(revoked.status_code,200,revoked.data)
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.call("get",detail).status_code,404)
     def test_multiple_projects_same_space_create_retry_and_isolated_tasks(self):
         key=uuid4()
         payload={"space_id":str(self.space.pk),"name":"One"}
@@ -65,6 +160,11 @@ class ProjectPlannerTests(APITestCase):
         second=self.create("Two")
         self.assertEqual(Project.objects.filter(space=self.space).count(),2)
         self.assertEqual(ProjectList.objects.filter(project__space=self.space).count(),2)
+        hierarchy = self.call("get", "/api/v1/hierarchy/lists/")
+        self.assertEqual(hierarchy.status_code, 200, hierarchy.data)
+        project_list_ids = set(ProjectList.objects.filter(project__space=self.space).values_list("work_list_id", flat=True))
+        self.assertEqual({row["id"] for row in hierarchy.data if row["is_project_list"]},
+                         {str(pk) for pk in project_list_ids})
         first_path=self.get_path(first)
         second_path=self.get_path(second)
         t=self.task(first_path)

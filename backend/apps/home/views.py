@@ -86,6 +86,8 @@ class TaskViewSet(TaskBlockersMixin, TaskAttachmentsMixin, TaskBrdMixin, OwnedVi
             locked_team = Team.objects.select_for_update().get(pk=team.pk, workspace_id=team.workspace_id)
         except Team.DoesNotExist as exc:
             raise serializers.ValidationError({"team_id": "Choose a team that still exists in this workspace."}) from exc
+        if not locked_team.is_active and (task is None or task.team_id != locked_team.pk):
+            raise serializers.ValidationError({"team_id": "Choose an active team for new work."})
         assignees = serializer.validated_data.get("assignees", task.assignees.all() if task else ())
         reviewers = serializer.validated_data.get("reviewers", task.reviewers.all() if task else ())
         agents = serializer.validated_data.get("agent_assignee_ids", task.agent_assignments.select_related("agent").values_list("agent", flat=True) if task else ())
@@ -804,6 +806,48 @@ class TaskViewSet(TaskBlockersMixin, TaskAttachmentsMixin, TaskBrdMixin, OwnedVi
         instance.save(update_fields=("archived_at", "updated_at"))
         record_audit(self.request, instance.workspace, "task.archived", "task", instance.id)
 
+    @action(detail=True, methods=("get", "delete"), url_path="delete-todo")
+    @transaction.atomic
+    def delete_todo(self, request, pk=None):
+        """Archive only a task still in To do, without cascading to subtasks."""
+        from apps.project_planning.policy import canonical_project, MANAGE, role_for
+        from apps.project_planning.models import Project
+        from apps.project_planning.services import bump
+
+        task = self.get_object()
+        deleting = request.method == "DELETE"
+        actor = active_membership_for(request, task.workspace, lock=deleting)
+        if actor.access_scope or not all(actor.has_permission(key) for key in ("use_tasks", "delete_tasks")):
+            raise PermissionDenied("You do not have permission to delete tasks.")
+        project = canonical_project(task)
+        if project:
+            if deleting:
+                project = Project.objects.select_for_update().get(pk=project.pk)
+            if (not actor.has_permission("use_projects") or role_for(project, actor) not in MANAGE
+                    or project.archived_at or project.space.archived_at or project.root_folder.archived_at):
+                raise PermissionDenied("You cannot delete tasks in this project.")
+            request._project_planning_write = project.pk
+        if deleting:
+            task = get_object_or_404(HomeTask.objects.select_for_update(), pk=task.pk,
+                                     workspace_id=task.workspace_id, archived_at__isnull=True)
+        if project:
+            if not task.work_list_id or not can_access_scope(request, task.work_list, write=True):
+                raise PermissionDenied("You cannot delete tasks in this project list.")
+        elif (not actor.has_permission("manage_tasks") and task.owner_id != request.user.pk
+              and not task.assignees.filter(pk=request.user.pk).exists()):
+            raise PermissionDenied("You cannot delete this task.")
+        require_task_edit(request, task)
+        can_delete = (task.status == HomeTask.Status.TODO and not task.completed_at
+                      and not task.subtasks.filter(archived_at__isnull=True).exists())
+        if not deleting:
+            return Response({"can_delete": can_delete})
+        if not can_delete:
+            raise ValidationError({"detail": "Only To do tasks without active subtasks can be deleted here."})
+        self.perform_destroy(task)
+        if project:
+            bump(project)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @action(detail=True, methods=("post",))
     def subtasks(self, request, pk=None):
         parent = self.get_object()
@@ -1432,9 +1476,13 @@ def personal_assignments(request):
         workspace = member.workspace
         available_lists = accessible_lists(person_request, workspace=workspace).filter(archived_at__isnull=True, space__archived_at__isnull=True)
         viewer_membership = member if viewing_own else active_membership_for(request, workspace)
+        relationship = Q(assignees=subject) | Q(accountable_membership=member)
+        # Creator links belong to the signed-in creator, not to everyone viewing their workspace.
+        if viewing_own and not member.access_scope:
+            relationship |= Q(owner=subject)
         candidates = HomeTask.objects.filter(
             visible_task_filter(person_request, workspace=workspace),
-            Q(assignees=subject) | Q(accountable_membership=member),
+            relationship,
             Q(work_list_id__in=available_lists.values("id")) | Q(work_list__isnull=True, list_memberships__isnull=True),
             workspace=workspace, archived_at__isnull=True,
         )
@@ -1454,7 +1502,9 @@ def personal_assignments(request):
                 "planned_start_date": task.planned_start_date,
                 "assignee_details": [{"id": str(user.pk), "name": user.full_name or user.email} for user in task.assignees.all()],
                 "accountable_person_id": str(subject.pk) if task.accountable_membership_id == member.pk else None,
-                "relationship": "ASSIGNED" if subject.pk in assignees else "ACCOUNTABLE",
+                "owner_id": str(subject.pk) if viewing_own and task.owner_id == subject.pk else None,
+                "relationship": ("ASSIGNED" if subject.pk in assignees else
+                                 "ACCOUNTABLE" if task.accountable_membership_id == member.pk else "CREATED"),
                 "can_update": can_manage_source or can_update_assignment,
                 "update_as_source_manager": can_manage_source,
                 "status_options": task_status_options(task.work_list, workspace),

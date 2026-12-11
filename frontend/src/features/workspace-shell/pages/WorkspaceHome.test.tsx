@@ -8,6 +8,7 @@ import { restoreUser, updateDisplayName } from '../../auth/services/authService'
 import type { UserProfile } from '../../auth/types/auth'
 import { homeApi } from '../../home/homeService'
 import { hierarchyApi } from '../../hierarchy/hierarchyService'
+import { projectApi, type Project } from '../../project-planning/projectService'
 import { workspaceApi } from '../../workspaces/workspaceService'
 import { chatApi, type ChatMessage } from '../../chat/chatService'
 import { http } from '../../../core/api/http'
@@ -21,8 +22,8 @@ vi.mock('../../chat/chatService', () => ({ chatApi: { rooms: vi.fn(), taskMessag
 vi.mock('../../chat/useChatSocket', () => ({ useChatSocket: () => ({ connected: false, send: () => {} }) }))
 vi.mock('../../home/homeService', () => ({
   homeApi: {
-    overview: vi.fn(), overviewAllTasks: vi.fn(), overviewTaskViewPreference: vi.fn(), saveOverviewTaskViewPreference: vi.fn(), overviewPreferences: vi.fn(), saveOverviewPreferences: vi.fn(), tasks: vi.fn(), taskForWorkspace: vi.fn(), statuses: vi.fn(), tasksForWorkspace: vi.fn(), statusesForWorkspace: vi.fn(), addStatus: vi.fn(), saveTask: vi.fn(), updateTask: vi.fn(), updateTaskStatus: vi.fn(), taskActivity: vi.fn(),
-    deleteTask: vi.fn(), addSubtask: vi.fn(), checkpoints: vi.fn(), addCheckpoint: vi.fn(), updateCheckpoint: vi.fn(), workItems: vi.fn(), updateWorkItem: vi.fn(), workItemComments: vi.fn(), addWorkItemComment: vi.fn(), generateWorkPlan: vi.fn(), timeEntries: vi.fn(), addTimeEntry: vi.fn(), taskTimer: vi.fn(), startTaskTimer: vi.fn(), stopTaskTimer: vi.fn(), dependencyEdges: vi.fn(), saveDependencyEdge: vi.fn(), removeDependencyEdge: vi.fn(), deployments: vi.fn(), recordDeployment: vi.fn(), customFields: vi.fn(), setCustomField: vi.fn(), taskFieldDefinitions: vi.fn(), createTaskField: vi.fn(), progressUpdates: vi.fn(), addProgressUpdate: vi.fn(), reviews: vi.fn(), requestReview: vi.fn(), reviewDecision: vi.fn(), inbox: vi.fn(), moveInbox: vi.fn(), setInboxRead: vi.fn(), clearInbox: vi.fn(), posts: vi.fn(),
+    overview: vi.fn(), overviewAllTasks: vi.fn(), overviewTaskViewPreference: vi.fn(), saveOverviewTaskViewPreference: vi.fn(), overviewPreferences: vi.fn(), saveOverviewPreferences: vi.fn(), tasks: vi.fn(), taskForWorkspace: vi.fn(), statuses: vi.fn(), tasksForWorkspace: vi.fn(), statusesForWorkspace: vi.fn(), addStatus: vi.fn(), saveTask: vi.fn(), saveProjectTask: vi.fn(), updateTask: vi.fn(), updateTaskStatus: vi.fn(), taskActivity: vi.fn(),
+    deleteTask: vi.fn(), canDeleteTodo: vi.fn().mockResolvedValue(false), deleteTodo: vi.fn(), addSubtask: vi.fn(), checkpoints: vi.fn(), addCheckpoint: vi.fn(), updateCheckpoint: vi.fn(), workItems: vi.fn(), updateWorkItem: vi.fn(), workItemComments: vi.fn(), addWorkItemComment: vi.fn(), generateWorkPlan: vi.fn(), timeEntries: vi.fn(), addTimeEntry: vi.fn(), taskTimer: vi.fn(), startTaskTimer: vi.fn(), stopTaskTimer: vi.fn(), dependencyEdges: vi.fn(), saveDependencyEdge: vi.fn(), removeDependencyEdge: vi.fn(), deployments: vi.fn(), recordDeployment: vi.fn(), customFields: vi.fn(), setCustomField: vi.fn(), taskFieldDefinitions: vi.fn(), createTaskField: vi.fn(), progressUpdates: vi.fn(), addProgressUpdate: vi.fn(), reviews: vi.fn(), requestReview: vi.fn(), reviewDecision: vi.fn(), inbox: vi.fn(), moveInbox: vi.fn(), setInboxRead: vi.fn(), clearInbox: vi.fn(), posts: vi.fn(),
     savePost: vi.fn(), updatePost: vi.fn(), deletePost: vi.fn(), meetings: vi.fn(), saveMeeting: vi.fn(), updateMeeting: vi.fn(),
     deleteMeeting: vi.fn(), comments: vi.fn(), taskComments: vi.fn(), saveComment: vi.fn(), setCommentRead: vi.fn(), resolveComment: vi.fn(),
   },
@@ -727,6 +728,55 @@ describe('Workboard Home interactions', () => {
     expect(row).toHaveTextContent('Project workspace')
   })
 
+  it('shows Delete beside Edit only for eligible To do tasks and requires confirmation', async()=>{
+    const user=userEvent.setup()
+    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.mocked(homeApi.canDeleteTodo).mockResolvedValueOnce(true)
+    vi.mocked(homeApi.deleteTodo).mockResolvedValueOnce({} as Awaited<ReturnType<typeof homeApi.deleteTodo>>)
+    try {
+      renderHome('/workspace/my-tasks?view=all&task=task-1')
+      const dialog=await screen.findByRole('dialog',{name:'Task preview: '+task.title})
+      const modal=within(dialog)
+      const button=await modal.findByRole('button',{name:'Delete'})
+      expect(modal.getByRole('button',{name:'Edit'}).nextElementSibling).toBe(button)
+      await user.click(button)
+      expect(homeApi.deleteTodo).not.toHaveBeenCalled()
+      await user.click(button)
+      await waitFor(()=>expect(homeApi.deleteTodo).toHaveBeenCalledWith(task.id,workspace.id))
+      await waitFor(()=>expect(dialog).not.toBeInTheDocument())
+    } finally {confirm.mockRestore()}
+  })
+
+  it('does not offer Delete once the task is In progress', async()=>{
+    vi.mocked(homeApi.tasks).mockResolvedValue([{...task,status:'IN_PROGRESS'}])
+    renderHome('/workspace/my-tasks?view=all&task=task-1')
+    const modal=within(await screen.findByRole('dialog',{name:'Task preview: '+task.title}))
+    expect(modal.getByRole('button',{name:'Edit'})).toBeVisible()
+    expect(modal.queryByRole('button',{name:'Delete'})).not.toBeInTheDocument()
+    expect(homeApi.canDeleteTodo).not.toHaveBeenCalled()
+  })
+
+  it('shows a permission-checked linked project task on the workspace Overview board', async()=>{
+    const user=userEvent.setup()
+    const original=http.get.bind(http)
+    const linked=vi.spyOn(http,'get').mockImplementation(async (url, config)=>{
+      if(url==='/project-planning/overview/references/')return {data:{results:[{
+        id:'linked-origin-task',title:'Linked delivery task',status:'TODO',priority:'NORMAL',workspace_id:'other-ws',
+        workspace_name:'Destination workspace',project_name:'Linked project label',relationship:'PROJECT_LINK',
+        can_update:false,status_options:[],due_at:null,
+      }]}}
+      return original(url,config)
+    })
+    try {
+      renderHome('/workspace/')
+      await user.click(within(await screen.findByRole('navigation',{name:'Task views'})).getByRole('button',{name:'Kanban'}))
+      const board=within(await screen.findByRole('region',{name:'Kanban board'}))
+      const card=await board.findByRole('button',{name:'Linked delivery task'})
+      expect(card.closest('article')).toHaveAttribute('draggable','false')
+      expect(board.getByText('Linked project label')).toHaveAttribute('title','Destination workspace')
+      expect(linked).toHaveBeenCalledWith('/project-planning/overview/references/',{headers:{'X-Workspace-ID':workspace.id}})
+    } finally {linked.mockRestore()}
+  })
   it('links a project task opened from Overview to its exact original task', async()=>{
     const user=userEvent.setup()
     const projectTask={...task,workspace_id:workspace.id,workspace_name:workspace.name,source:{space_id:'space-1',space_name:'Delivery',list_id:'list-1',list_name:'Tasks',
@@ -734,11 +784,16 @@ describe('Workboard Home interactions', () => {
     const base=await homeApi.overviewAllTasks({workspace:workspace.id})
     vi.mocked(homeApi.overviewAllTasks).mockResolvedValue({...base,results:[projectTask],recent_tasks:[projectTask]})
     renderHome('/workspace/')
+    const hub=within(await screen.findByRole('navigation',{name:'Browse workspace work'}))
+    expect(hub.getByRole('link',{name:'Portfolios'})).toHaveAttribute('href','/workspace/spaces?workspace=workspace-1&browse=portfolios')
+    expect(hub.getByRole('link',{name:'Projects'})).toHaveAttribute('href','/workspace/spaces?workspace=workspace-1&browse=projects')
+    expect(hub.getByRole('link',{name:'Tasks'})).toHaveAttribute('href','/workspace/spaces?workspace=workspace-1&browse=tasks')
     await user.click(within(await screen.findByRole('navigation',{name:'Task views'})).getByRole('button',{name:'Kanban'}))
     const board=within(await screen.findByRole('region',{name:'Kanban board'}))
+    expect(await board.findByText('App rollout')).toBeVisible()
     await user.click(await board.findByRole('button',{name:task.title}))
     const panel=within(await screen.findByRole('dialog',{name:'Task preview: '+task.title}))
-    expect(panel.getByRole('link',{name:'Open in App rollout'})).toHaveAttribute('href','/workspace/projects?project=project-1&task=task-1')
+    expect(panel.getByRole('link',{name:'Open in App rollout'})).toHaveAttribute('href','/workspace/projects?workspace=workspace-1&project=project-1&task=task-1')
   })
 
   it('opens an Inbox notification from its URL without relying on the feed', async () => {
@@ -1045,6 +1100,44 @@ describe('Workboard Home interactions', () => {
     expect(await screen.findByText(created.title)).toBeVisible()
   })
 
+  it('keeps projects from the opening workspace when the task destination changes', async () => {
+    const user=userEvent.setup()
+    const target={...workspace,id:'workspace-2',name:'Delivery workspace'}
+    const readonly={...workspace,id:'workspace-read-only',name:'Read only',role:'MEMBER' as const,effective_permissions:{create_tasks:false}}
+    vi.mocked(workspaceApi.list).mockResolvedValue([workspace,target,readonly])
+    vi.mocked(homeApi.tasksForWorkspace).mockResolvedValue([])
+    vi.mocked(homeApi.statusesForWorkspace).mockResolvedValue([])
+    const projects=vi.spyOn(projectApi,'taskDestinations').mockImplementation(async w=>w===workspace.id?[{
+      id:'project-2',name:'Website Launch',
+    } as Project]:[])
+    const options=vi.spyOn(projectApi,'options').mockResolvedValue({members:[],grant_candidates:[],lists:[
+      {id:'list-2',name:'Delivery backlog',can_create_task:true,statuses:[{code:'BACKLOG',name:'Backlog',category:'NOT_STARTED'}]},
+    ]})
+    const createLinked=vi.spyOn(projectApi,'createLinkedTask').mockResolvedValue({...task,title:'Review launch'})
+    try {
+      renderHome()
+      await user.click(await screen.findByRole('button',{name:'New Task'}))
+      const modal=within(screen.getByRole('dialog',{name:'Create a task'}))
+      expect(modal.queryByRole('option',{name:'Read only'})).not.toBeInTheDocument()
+      await user.type(modal.getByRole('textbox',{name:'Task name'}),'Review launch')
+      await modal.findByRole('option',{name:'Website Launch'})
+      await user.selectOptions(modal.getByRole('combobox',{name:'Project'}),'project-2')
+      await modal.findByText('Project list: Delivery backlog')
+      await user.selectOptions(modal.getByRole('combobox',{name:'Workspace'}),target.id)
+      expect(modal.getByRole('combobox',{name:'Project'})).toHaveValue('project-2')
+      expect(modal.queryByText('Project list: Delivery backlog')).not.toBeInTheDocument()
+      expect(modal.getByText(/does not give anyone extra access/)).toBeVisible()
+      expect(modal.getByRole('textbox',{name:'Task name'})).toHaveValue('Review launch')
+      await user.click(modal.getByRole('button',{name:'Create task'}))
+      await waitFor(()=>expect(createLinked).toHaveBeenCalledWith(workspace.id,'project-2',target.id,
+        expect.objectContaining({title:'Review launch',assignee_ids:[],team_id:null}),[]))
+      expect(createLinked.mock.calls[0][3]).not.toHaveProperty('work_list')
+      expect(projects).not.toHaveBeenCalledWith(target.id)
+      expect(localStorage.getItem('active-workspace-id')).toBe(workspace.id)
+      expect(homeApi.saveTask).not.toHaveBeenCalled()
+    } finally {projects.mockRestore();options.mockRestore();createLinked.mockRestore()}
+  })
+
   it('opens a modal without replacing the task list and returns focus when canceled', async () => {
     const user = userEvent.setup()
     renderHome()
@@ -1093,6 +1186,30 @@ describe('Workboard Home interactions', () => {
     expect(title).toHaveValue('Retry the release')
     await user.click(within(modal).getByRole('button', { name: 'Create task' }))
     await waitFor(() => expect(modal).not.toBeInTheDocument())
+  })
+
+  it('shows active workspace members if no team is selected, then only active team members', async () => {
+    const user=userEvent.setup()
+    const active={id:'ws-active',workspace_id:workspace.id,user_id:'roster-active',email:'active@example.test',full_name:'Active workspace person',role:'MEMBER' as const,state:'ACTIVE' as const,joined_at:''}
+    vi.mocked(workspaceApi.members).mockResolvedValue([active,{...active,id:'ws-suspended',user_id:'roster-suspended',full_name:'Suspended person',state:'SUSPENDED'}])
+    vi.mocked(workspaceApi.teams).mockResolvedValue([{id:'team-directory',workspace:workspace.id,parent_id:null,parent_name:null,child_team_count:0,name:'Delivery team',description:'',member_count:2,is_member:true,created_by:null,created_at:'',updated_at:''}])
+    vi.mocked(workspaceApi.teamMembers).mockResolvedValue([
+      {id:'tm-active',user_id:'team-active',email:'team@example.test',full_name:'Active team person',role:'MEMBER',state:'ACTIVE',added_at:''},
+      {id:'tm-suspended',user_id:'team-suspended',email:'inactive@example.test',full_name:'Suspended team person',role:'MEMBER',state:'SUSPENDED',added_at:''},
+    ])
+    renderHome()
+    await user.click(await screen.findByRole('button',{name:'New Task'}))
+    const modal=within(await screen.findByRole('dialog',{name:'Create a task'}))
+    await user.click(modal.getByText(/^Assignees.*None$/))
+    const picker=within(modal.getByRole('group',{name:'Task assignees'}))
+    expect(await picker.findByRole('checkbox',{name:'Active workspace person'})).toBeVisible()
+    expect(picker.queryByRole('checkbox',{name:'Suspended person'})).not.toBeInTheDocument()
+    await user.selectOptions(modal.getByLabelText(/^Team/),'team-directory')
+    const summary=modal.getByText(/^Assignees.*None$/)
+    if(!summary.closest('details')?.open)await user.click(summary)
+    expect(await within(modal.getByRole('group',{name:'Task assignees'})).findByRole('checkbox',{name:'Active team person'})).toBeVisible()
+    expect(modal.queryByRole('checkbox',{name:'Active workspace person'})).not.toBeInTheDocument()
+    expect(modal.queryByRole('checkbox',{name:'Suspended team person'})).not.toBeInTheDocument()
   })
 
   it('shows task type first and closes the assignee picker with the selected names and manager', async () => {
@@ -1407,7 +1524,7 @@ describe('Workboard Home interactions', () => {
     renderHome('/workspace/teams')
     const teamCard = await waitFor(() => screen.getAllByRole('button', { name: /Delivery/ }).find(button => button.classList.contains('teams-team-card'))!)
     await user.click(teamCard)
-    await user.click(await screen.findByRole('button', { name: /Create task/ }))
+    await user.click(await screen.findByRole('button', { name: 'Create task' }))
     expect(await screen.findByRole('heading', { name: 'My Tasks' })).toBeInTheDocument()
     expect(screen.getByLabelText('Team')).toHaveValue('team-1')
     expect(screen.getByLabelText('Assign to me')).not.toBeChecked()

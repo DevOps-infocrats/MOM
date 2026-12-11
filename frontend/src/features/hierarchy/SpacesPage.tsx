@@ -1,10 +1,12 @@
-import { useEffect, useState, type DragEvent } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useState, type DragEvent } from 'react'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BriefcaseBusiness, Layers3, ListTodo, Search, ArrowUpRight, Building2, GripVertical, FolderOpen, Folder as FolderIcon, Home, ChevronRight, ChevronLeft, Link2, Plus, Ellipsis } from 'lucide-react'
+import { BriefcaseBusiness, Layers3, ListTodo, Search, ArrowUpRight, Building2, GripVertical, FolderKanban, FolderOpen, Folder as FolderIcon, Home, ChevronRight, ChevronLeft, Link2, Plus, Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 import { getApiError } from '../../core/api/http'
 import { homeApi, type Task } from '../home/homeService'
+import { projectApi } from '../project-planning/projectService'
+import { projectWorkHref, taskLocationLabel, workHubHref } from './workspaceWorkLinks'
 import { workspaceApi } from '../workspaces/workspaceService'
 import { TaskGroupedList } from '../workspace-shell/pages/TaskGroupedList'
 import HierarchyListViews, { type ListView } from './HierarchyListViews'
@@ -26,13 +28,13 @@ type Kind = 'space'|'folder'|'list'|'group'
 type OrderKind = 'spaces'|'folders'|'lists'|'groups'
 type Draft = { kind: Kind; space?: string; folder?: string|null; parent?: string|null; list?: string }
 
-export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', timeZone, onCreateWorkspace, onCreateTask, workspaceRole = 'OWNER', readOnly = false, onOpenTask, onAssignTask, onAddSubtask, onComment }: { workspaceId: string; workspaceName?: string; timeZone?:string; onCreateWorkspace?: () => void; onCreateTask?: (list: WorkList) => void; workspaceRole?: 'OWNER'|'ADMIN'|'MEMBER'; readOnly?: boolean; onOpenTask?: (task: Task) => void; onAssignTask?: (task: Task) => void; onAddSubtask?: (task: Task) => void; onComment?: (task: Task) => void }) {
+export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', timeZone, onCreateWorkspace, onCreateTask, workspaceRole = 'OWNER', readOnly = false, canBrowseProjects = false, canBrowseTasks = true, onOpenTask, onAssignTask, onAddSubtask, onComment }: { workspaceId: string; workspaceName?: string; timeZone?:string; onCreateWorkspace?: () => void; onCreateTask?: (list: WorkList) => void; workspaceRole?: 'OWNER'|'ADMIN'|'MEMBER'; readOnly?: boolean; canBrowseProjects?: boolean; canBrowseTasks?: boolean; onOpenTask?: (task: Task) => void; onAssignTask?: (task: Task) => void; onAddSubtask?: (task: Task) => void; onComment?: (task: Task) => void }) {
   const client = useQueryClient()
   const [params, setParams] = useSearchParams()
   const openedList = params.get('portfolio')
   const linkedSpace = params.get('space')
   const browse = params.get('browse')
-  const section = browse === 'portfolios' || browse === 'tasks' ? browse : 'spaces'
+  const section = browse === 'portfolios' || browse === 'projects'&&canBrowseProjects&&!readOnly || browse === 'tasks'&&canBrowseTasks ? browse : 'spaces'
   const browseSearch = (target: string) => {
     const next = new URLSearchParams(params)
     next.delete('portfolio')
@@ -54,13 +56,23 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
   const folders = useQuery({ queryKey: ['folders', workspaceId, showArchived], queryFn: () => hierarchyApi.folders(showArchived) })
   const lists = useQuery({ queryKey: ['lists', workspaceId, showArchived || Boolean(openedList)], queryFn: () => hierarchyApi.lists(showArchived || Boolean(openedList)) })
   const groups = useQuery({ queryKey: ['groups', workspaceId, showArchived], queryFn: () => hierarchyApi.groups(showArchived) })
-  const tasks = useQuery({ queryKey: ['hierarchy-tasks', workspaceId], queryFn: homeApi.tasks })
+  const tasks = useQuery({ queryKey: ['hierarchy-tasks', workspaceId], queryFn: homeApi.tasks, enabled: canBrowseTasks })
+  const projects = useQuery({ queryKey: ['project-planning', workspaceId, 'hub', showArchived],
+    queryFn: () => projectApi.browseProjects(workspaceId, showArchived), enabled: canBrowseProjects&&!readOnly, retry: false })
+  const allTasks=useMemo(()=>{
+    const rows=new Map<string,Task>()
+    const visit=(items:Task[])=>items.forEach(task=>{if(!rows.has(task.id)){rows.set(task.id,task);visit(task.subtasks||[])}})
+    visit(tasks.data||[])
+    return [...rows.values()]
+  },[tasks.data])
   const [draft, setDraft] = useState<Draft|null>(null)
   const [name, setName] = useState('')
   const [openedContainer, setOpenedContainer] = useState<{ kind: 'space'|'folder'; id: string }|null>(null)
   useEffect(()=>{
     setOpenedContainer(linkedSpace ? {kind:'space',id:linkedSpace} : null)
   },[linkedSpace])
+  const projectContext=useQuery({queryKey:['project-planning',workspaceId,'context'],queryFn:()=>projectApi.context(workspaceId),
+    enabled:canBrowseProjects&&!readOnly&&openedContainer?.kind==='space',retry:false})
   const [listView, setListView] = useState<ListView>('List')
   const [statusEditor, setStatusEditor] = useState<{ kind: 'spaces'|'lists'; id: string }|null>(null)
   const [accessEditor, setAccessEditor] = useState<{ kind: 'spaces'|'folders'|'lists'; id: string }|null>(null)
@@ -169,6 +181,10 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
       <button type="button" onClick={() => openPortfolio(null)}>Back to Spaces</button>
     </div>
   }
+  if (openedList && currentList?.project_id) {
+    if(canBrowseProjects&&!readOnly)return <Navigate replace to={projectWorkHref(workspaceId,currentList.project_id)}/>
+    return <p className="spaces-list-note">This list is now part of a Project. Ask a workspace administrator if you need Project Planner access.</p>
+  }
   if (openedList && currentList) {
     const currentSpace = spaces.data?.find(space => space.id === currentList.space)
     const listTasks = tasks.data?.filter(task => !task.parent && taskBelongsToPortfolio(task, openedList)) || []
@@ -225,13 +241,12 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     || folders.data?.some(folder => folder.space === space.id && folder.name.toLowerCase().includes(searchTerm))
     || lists.data?.some(list => list.space === space.id && (list.name.toLowerCase().includes(searchTerm)
       || tasks.data?.some(task => !task.parent && taskBelongsToPortfolio(task, list.id) && task.title.toLowerCase().includes(searchTerm)))))
-  const activePortfolios = (lists.data || []).filter(list => !list.archived_at)
-  const portfolioTasks = (tasks.data || []).flatMap(task => {
-    if (task.parent) return []
-    const portfolio = activePortfolios.find(list => list.id === task.work_list)
-      || activePortfolios.find(list => taskBelongsToPortfolio(task, list.id))
-    return portfolio ? [{ task, portfolio }] : []
-  })
+  const portfolios = (lists.data || []).filter(list => !list.is_project_list && (showArchived || !list.archived_at))
+  const taskContext=(task:Task)=>task.source||task.work_list_name?taskLocationLabel(task):portfolios.find(list=>taskBelongsToPortfolio(task,list.id))?.name||taskLocationLabel(task)
+  const openTask = (task: Task) => {
+    if (onOpenTask) onOpenTask(task)
+    else if (task.work_list) openPortfolio(task.work_list)
+  }
   const activeSpace = openedContainer?.kind === 'space' ? spaces.data?.find(item => item.id === openedContainer.id) : openedContainer ? spaces.data?.find(item => item.id === folders.data?.find(folder => folder.id === openedContainer.id)?.space) : undefined
   const activeFolder = openedContainer?.kind === 'folder' ? folders.data?.find(item => item.id === openedContainer.id) : undefined
   const activeTitle = activeFolder?.name || activeSpace?.name
@@ -247,37 +262,47 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
     activeParent = parent.parent
   }
   const currentFolderId = activeFolder?.id || null
-  const childFolders = activeSpace ? folders.data?.filter(item => item.space === activeSpace.id && item.parent === currentFolderId) || [] : []
-  const childLists = activeSpace ? lists.data?.filter(item => item.space === activeSpace.id && item.folder === currentFolderId) || [] : []
+  const activeSpaceProjects=(projects.data||[]).filter(project=>project.space_id===activeSpace?.id&&(showArchived||!project.archived_at))
+  const projectRootIds=new Set(activeSpaceProjects.map(project=>project.root_folder_id))
+  const childFolders = activeSpace ? folders.data?.filter(item => item.space === activeSpace.id && item.parent === currentFolderId && !projectRootIds.has(item.id)) || [] : []
+  const showSpaceProjects=Boolean(activeSpace&&!activeFolder&&canBrowseProjects&&!readOnly)
+  const canCreateSpaceProject=Boolean(activeSpace&&!activeSpace.archived_at&&projectContext.data?.spaces.some(space=>space.id===activeSpace.id&&space.can_create))
+  const childLists = activeSpace ? portfolios.filter(item => item.space === activeSpace.id && item.folder === currentFolderId) : []
   const matchingSpaces = visibleSpaces || []
-  const matchingPortfolios = searchTerm ? (lists.data || []).filter(list => list.name.toLowerCase().includes(searchTerm)) : []
-  const matchingTasks = searchTerm && onOpenTask ? (tasks.data || []).flatMap(task => {
-    if (!task.title.toLowerCase().includes(searchTerm)) return []
-    const portfolio = (lists.data || []).find(list => taskBelongsToPortfolio(task, list.id))
-    return portfolio ? [{ task, portfolio }] : []
-  }) : []
+  const matchingPortfolios = searchTerm ? portfolios.filter(list => list.name.toLowerCase().includes(searchTerm)) : []
+  const matchingTasks = searchTerm && onOpenTask ? allTasks.filter(task => task.title.toLowerCase().includes(searchTerm)) : []
   const directMatches = [
     ...matchingPortfolios.map(portfolio => ({ key: `portfolio:${portfolio.id}`, label: portfolio.name, meta: 'Portfolio', open: () => openPortfolio(portfolio.id) })),
-    ...matchingTasks.map(({ task, portfolio }) => ({ key: `task:${task.id}`, label: task.title, meta: `Task in ${portfolio.name}`, open: () => onOpenTask?.(task) })),
+    ...matchingTasks.map(task => ({ key: `task:${task.id}`, label: task.title, meta: `Task in ${taskContext(task)}`, open: () => openTask(task) })),
   ]
-  const summaryResults = section === 'portfolios'
-    ? activePortfolios.map(list => ({ key: list.id, name: list.name, context: spaces.data?.find(space => space.id === list.space)?.name || 'Portfolio', open: () => openPortfolio(list.id) }))
-    : portfolioTasks.map(({ task, portfolio }) => ({ key: task.id, name: task.title, context: portfolio.name, open: () => onOpenTask ? onOpenTask(task) : openPortfolio(portfolio.id) }))
+  const summaryLabels={portfolios:'Portfolios',projects:'Projects',tasks:'Tasks',spaces:'Spaces'}
+  const projectRows=(projects.data||[]).filter(project=>showArchived||!project.archived_at)
+  const summaryResults: {key:string;name:string;context:string;open?:()=>void;href?:string}[] = section === 'portfolios'
+    ? portfolios.map(list => ({ key: list.id, name: list.name, context: [spaces.data?.find(space => space.id === list.space)?.name || 'Portfolio', list.archived_at?'Archived':''].filter(Boolean).join(' · '), open: () => openPortfolio(list.id) }))
+    : section === 'projects'
+    ? projectRows.map(project=>({key:project.id,name:project.name,context:[spaces.data?.find(space=>space.id===project.space_id)?.name,project.archived_at?'Archived':project.status.replaceAll('_',' ').toLowerCase()].filter(Boolean).join(' · '),href:projectWorkHref(workspaceId,project.id)}))
+    : allTasks.map(task=>({key:task.id,name:task.title,context:taskContext(task),
+      ...(task.source?.project&&canBrowseProjects&&!readOnly?{href:projectWorkHref(workspaceId,task.source.project.id,task.id)}:{open:()=>openTask(task)})}))
   const filteredSummary = summaryResults.filter(item => (item.name + ' ' + item.context).toLowerCase().includes(searchTerm))
   return <div className="spaces-page"><header className="spaces-heading"><div><small className="hierarchy-workspace-label"><Building2 size={14}/> WORKSPACE</small><h1>{workspaceName}</h1></div>{onCreateWorkspace && <button type="button" className="hierarchy-new-workspace" onClick={onCreateWorkspace}>+ Create workspace</button>}{!readOnly && !openedContainer && <button className="home-primary" onClick={() => start({ kind: 'space' })}>+ New Space</button>}</header>
     <nav className="hierarchy-overview" aria-label="Workspace structure">
       {[
-        { key: 'spaces', label: 'Spaces', count: spaces.data?.filter(item => !item.archived_at).length || 0, icon: Layers3 },
-        { key: 'portfolios', label: 'Portfolios', count: activePortfolios.length, icon: BriefcaseBusiness },
-        { key: 'tasks', label: 'Portfolio tasks', count: portfolioTasks.length, icon: ListTodo },
+        { key: 'portfolios', label: 'Portfolios', count: lists.isPending?'…':lists.isError?'—':portfolios.length, icon: BriefcaseBusiness },
+        ...(canBrowseProjects&&!readOnly?[{ key: 'projects', label: 'Projects', count: projects.isPending?'…':projects.isError?'—':projectRows.length, icon: FolderKanban }]:[]),
+        ...(canBrowseTasks?[{ key: 'tasks', label: 'Tasks', count: tasks.isPending?'…':tasks.isError?'—':allTasks.length, icon: ListTodo }]:[]),
       ].map(({ key, label, count, icon: Icon }) => <Link key={key} to={{ search: browseSearch(key) }} aria-label={label}
         aria-current={section === key ? 'page' : undefined} onClick={() => { setOpenedContainer(null); setSearch('') }}>
         <i className="hierarchy-stat-icon"><Icon size={21} aria-hidden="true"/></i><strong>{count}</strong><span>{label}</span><ChevronRight className="hierarchy-stat-arrow" size={16} aria-hidden="true"/>
       </Link>)}
     </nav>
+    <nav className="workspace-work-nav" aria-label="Workspace navigation">
+      <Link to={workHubHref(workspaceId)} onClick={()=>{setOpenedContainer(null);setSearch('')}} aria-current={section==='spaces'?'page':undefined}><Layers3 size={15} aria-hidden="true"/> Spaces</Link>
+      {!readOnly&&canBrowseTasks&&<Link to="/workspace/"><Home size={15} aria-hidden="true"/> Home Overview</Link>}
+      {!readOnly&&canBrowseTasks&&<Link to="/workspace/my-tasks?view=all"><ListTodo size={15} aria-hidden="true"/> My Tasks</Link>}
+    </nav>
     {[spaces, folders, lists, groups, tasks].some(result => result.isError) && <div role="alert" className="hierarchy-load-error">Some workspace data could not be loaded. <button type="button" onClick={() => void refresh()}>Retry</button></div>}
     {spaces.isLoading && <p role="status">Loading subspaces…</p>}
-    <div className="hierarchy-browse-toolbar"><nav className="hierarchy-breadcrumbs" aria-label="Space location"><button type="button" onClick={() => { setOpenedContainer(null); setSearch(''); if (section !== 'spaces') setParams(browseSearch('spaces')) }}><Home size={15}/>{workspaceName}</button>{activeSpace && <><ChevronRight size={14}/><button type="button" onClick={() => setOpenedContainer({ kind: 'space', id: activeSpace.id })}>{activeSpace.name}</button></>}{activeFolderAncestors.map(folder => <span key={folder.id} className="hierarchy-breadcrumb-pair"><ChevronRight size={14}/><button type="button" onClick={() => setOpenedContainer({ kind: 'folder', id: folder.id })}>{folder.name}</button></span>)}{activeFolder && <span className="hierarchy-breadcrumb-pair current"><ChevronRight size={14}/><b>{activeFolder.name}</b></span>}</nav><label className="hierarchy-search"><Search size={16}/><input aria-label="Search hierarchy" placeholder="Find a space, portfolio, or task" value={search} onChange={event => setSearch(event.target.value)}/></label><label className="hierarchy-show-archived"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label></div>
+    <div className="hierarchy-browse-toolbar"><nav className="hierarchy-breadcrumbs" aria-label="Space location"><button type="button" onClick={() => { setOpenedContainer(null); setSearch(''); if (section !== 'spaces') setParams(browseSearch('spaces')) }}><Home size={15}/>{workspaceName}</button>{activeSpace && <><ChevronRight size={14}/><button type="button" onClick={() => setOpenedContainer({ kind: 'space', id: activeSpace.id })}>{activeSpace.name}</button></>}{activeFolderAncestors.map(folder => <span key={folder.id} className="hierarchy-breadcrumb-pair"><ChevronRight size={14}/><button type="button" onClick={() => setOpenedContainer({ kind: 'folder', id: folder.id })}>{folder.name}</button></span>)}{activeFolder && <span className="hierarchy-breadcrumb-pair current"><ChevronRight size={14}/><b>{activeFolder.name}</b></span>}</nav><label className="hierarchy-search"><Search size={16}/><input aria-label="Search hierarchy" placeholder={section==='projects'?'Search projects':section==='tasks'?'Search tasks':section==='portfolios'?'Search portfolios':'Find a space, portfolio, or task'} value={search} onChange={event => setSearch(event.target.value)}/></label><label className="hierarchy-show-archived"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label></div>
     {section === 'spaces' && searchTerm && <div className="hierarchy-search-summary" role="status">{matchingSpaces.length} matching spaces <button type="button" onClick={() => setSearch('')}>Clear search</button></div>}
     {section === 'spaces' && searchTerm && directMatches.length > 0 && <section className="hierarchy-quick-results" aria-label="Portfolio and task matches">
       <h2>Quick results</h2>
@@ -289,15 +314,26 @@ export default function SpacesPage({ workspaceId, workspaceName = 'Workspace', t
       {directMatches.length > 12 && <p>{directMatches.length} matches. Narrow your search to see more.</p>}
     </section>}
     {form({ kind: 'space' })}
-    {section === 'spaces' && !openedContainer && <section className="hierarchy-browser-grid" aria-label="Workspace spaces">{matchingSpaces.map(space => <article className="hierarchy-browser-card" key={space.id}><button type="button" className="hierarchy-card-open" onClick={() => setOpenedContainer({ kind: 'space', id: space.id })} aria-label={`Open ${space.name} space`}><span className="hierarchy-card-icon"><Layers3 size={21}/></span><span><small>SPACE</small><b>{space.name} {space.visibility === 'PRIVATE' && <small aria-label="Private">🔒</small>}</b><em>{folders.data?.filter(folder => folder.space === space.id && !folder.archived_at).length || 0} subspaces · {lists.data?.filter(list => list.space === space.id && !list.archived_at).length || 0} portfolios</em></span><ArrowUpRight size={17}/></button><div className="hierarchy-card-actions">{moveControls('spaces', space, spaces.data || [], space.can_edit)}{space.can_manage !== false && <button type="button" onClick={() => setAccessEditor({ kind: 'spaces', id: space.id })}>Access</button>}{!space.archived_at && space.can_edit !== false && <>{workspaceRole !== 'MEMBER' && <button type="button" onClick={() => setStatusEditor({ kind: 'spaces', id: space.id })}>Statuses</button>}<button type="button" onClick={() => start({ kind: 'folder', space: space.id, parent: null })}>+ Subspace</button><button type="button" onClick={() => start({ kind: 'list', space: space.id, folder: null })}>+ Portfolio</button></>}{space.can_edit !== false && archiveButton('spaces', space.id, space.archived_at)}</div>{accessEditor?.kind === 'spaces' && accessEditor.id === space.id && <SpaceAccessEditor space={space} workspaceId={workspaceId} onClose={() => setAccessEditor(null)}/>}{statusEditor?.kind === 'spaces' && statusEditor.id === space.id && <StatusEditor kind="spaces" id={space.id} name={space.name} onClose={() => setStatusEditor(null)}/>}</article>)}{!spaces.isLoading && !matchingSpaces.length && <div className="home-empty"><FolderOpen size={28}/><b>{searchTerm ? 'No matching spaces' : 'No spaces yet'}</b><p>Create a space, then open it to add nested subspaces and portfolios.</p></div>}</section>}
-    {section === 'spaces' && openedContainer && activeSpace && <section className="hierarchy-location" aria-label={`${activeTitle} contents`}><header className="hierarchy-location-header"><div className="hierarchy-card-icon"><FolderOpen size={21}/></div><div><small>{activeFolder ? 'SUBSPACE' : 'SPACE'}</small><h2>{activeTitle}</h2><p>Open a subspace to keep navigating, or open a portfolio to work on its tasks.</p></div><span className="hierarchy-location-count">{childFolders.length} subspaces · {childLists.length} portfolios</span><div className="hierarchy-location-actions">{activeEditable && <><button type="button" onClick={() => start({ kind: 'folder', space: activeSpace.id, parent: currentFolderId })}>+ Subspace</button><button type="button" className="home-primary" onClick={() => start({ kind: 'list', space: activeSpace.id, folder: currentFolderId })}>+ Portfolio</button></>}</div></header>{form({ kind: 'folder', space: activeSpace.id, parent: currentFolderId })}{form({ kind: 'list', space: activeSpace.id, folder: currentFolderId })}<div className="hierarchy-location-grid">{childFolders.map(renderFolder)}{childLists.map(renderList)}{!childFolders.length && !childLists.length && <div className="hierarchy-space-empty"><FolderIcon size={25}/><div><b>This location is empty</b><p>Add a subspace or portfolio to organize this work.</p></div></div>}</div></section>}
+    {section === 'spaces' && !openedContainer && <section className="hierarchy-browser-grid" aria-label="Workspace spaces">{matchingSpaces.map(space => <article className="hierarchy-browser-card" key={space.id}><button type="button" className="hierarchy-card-open" onClick={() => setOpenedContainer({ kind: 'space', id: space.id })} aria-label={`Open ${space.name} space`}><span className="hierarchy-card-icon"><Layers3 size={21}/></span><span><small>SPACE</small><b>{space.name} {space.visibility === 'PRIVATE' && <small aria-label="Private">🔒</small>}</b><em>{folders.data?.filter(folder => folder.space === space.id && !folder.archived_at).length || 0} subspaces · {portfolios.filter(list => list.space === space.id && !list.archived_at).length} portfolios</em></span><ArrowUpRight size={17}/></button><div className="hierarchy-card-actions">{moveControls('spaces', space, spaces.data || [], space.can_edit)}{space.can_manage !== false && <button type="button" onClick={() => setAccessEditor({ kind: 'spaces', id: space.id })}>Access</button>}{!space.archived_at && space.can_edit !== false && <>{workspaceRole !== 'MEMBER' && <button type="button" onClick={() => setStatusEditor({ kind: 'spaces', id: space.id })}>Statuses</button>}<button type="button" onClick={() => start({ kind: 'folder', space: space.id, parent: null })}>+ Subspace</button><button type="button" onClick={() => start({ kind: 'list', space: space.id, folder: null })}>+ Portfolio</button></>}{space.can_edit !== false && archiveButton('spaces', space.id, space.archived_at)}</div>{accessEditor?.kind === 'spaces' && accessEditor.id === space.id && <SpaceAccessEditor space={space} workspaceId={workspaceId} onClose={() => setAccessEditor(null)}/>}{statusEditor?.kind === 'spaces' && statusEditor.id === space.id && <StatusEditor kind="spaces" id={space.id} name={space.name} onClose={() => setStatusEditor(null)}/>}</article>)}{!spaces.isLoading && !matchingSpaces.length && <div className="home-empty"><FolderOpen size={28}/><b>{searchTerm ? 'No matching spaces' : 'No spaces yet'}</b><p>Create a space, then open it to add nested subspaces and portfolios.</p></div>}</section>}
+    {section === 'spaces' && openedContainer && activeSpace && <section className="hierarchy-location" aria-label={`${activeTitle} contents`}><header className="hierarchy-location-header"><div className="hierarchy-card-icon"><FolderOpen size={21}/></div><div><small>{activeFolder ? 'SUBSPACE' : 'SPACE'}</small><h2>{activeTitle}</h2><p>Browse this location’s portfolios and projects without leaving the Space.</p></div><span className="hierarchy-location-count">{childFolders.length} subspaces · {childLists.length} portfolios{showSpaceProjects&&!projects.isPending?` · ${activeSpaceProjects.length} projects`:''}</span><div className="hierarchy-location-actions">{activeEditable && <><button type="button" onClick={() => start({ kind: 'folder', space: activeSpace.id, parent: currentFolderId })}>+ Subspace</button><button type="button" className="home-primary" onClick={() => start({ kind: 'list', space: activeSpace.id, folder: currentFolderId })}>+ Portfolio</button></>}</div></header>{form({ kind: 'folder', space: activeSpace.id, parent: currentFolderId })}{form({ kind: 'list', space: activeSpace.id, folder: currentFolderId })}<div className="hierarchy-location-grid">{childFolders.map(renderFolder)}{childLists.map(renderList)}{!childFolders.length && !childLists.length && !showSpaceProjects && <div className="hierarchy-space-empty"><FolderIcon size={25}/><div><b>This location is empty</b><p>Add a subspace or portfolio to organize this work.</p></div></div>}</div></section>}
+    {section==='spaces'&&openedContainer&&activeSpace&&showSpaceProjects&&<section className="hierarchy-quick-results hierarchy-summary-results" aria-label={'Projects in '+activeSpace.name}>
+      <header className="hierarchy-summary-heading"><h2>Projects in this Space</h2>{canCreateSpaceProject&&
+        <Link to={projectWorkHref(workspaceId)+'&'+new URLSearchParams({space:activeSpace.id,create:'1'})}><Plus size={15} aria-hidden="true"/> New project</Link>}
+      </header>
+      {projects.isPending?<p role="status">Loading projects…</p>:projects.isError?<p role="alert">Could not load projects. <button type="button" onClick={()=>void projects.refetch()}>Retry</button></p>
+        :activeSpaceProjects.length?<ul>{activeSpaceProjects.filter(project=>!searchTerm||project.name.toLowerCase().includes(searchTerm)).map(project=><li key={project.id}>
+          <Link to={projectWorkHref(workspaceId,project.id)} aria-label={'Open project '+project.name}><span><strong>{project.name}</strong><small>{project.archived_at?'Archived':project.status.replaceAll('_',' ').toLowerCase()}</small></span><ArrowUpRight size={16} aria-hidden="true"/></Link>
+        </li>)}</ul>:<p>No projects in this Space yet. Portfolios remain separate.</p>}
+    </section>}
     {section !== 'spaces' && <section className="hierarchy-quick-results hierarchy-summary-results" aria-labelledby="hierarchy-summary-heading">
-      <h2 id="hierarchy-summary-heading">{section === 'portfolios' ? 'Portfolios' : 'Portfolio tasks'}</h2>
-      {lists.isLoading || (section === 'tasks' && tasks.isLoading) ? <p role="status">Loading...</p> : filteredSummary.length ? (
+      <header className="hierarchy-summary-heading"><h2 id="hierarchy-summary-heading">{summaryLabels[section]}</h2>{section==='projects'&&<Link to={projectWorkHref(workspaceId)}>Manage projects <ArrowUpRight size={14} aria-hidden="true"/></Link>}</header>
+      {section==='projects'&&projects.isError?<p role="alert">Projects could not be loaded. <button type="button" onClick={()=>void projects.refetch()}>Retry</button></p>
+      : (section==='projects'?projects.isPending:section==='tasks'?tasks.isPending:lists.isPending) ? <p role="status">Loading {summaryLabels[section].toLowerCase()}…</p> : filteredSummary.length ? (
         <ul>{filteredSummary.map(item => <li key={item.key}>
-          <button type="button" onClick={item.open} aria-label={"Open " + item.name}><span><strong>{item.name}</strong><small>{item.context}</small></span><ArrowUpRight size={16} aria-hidden="true"/></button>
+          {item.href?<Link to={item.href} aria-label={"Open " + item.name}><span><strong>{item.name}</strong><small>{item.context}</small></span><ArrowUpRight size={16} aria-hidden="true"/></Link>
+           :<button type="button" onClick={item.open} aria-label={"Open " + item.name}><span><strong>{item.name}</strong><small>{item.context}</small></span><ArrowUpRight size={16} aria-hidden="true"/></button>}
         </li>)}</ul>
-      ) : <p>{searchTerm ? 'No matches found.' : section === 'portfolios' ? 'No portfolios yet.' : 'No portfolio tasks yet.'}</p>}
+      ) : <p>{searchTerm ? 'No matches found.' : `No ${summaryLabels[section].toLowerCase()} yet.`}</p>}
     </section>}
     {section === 'spaces' && openedContainer && !activeSpace && !spaces.isLoading && <div role="alert" className="hierarchy-load-error">This location is unavailable. <button type="button" onClick={() => setOpenedContainer(null)}>Return to workspace</button></div>}
   </div>

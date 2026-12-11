@@ -524,6 +524,25 @@ class TaskSerializer(serializers.ModelSerializer):
         )
 
     @staticmethod
+    def _validate_assignment_reporting_line(actor_id, workspace, added_ids):
+        # The reporting chain belongs to the task's destination workspace, not
+        # the project or team the composer happened to start from.
+        members = WorkspaceMembership.objects.filter(
+            workspace=workspace, state=WorkspaceMembership.State.ACTIVE, user__is_active=True,
+        ).order_by()
+        node = members.filter(user_id=actor_id).values_list("pk", "user_id", "manager_id").first()
+        seen = set()
+        # Do not block self-assignment if the directory already has a cycle.
+        while node and node[0] not in seen:
+            member_id, user_id, manager_id = node
+            seen.add(member_id)
+            if user_id != actor_id and user_id in added_ids:
+                raise serializers.ValidationError({
+                    "assignee_ids": "You cannot assign a task to someone above you in this workspace's reporting line.",
+                })
+            node = members.filter(pk=manager_id).values_list("pk", "user_id", "manager_id").first() if manager_id else None
+
+    @staticmethod
     def _save_assignee_allocations(task, allocations):
         assigned_ids = set(task.assignees.values_list("id", flat=True))
         if allocations is None:
@@ -608,7 +627,14 @@ class TaskSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        workspace = active_workspace_for(self.context["request"])
+        request = self.context["request"]
+        workspace = active_workspace_for(request)
+        if attrs.get("assignees"):
+            added_ids = {user.pk for user in attrs["assignees"]}
+            if self.instance:
+                added_ids.difference_update(self.instance.assignees.values_list("pk", flat=True))
+            if added_ids:
+                self._validate_assignment_reporting_line(request.user.pk, workspace, added_ids)
         existing_days = getattr(self.instance, "scheduled_work_days", None)
         days = attrs.get("scheduled_work_days", existing_days)
         if existing_days and not days:

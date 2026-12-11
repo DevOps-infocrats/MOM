@@ -270,6 +270,7 @@ class Team(models.Model):
     parent_team = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="child_teams")
     name = models.CharField(max_length=100)
     description = models.CharField(max_length=500, blank=True)
+    is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="created_teams")
     members = models.ManyToManyField(WorkspaceMembership, through="TeamMembership", related_name="teams")
     created_at = models.DateTimeField(auto_now_add=True)

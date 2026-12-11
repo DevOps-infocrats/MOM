@@ -31,7 +31,7 @@ def route_permissions(request):
     if name.startswith("home-task"):
         if name in {"home-task-list", "home-task-subtasks"} and request.method == "POST":
             return "use_tasks", "create_tasks"
-        if name == "home-task-detail" and request.method == "DELETE":
+        if name in ("home-task-detail", "home-task-delete-todo") and request.method == "DELETE":
             return "use_tasks", "delete_tasks"
         if name == "home-task-detail" and request.method in {"PUT", "PATCH"}:
             return "use_tasks", "edit_tasks"

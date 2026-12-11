@@ -293,6 +293,10 @@ class WorkListViewSet(HierarchyViewSet):
     sibling_fields = ("space_id", "folder_id")
     space_path = "space"
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        return queryset.select_related("project_binding") if self.action in ("list", "retrieve") else queryset
+
     @action(detail=True, methods=("get", "post", "delete"), url_path="access")
     def access(self, request, pk=None):
         return scoped_access(self, request, self.get_object(), "work_list")

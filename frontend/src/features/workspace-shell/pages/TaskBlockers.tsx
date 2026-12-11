@@ -42,7 +42,7 @@ export function useTaskBlockers({taskId,workspaceId,initialBlockerId,onDateChang
     staleTime:15_000, retry:false, refetchInterval:mode==='view'?15_000:false,
   })
   const people = useQuery({
-    queryKey:[...key,'people'], enabled:mode==='report', staleTime:0, retry:false,
+    queryKey:['task-blocker-people',workspaceId,taskId], enabled:mode==='report', staleTime:0, retry:false,
     queryFn:async()=> (await http.get<Person[]>(endpoint,{headers,params:{people:1}})).data,
   })
   const reconcile = (item: Blocker, schedule?: Result) => {
@@ -122,7 +122,7 @@ function ReportBlocker({ controls }: { controls: Controller }) {
   return <dialog ref={modal} className="task-blocker-modal" aria-labelledby={titleId}
     onCancel={event=>{event.preventDefault();event.stopPropagation();if(!controls.report.isPending)controls.close()}}
     onKeyDown={event=>{if(event.key==='Escape')event.stopPropagation()}}>
-    <header><div><h2 id={titleId}>Report blocker</h2><p>Send an Inbox notification to someone who can help.</p></div>
+    <header><div><h2 id={titleId}>Report blocker</h2><p>Tag an eligible blocker recipient to notify them in Inbox.</p></div>
       <button type="button" aria-label="Close report blocker" className="tb-button" disabled={controls.report.isPending} onClick={controls.close}><X size={18}/></button></header>
     <form onSubmit={event=>{event.preventDefault();if(chosen&&description.trim())controls.report.mutate({description:description.trim(),recipient_id:chosen.id})}}>
       <label>What’s blocking this task?<textarea required rows={4} maxLength={3000} value={description} onChange={event=>setDescription(event.target.value)} placeholder="Describe what’s blocked and what help you need."/></label>
@@ -135,7 +135,7 @@ function ReportBlocker({ controls }: { controls: Controller }) {
           disabled={controls.report.isPending} onClick={()=>setRecipient(person.id)}>{person.name}</button>)}
       </div>}
       {controls.people.isPending&&<p role="status">Loading people.</p>}
-      {controls.people.isSuccess&&!available.length&&<p role="status">{search?'No matching people.':'No other eligible people can access this task and Inbox.'}</p>}
+      {controls.people.isSuccess&&!available.length&&<p role="status">{search?'No matching people.':'No eligible blocker recipients can access this task and Inbox.'}</p>}
       {controls.people.isError&&<p role="alert">Couldn’t load eligible people. <button type="button" className="tb-button" onClick={()=>void controls.people.refetch()}>Retry</button></p>}
       {controls.report.error&&<p role="alert">{getApiError(controls.report.error,'Could not report the blocker.')}</p>}
       <footer><button type="button" className="tb-button" onClick={controls.close} disabled={controls.report.isPending}>Cancel</button>

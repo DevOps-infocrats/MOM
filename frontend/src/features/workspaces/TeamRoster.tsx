@@ -5,10 +5,11 @@ import './TeamRoster.css'
 
 const name = (person: TeamPerson) => person.full_name || person.email
 
-export default function TeamRoster({ teamName, people, canManage, busy, onAdd, onSelect, onRemove, onChart }: {
+export default function TeamRoster({ teamName, people, canManage, canAdd=true, busy, onAdd, onSelect, onRemove, onChart }: {
   teamName: string
   people: TeamPerson[]
   canManage: boolean
+  canAdd?: boolean
   busy: boolean
   onAdd: () => void
   onSelect: (userId: string) => void
@@ -30,7 +31,7 @@ export default function TeamRoster({ teamName, people, canManage, busy, onAdd, o
       <div><h3>Team roster</h3><p>{teamName} · {people.length} {people.length === 1 ? 'member' : 'members'}. Team reporting is separate from workspace reporting.</p></div>
       <div className="team-roster-actions">
         <button className="teams-button subtle" onClick={onChart}>View team chart</button>
-        {canManage && <button className="teams-button primary" onClick={onAdd}><Plus size={15} /> Add member</button>}
+        {canManage && canAdd && <button className="teams-button primary" onClick={onAdd}><Plus size={15} /> Add member</button>}
       </div>
     </div>
     <div className="team-roster-filters">

@@ -176,3 +176,31 @@ class TaskBlockerTests(APITestCase):
         self.assertEqual(approved.status_code,200,approved.data)
         self.task.refresh_from_db()
         self.assertEqual(self.task.due_at,self.stamp(16))
+
+    def test_workspace_directory_filters_picker_without_granting_task_access(self):
+        directory = "/api/v1/home/blocker-recipients/"
+        dev_member = self.workspace.memberships.get(user=self.dev)
+        other_member = self.workspace.memberships.get(user=self.other)
+        self.client.force_authenticate(self.dev)
+        self.assertEqual(self.client.get(directory).status_code, 403)
+        self.assertEqual(self.client.post(directory, {"member_id": str(dev_member.pk)}, format="json").status_code, 403)
+        self.client.force_authenticate(self.owner)
+        foreign = self.other.owned_workspaces.get().memberships.get(user=self.other)
+        self.assertEqual(self.client.post(directory, {"member_id": str(foreign.pk)}, format="json").status_code, 400)
+        payload = {"member_id": str(other_member.pk)}
+        self.assertEqual(self.client.post(directory, payload, format="json").status_code, 201)
+        self.assertEqual(self.client.post(directory, payload, format="json").status_code, 200)
+        directory_result = self.client.get(directory)
+        self.assertEqual(directory_result.status_code, 200, directory_result.data)
+        self.assertEqual([str(row["id"]) for row in directory_result.data["recipients"]], [str(other_member.pk)])
+        self.assertEqual(self.client.get(self.url + "?people=1").data, [])
+        for target in (self.dev, self.other):
+            result = self.client.post(self.url, {"description": "Not permitted", "recipient_id": str(target.pk)}, format="json")
+            self.assertEqual(result.status_code, 400, result.data)
+        self.assertFalse(self.task.blockers.exists())
+        dev_payload = {"member_id": str(dev_member.pk)}
+        self.assertEqual(self.client.post(directory, dev_payload, format="json").status_code, 201)
+        self.assertEqual([str(row["id"]) for row in self.client.get(self.url + "?people=1").data], [str(self.dev.pk)])
+        self.assertEqual(self.client.delete(directory + "?member_id=" + str(dev_member.pk)).status_code, 204)
+        self.assertEqual(self.client.delete(directory + "?member_id=" + str(other_member.pk)).status_code, 204)
+        self.assertEqual([str(row["id"]) for row in self.client.get(self.url + "?people=1").data], [str(self.dev.pk)])
